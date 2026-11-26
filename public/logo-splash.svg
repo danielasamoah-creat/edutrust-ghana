@@ -1,0 +1,23 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 400 400" fill="none">
+  <defs>
+    <linearGradient id="etSplashBlue" x1="0" y1="0" x2="400" y2="400" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#0B0B60"/>
+      <stop offset="100%" stop-color="#2B40B6"/>
+    </linearGradient>
+    <linearGradient id="etSplashGold" x1="130" y1="60" x2="270" y2="200" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#F2D06B"/>
+      <stop offset="100%" stop-color="#C59B27"/>
+    </linearGradient>
+  </defs>
+  <rect width="400" height="400" fill="url(#etSplashBlue)"/>
+  <!-- Shield + Checkmark -->
+  <path d="M200 56L268 80V136C268 176 238 206 200 219C162 206 132 176 132 136V80L200 56Z" fill="#FFFFFF" fill-opacity="0.10" stroke="url(#etSplashGold)" stroke-width="8.5" stroke-linejoin="round"/>
+  <path d="M167 134L190 156L235 111" stroke="url(#etSplashGold)" stroke-width="11" stroke-linecap="round" stroke-linejoin="round"/>
+  <!-- Open Book -->
+  <path d="M96 186C132 186 168 196 194 217V278C164 261 129 253 96 253V186Z" fill="#FFFFFF" fill-opacity="0.12" stroke="#FFFFFF" stroke-width="8.5" stroke-linejoin="round"/>
+  <path d="M304 186C268 186 232 196 206 217V278C236 261 271 253 304 253V186Z" fill="#FFFFFF" fill-opacity="0.12" stroke="#FFFFFF" stroke-width="8.5" stroke-linejoin="round"/>
+  <!-- Brand Wordmark -->
+  <text x="200" y="328" text-anchor="middle" font-family="Plus Jakarta Sans, system-ui, sans-serif" font-size="34" font-weight="700" fill="#FFFFFF" letter-spacing="-0.02em">EduTrust Ghana</text>
+  <text x="200" y="356" text-anchor="middle" font-family="DM Sans, system-ui, sans-serif" font-size="14" font-weight="600" fill="#F2D06B">Your Trusted Partner in Education</text>
+  <text x="200" y="378" text-anchor="middle" font-family="DM Sans, system-ui, sans-serif" font-size="12" font-weight="500" fill="#E0E0E1">Discover. Learn. Choose. Succeed.</text>
+</svg>

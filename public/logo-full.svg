@@ -1,0 +1,22 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 430 92" fill="none">
+  <defs>
+    <linearGradient id="etBadgeBlue" x1="6" y1="6" x2="86" y2="86" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#0B0B60"/>
+      <stop offset="100%" stop-color="#2B40B6"/>
+    </linearGradient>
+    <linearGradient id="etBadgeGold" x1="28" y1="16" x2="64" y2="54" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#F2D06B"/>
+      <stop offset="100%" stop-color="#C59B27"/>
+    </linearGradient>
+  </defs>
+  <rect x="6" y="6" width="80" height="80" rx="18" fill="url(#etBadgeBlue)"/>
+  <!-- Shield + Checkmark -->
+  <path d="M46 17L64 23.5V38C64 48 56 56 46 59.5C36 56 28 48 28 38V23.5L46 17Z" fill="#FFFFFF" fill-opacity="0.10" stroke="url(#etBadgeGold)" stroke-width="2.5" stroke-linejoin="round"/>
+  <path d="M37.5 37L43.5 43L55 31" stroke="url(#etBadgeGold)" stroke-width="3.2" stroke-linecap="round" stroke-linejoin="round"/>
+  <!-- Open Book -->
+  <path d="M19 51C28 51 37 53.5 44.5 59V75C36 70.5 27.5 68.5 19 68.5V51Z" stroke="#FFFFFF" stroke-width="2.8" stroke-linejoin="round"/>
+  <path d="M73 51C64 51 55 53.5 47.5 59V75C56 70.5 64.5 68.5 73 68.5V51Z" stroke="#FFFFFF" stroke-width="2.8" stroke-linejoin="round"/>
+  <!-- Brand Wordmark -->
+  <text x="104" y="45" font-family="Plus Jakarta Sans, system-ui, sans-serif" font-size="30" font-weight="700" fill="#0B0B60" letter-spacing="-0.02em">EduTrust Ghana</text>
+  <text x="105" y="68" font-family="DM Sans, system-ui, sans-serif" font-size="13.5" font-weight="600" fill="#2B40B6">Your Trusted Partner in Education</text>
+</svg>

@@ -1,0 +1,6 @@
+{
+  "name": "EduTrust Ghana",
+  "description": "Your Trusted Partner in Education — Independent Ghanaian educational discovery, student guidance, BECE & WASSCE results access, career counselling, open learning centre, scholarships, and admission guidance.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

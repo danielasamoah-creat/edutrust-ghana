@@ -1,0 +1,672 @@
+import crypto from 'node:crypto';
+import fs from 'node:fs';
+import path from 'node:path';
+import type {NextFunction, Request, Response} from 'express';
+import type Database from 'better-sqlite3';
+
+export type UserRole =
+  | 'super_admin'
+  | 'admin'
+  | 'counsellor'
+  | 'content_manager'
+  | 'teacher'
+  | 'viewer'
+  | 'public_user';
+
+export function isAdminRole(role?: string | null): boolean {
+  return role === 'super_admin' || role === 'admin';
+}
+
+export interface AccraDateTime {
+  date: string;
+  time: string;
+}
+
+export function getAccraNow(referenceDate: Date = new Date()): AccraDateTime {
+  const parts = new Intl.DateTimeFormat('en-GB', {
+    timeZone: 'Africa/Accra',
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+    hour: '2-digit',
+    minute: '2-digit',
+    hour12: false,
+  }).formatToParts(referenceDate);
+
+  const get = (type: Intl.DateTimeFormatPartTypes) => parts.find((p) => p.type === type)?.value || '';
+  const hour = get('hour') === '24' ? '00' : get('hour');
+  return {
+    date: `${get('year')}-${get('month')}-${get('day')}`,
+    time: `${hour}:${get('minute')}`,
+  };
+}
+
+export function isAccraDateTimeInPast(
+  dateStr: string,
+  timeStr: string,
+  referenceDate: Date = new Date()
+): boolean {
+  const now = getAccraNow(referenceDate);
+  if (dateStr < now.date) return true;
+  if (dateStr === now.date && timeStr <= now.time) return true;
+  return false;
+}
+
+export interface AuthUser {
+  id: number;
+  email: string;
+  full_name: string;
+  role: UserRole;
+  assigned_school_id: number | null;
+  mfa_enabled: boolean;
+}
+
+declare global {
+  namespace Express {
+    interface Request {
+      user?: AuthUser | null;
+    }
+  }
+}
+
+let cachedSecret: string | null = null;
+let cachedSecretSource: 'env' | 'persisted-file' | 'ephemeral' = 'ephemeral';
+
+export function isWeakOrPlaceholderSecret(raw: string | undefined): boolean {
+  if (typeof raw !== 'string') return true;
+  const trimmed = raw.trim();
+  if (trimmed.length < 32) return true;
+  if (/^(REPLACE_WITH|changeme|your[-_]|example|default|placeholder|0{8,}|1{8,}|a{8,})/i.test(trimmed)) {
+    return true;
+  }
+  if (new Set(trimmed).size < 10) return true;
+  return false;
+}
+
+export function isValidPaymentSecret(raw: string | undefined): boolean {
+  if (typeof raw !== 'string') return false;
+  const trimmed = raw.trim();
+  if (trimmed.length < 16) return false;
+  if (/^(REPLACE_WITH|changeme|your[-_]|example|placeholder|<.+>)/i.test(trimmed)) {
+    return false;
+  }
+  return true;
+}
+
+export function getSessionSecret(): string {
+  if (cachedSecret) return cachedSecret;
+
+  const envSecret = process.env.SESSION_SECRET;
+  if (envSecret && !isWeakOrPlaceholderSecret(envSecret)) {
+    cachedSecret = envSecret.trim();
+    cachedSecretSource = 'env';
+    return cachedSecret;
+  }
+
+  // Persist an installation-local fallback secret in data/ so server restarts do not invalidate sessions
+  const dbPath = process.env.DB_PATH || './data/shs-guide.db';
+  const dataDir = path.dirname(path.isAbsolute(dbPath) ? dbPath : path.resolve(process.cwd(), dbPath));
+  const secretFile = path.join(dataDir, '.session-secret');
+
+  try {
+    if (!fs.existsSync(dataDir)) {
+      fs.mkdirSync(dataDir, {recursive: true});
+    }
+    if (fs.existsSync(secretFile)) {
+      const stored = fs.readFileSync(secretFile, 'utf8').trim();
+      if (!isWeakOrPlaceholderSecret(stored)) {
+        cachedSecret = stored;
+        cachedSecretSource = 'persisted-file';
+        return cachedSecret;
+      }
+    }
+    const generated = crypto.randomBytes(48).toString('hex');
+    fs.writeFileSync(secretFile, generated, {mode: 0o600});
+    cachedSecret = generated;
+    cachedSecretSource = 'persisted-file';
+    if (process.env.NODE_ENV === 'production') {
+      console.warn('[EduTrust Ghana] SESSION_SECRET env var not set; using persisted installation key in data/.session-secret.');
+    }
+    return cachedSecret;
+  } catch {
+    cachedSecret = crypto.randomBytes(48).toString('hex');
+    cachedSecretSource = 'ephemeral';
+    return cachedSecret;
+  }
+}
+
+export function hashPassword(password: string): string {
+  const salt = crypto.randomBytes(16).toString('hex');
+  const derived = crypto.scryptSync(password, salt, 64).toString('hex');
+  return `${salt}:${derived}`;
+}
+
+export function verifyPassword(password: string, storedHash: string): boolean {
+  const parts = storedHash.split(':');
+  if (parts.length !== 2) return false;
+  const [salt, originalHex] = parts;
+  if (!salt || !originalHex) return false;
+  try {
+    const derived = crypto.scryptSync(password, salt, 64);
+    const original = Buffer.from(originalHex, 'hex');
+    if (derived.length !== original.length) return false;
+    return crypto.timingSafeEqual(derived, original);
+  } catch {
+    return false;
+  }
+}
+
+export function hashToken(token: string): string {
+  return crypto.createHmac('sha256', getSessionSecret()).update(token).digest('hex');
+}
+
+export function safeCompareStrings(a: string, b: string): boolean {
+  const bufA = Buffer.from(a, 'utf8');
+  const bufB = Buffer.from(b, 'utf8');
+  if (bufA.length !== bufB.length) return false;
+  return crypto.timingSafeEqual(bufA, bufB);
+}
+
+export function generateOpaqueToken(): string {
+  return crypto.randomBytes(32).toString('hex');
+}
+
+export function isRequestHttps(req: Request): boolean {
+  if (req.secure) return true;
+  const proto = req.get('x-forwarded-proto');
+  if (!proto) return false;
+  return proto.split(',')[0].trim().toLowerCase() === 'https';
+}
+
+export function setSessionCookie(req: Request, res: Response, rawToken: string): void {
+  const https = isRequestHttps(req);
+  const maxAgeSec = 24 * 60 * 60;
+  if (https) {
+    res.setHeader(
+      'Set-Cookie',
+      `shs_session=${encodeURIComponent(rawToken)}; Max-Age=${maxAgeSec}; Path=/; HttpOnly; Secure; SameSite=None; Partitioned`
+    );
+  } else {
+    res.cookie('shs_session', rawToken, {
+      httpOnly: true,
+      sameSite: 'lax',
+      secure: false,
+      maxAge: maxAgeSec * 1000,
+      path: '/',
+    });
+  }
+}
+
+export function clearSessionCookie(req: Request, res: Response): void {
+  if (isRequestHttps(req)) {
+    res.setHeader(
+      'Set-Cookie',
+      'shs_session=; Max-Age=0; Path=/; HttpOnly; Secure; SameSite=None; Partitioned'
+    );
+  } else {
+    res.clearCookie('shs_session', {path: '/'});
+  }
+}
+
+// Base32 helpers for RFC 6238 TOTP MFA
+const BASE32_ALPHABET = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ234567';
+
+export function generateTotpSecret(): string {
+  const bytes = crypto.randomBytes(20);
+  let output = '';
+  let bits = 0;
+  let value = 0;
+  for (const byte of bytes) {
+    value = (value << 8) | byte;
+    bits += 8;
+    while (bits >= 5) {
+      output += BASE32_ALPHABET[(value >>> (bits - 5)) & 31];
+      bits -= 5;
+    }
+  }
+  if (bits > 0) {
+    output += BASE32_ALPHABET[(value << (5 - bits)) & 31];
+  }
+  return output;
+}
+
+function decodeBase32(secret: string): Buffer {
+  const clean = secret.toUpperCase().replace(/[^A-Z2-7]/g, '');
+  const bytes: number[] = [];
+  let bits = 0;
+  let value = 0;
+  for (const ch of clean) {
+    const idx = BASE32_ALPHABET.indexOf(ch);
+    if (idx === -1) continue;
+    value = (value << 5) | idx;
+    bits += 5;
+    if (bits >= 8) {
+      bytes.push((value >>> (bits - 8)) & 255);
+      bits -= 8;
+    }
+  }
+  return Buffer.from(bytes);
+}
+
+function hotp(secretKey: Buffer, counter: number): string {
+  const buf = Buffer.alloc(8);
+  buf.writeBigUInt64BE(BigInt(counter));
+  const hmac = crypto.createHmac('sha1', secretKey).update(buf).digest();
+  const offset = hmac[hmac.length - 1] & 0x0f;
+  const code =
+    ((hmac[offset] & 0x7f) << 24) |
+    ((hmac[offset + 1] & 0xff) << 16) |
+    ((hmac[offset + 2] & 0xff) << 8) |
+    (hmac[offset + 3] & 0xff);
+  return String(code % 1_000_000).padStart(6, '0');
+}
+
+export function verifyTotpCode(secret: string, code: string): boolean {
+  const cleanCode = code.trim();
+  if (!/^\d{6}$/.test(cleanCode)) return false;
+  const key = decodeBase32(secret);
+  const currentStep = Math.floor(Date.now() / 1000 / 30);
+  for (let delta = -1; delta <= 1; delta++) {
+    const expected = hotp(key, currentStep + delta);
+    if (crypto.timingSafeEqual(Buffer.from(expected), Buffer.from(cleanCode))) {
+      return true;
+    }
+  }
+  return false;
+}
+
+export function createAuthMiddleware(db: Database.Database) {
+  let lastPrune = 0;
+  return (req: Request, res: Response, next: NextFunction) => {
+    const now = Date.now();
+    if (now - lastPrune > 10 * 60 * 1000) {
+      lastPrune = now;
+      try {
+        db.prepare('DELETE FROM sessions WHERE expires_at <= ?').run(new Date(now).toISOString());
+      } catch {
+        // ignore background prune failures
+      }
+    }
+
+    const token = req.cookies?.shs_session as string | undefined;
+    if (!token) {
+      req.user = null;
+      return next();
+    }
+    const tokenHash = hashToken(token);
+    const row = db
+      .prepare(
+        `SELECT s.user_id, s.expires_at, u.email, u.full_name, u.role, u.assigned_school_id, u.is_active, u.mfa_enabled
+         FROM sessions s
+         JOIN users u ON u.id = s.user_id
+         WHERE s.token_hash = ?`
+      )
+      .get(tokenHash) as
+      | {
+          user_id: number;
+          expires_at: string;
+          email: string;
+          full_name: string;
+          role: UserRole;
+          assigned_school_id: number | null;
+          is_active: number;
+          mfa_enabled: number;
+        }
+      | undefined;
+
+    if (!row || !row.is_active || new Date(row.expires_at).getTime() <= now) {
+      if (row) {
+        db.prepare('DELETE FROM sessions WHERE token_hash = ?').run(tokenHash);
+      }
+      clearSessionCookie(req, res);
+      req.user = null;
+      return next();
+    }
+
+    req.user = {
+      id: row.user_id,
+      email: row.email,
+      full_name: row.full_name,
+      role: row.role,
+      assigned_school_id: row.assigned_school_id,
+      mfa_enabled: Boolean(row.mfa_enabled),
+    };
+    return next();
+  };
+}
+
+export function getAllowedOrigins(): Set<string> {
+  const origins = new Set<string>();
+  const candidates = [process.env.APP_URL, ...(process.env.CORS_ORIGIN || '').split(',')];
+  for (const item of candidates) {
+    const trimmed = item?.trim();
+    if (!trimmed || trimmed === '*' || trimmed === 'MY_APP_URL') continue;
+    try {
+      const parsed = new URL(trimmed);
+      if (parsed.protocol === 'http:' || parsed.protocol === 'https:') {
+        origins.add(parsed.origin.toLowerCase());
+      }
+    } catch {
+      // ignore invalid URLs
+    }
+  }
+  return origins;
+}
+
+export function getFrameAncestors(): string[] {
+  const raw = process.env.FRAME_ANCESTORS?.trim();
+  if (!raw) return ["'self'"];
+  const entries = raw
+    .split(',')
+    .map((s) => s.trim())
+    .filter((token) => {
+      if (!token || token === '*') return false;
+      if (token === "'self'" || token === "'none'") return true;
+      if (/^https?:\/\/[^\s;'"]+$/i.test(token)) return true;
+      return false;
+    });
+  return entries.length > 0 ? entries : ["'self'"];
+}
+
+export function getEnvironmentDiagnostics() {
+  getSessionSecret();
+  const isProd = process.env.NODE_ENV === 'production';
+  const port = Number(process.env.APP_PORT || 3000);
+  const allowedOrigins = getAllowedOrigins();
+  const frameAncestors = getFrameAncestors();
+  const warnings: string[] = [];
+
+  if (process.env.CORS_ORIGIN?.split(',').some((s) => s.trim() === '*')) {
+    warnings.push('Wildcard "*" ignored in CORS_ORIGIN; specify exact origins.');
+  }
+  if (process.env.FRAME_ANCESTORS?.split(',').some((s) => s.trim() === '*')) {
+    warnings.push('Wildcard "*" ignored in FRAME_ANCESTORS; defaulted to \'self\'/explicit origins.');
+  }
+  if (process.env.SESSION_SECRET && isWeakOrPlaceholderSecret(process.env.SESSION_SECRET)) {
+    warnings.push('Configured SESSION_SECRET is weak or uses a placeholder; using generated cryptographically random secret instead.');
+  } else if (isProd && cachedSecretSource !== 'env') {
+    warnings.push('SESSION_SECRET environment variable is recommended in production (currently backed by local data/.session-secret).');
+  }
+  if (
+    process.env.PAYMENT_WEBHOOK_SECRET &&
+    !process.env.HUBTEL_CLIENT_ID?.trim() &&
+    !process.env.HUBTEL_CLIENT_SECRET?.trim()
+  ) {
+    warnings.push('PAYMENT_WEBHOOK_SECRET is set without HUBTEL_CLIENT_ID/HUBTEL_CLIENT_SECRET.');
+  }
+
+  return {
+    nodeEnv: process.env.NODE_ENV || 'development',
+    isProd,
+    appPort: Number.isInteger(port) && port > 0 ? port : 3000,
+    dbPath: process.env.DB_PATH || './data/shs-guide.db',
+    sessionSecretSource: cachedSecretSource,
+    allowedOrigins: Array.from(allowedOrigins),
+    frameAncestors,
+    warnings,
+  };
+}
+
+export function createCsrfOriginMiddleware() {
+  const unsafeMethods = new Set(['POST', 'PUT', 'PATCH', 'DELETE']);
+  return (req: Request, res: Response, next: NextFunction) => {
+    if (!unsafeMethods.has(req.method)) return next();
+    if (req.path.startsWith('/api/webhooks/')) return next();
+    if (!req.path.startsWith('/api/')) return next();
+
+    const origin = req.get('origin');
+    const referer = req.get('referer');
+    const secFetchSite = req.get('sec-fetch-site')?.toLowerCase();
+    const host = (req.get('x-forwarded-host') || req.get('host') || '').toLowerCase();
+    const allowedOrigins = getAllowedOrigins();
+
+    const checkUrlOrigin = (raw: string): boolean => {
+      try {
+        const parsed = new URL(raw);
+        if (host && parsed.host.toLowerCase() === host) return true;
+        if (allowedOrigins.has(parsed.origin.toLowerCase())) return true;
+        return false;
+      } catch {
+        return false;
+      }
+    };
+
+    if (secFetchSite === 'cross-site' && (!origin || !checkUrlOrigin(origin))) {
+      return res.status(403).json({error: 'Cross-site state-changing request rejected.'});
+    }
+    if (origin && !checkUrlOrigin(origin)) {
+      return res.status(403).json({error: 'Cross-origin state-changing request rejected.'});
+    }
+    if (!origin && referer && !checkUrlOrigin(referer)) {
+      return res.status(403).json({error: 'Cross-origin request rejected.'});
+    }
+    return next();
+  };
+}
+
+export function requireAuth(req: Request, res: Response, next: NextFunction) {
+  if (!req.user) {
+    return res.status(401).json({error: 'Authentication required.'});
+  }
+  return next();
+}
+
+export function requireRole(...roles: UserRole[]) {
+  return (req: Request, res: Response, next: NextFunction) => {
+    if (!req.user) {
+      return res.status(401).json({error: 'Authentication required.'});
+    }
+    if (!roles.includes(req.user.role)) {
+      return res.status(403).json({error: 'Insufficient permissions for this action.'});
+    }
+    return next();
+  };
+}
+
+export function createRateLimiter(maxRequests: number, windowMs: number) {
+  const hits = new Map<string, number[]>();
+  let ops = 0;
+  return (req: Request, res: Response, next: NextFunction) => {
+    const key = req.ip || req.socket.remoteAddress || 'unknown';
+    const now = Date.now();
+    ops++;
+    if (ops % 200 === 0 || hits.size > 5000) {
+      for (const [k, timestamps] of hits.entries()) {
+        const fresh = timestamps.filter((ts) => now - ts < windowMs);
+        if (fresh.length === 0) hits.delete(k);
+        else hits.set(k, fresh);
+      }
+    }
+    const valid = (hits.get(key) || []).filter((ts) => now - ts < windowMs);
+    if (valid.length >= maxRequests) {
+      return res.status(429).json({error: 'Too many requests. Please try again shortly.'});
+    }
+    valid.push(now);
+    hits.set(key, valid);
+    return next();
+  };
+}
+
+export function validateUploadedFileMagicBytes(
+  filePath: string,
+  ext: string
+): {valid: boolean; reason?: string} {
+  try {
+    const fd = fs.openSync(filePath, 'r');
+    const buf = Buffer.alloc(4096);
+    const bytesRead = fs.readSync(fd, buf, 0, buf.length, 0);
+    fs.closeSync(fd);
+    const slice = buf.subarray(0, bytesRead);
+
+    if (bytesRead === 0) {
+      return {valid: false, reason: 'Empty file upload rejected.'};
+    }
+
+    if (ext === '.pdf') {
+      if (!slice.subarray(0, 5).equals(Buffer.from('%PDF-'))) {
+        return {valid: false, reason: 'File signature does not match a valid PDF document.'};
+      }
+      return {valid: true};
+    }
+
+    if (ext === '.png') {
+      const pngSig = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+      if (!slice.subarray(0, 8).equals(pngSig)) {
+        return {valid: false, reason: 'File signature does not match a valid PNG image.'};
+      }
+      return {valid: true};
+    }
+
+    if (ext === '.jpg' || ext === '.jpeg') {
+      if (!(slice[0] === 0xff && slice[1] === 0xd8 && slice[2] === 0xff)) {
+        return {valid: false, reason: 'File signature does not match a valid JPEG image.'};
+      }
+      return {valid: true};
+    }
+
+    if (ext === '.webp') {
+      if (
+        slice.subarray(0, 4).toString('ascii') !== 'RIFF' ||
+        slice.subarray(8, 12).toString('ascii') !== 'WEBP'
+      ) {
+        return {valid: false, reason: 'File signature does not match a valid WEBP image.'};
+      }
+      return {valid: true};
+    }
+
+    if (ext === '.csv') {
+      // Reject binary NUL bytes or disguised HTML/script payloads
+      if (slice.includes(0x00)) {
+        return {valid: false, reason: 'Binary content is not allowed in CSV uploads.'};
+      }
+      const textSample = slice.toString('utf8').toLowerCase();
+      if (/<script|<html|<!doctype|<svg/i.test(textSample)) {
+        return {valid: false, reason: 'Executable HTML/SVG content is not allowed in CSV uploads.'};
+      }
+      return {valid: true};
+    }
+
+    return {valid: false, reason: 'Unsupported file extension.'};
+  } catch {
+    return {valid: false, reason: 'Unable to inspect uploaded file.'};
+  }
+}
+
+export function logActivity(
+  db: Database.Database,
+  params: {
+    actorUserId?: number | null;
+    actorEmail?: string;
+    actorRole?: string;
+    action: string;
+    targetType?: string;
+    targetId?: string | number;
+    details?: string;
+    ipAddress?: string;
+  }
+) {
+  db.prepare(
+    `INSERT INTO activity_logs (actor_user_id, actor_email, actor_role, action, target_type, target_id, details, ip_address)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?)`
+  ).run(
+    params.actorUserId ?? null,
+    params.actorEmail ?? 'system',
+    params.actorRole ?? 'system',
+    params.action,
+    params.targetType ?? '',
+    String(params.targetId ?? ''),
+    params.details ?? '',
+    params.ipAddress ?? ''
+  );
+}
+
+export function parseJsonSafe<T>(raw: string | null | undefined, fallback: T): T {
+  if (!raw) return fallback;
+  try {
+    return JSON.parse(raw) as T;
+  } catch {
+    return fallback;
+  }
+}
+
+export function csvEscape(value: unknown): string {
+  const str = String(value ?? '');
+  const sanitized = /^[=+\-@\t\r]/.test(str) ? `'${str}` : str;
+  if (/[",\n\r]/.test(sanitized)) {
+    return `"${sanitized.replace(/"/g, '""')}"`;
+  }
+  return sanitized;
+}
+
+export function parseCsvRows(csvText: string): string[][] {
+  const rows: string[][] = [];
+  let row: string[] = [];
+  let field = '';
+  let inQuotes = false;
+
+  for (let i = 0; i < csvText.length; i++) {
+    const ch = csvText[i];
+    const next = csvText[i + 1];
+
+    if (inQuotes) {
+      if (ch === '"' && next === '"') {
+        field += '"';
+        i++;
+      } else if (ch === '"') {
+        inQuotes = false;
+      } else {
+        field += ch;
+      }
+    } else {
+      if (ch === '"') {
+        inQuotes = true;
+      } else if (ch === ',') {
+        row.push(field.trim());
+        field = '';
+      } else if (ch === '\n' || (ch === '\r' && next === '\n')) {
+        if (ch === '\r') i++;
+        row.push(field.trim());
+        if (row.some((cell) => cell.length > 0)) {
+          rows.push(row);
+        }
+        row = [];
+        field = '';
+      } else {
+        field += ch;
+      }
+    }
+  }
+  if (field.length > 0 || row.length > 0) {
+    row.push(field.trim());
+    if (row.some((cell) => cell.length > 0)) {
+      rows.push(row);
+    }
+  }
+  return rows;
+}
+
+export function sanitizeExternalUrl(
+  raw: unknown,
+  allowHashFragment = false,
+  allowUploadPath = false
+): string {
+  if (typeof raw !== 'string') return '';
+  const trimmed = raw.trim();
+  if (!trimmed) return '';
+  if (allowHashFragment && /^#[a-zA-Z0-9_-]+$/.test(trimmed)) {
+    return trimmed;
+  }
+  if (allowUploadPath && /^\/uploads\/[a-zA-Z0-9._-]+$/.test(trimmed)) {
+    return trimmed;
+  }
+  try {
+    const parsed = new URL(trimmed);
+    if (parsed.protocol === 'http:' || parsed.protocol === 'https:') {
+      return parsed.href;
+    }
+    return '';
+  } catch {
+    return '';
+  }
+}
+
