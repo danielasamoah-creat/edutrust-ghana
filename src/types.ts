@@ -132,6 +132,8 @@ export interface School {
   verified_at: string;
   updated_at: string;
   is_archived?: number;
+  is_featured?: number;
+  is_sponsored?: number;
   programmes?: Array<{id: number; name: string; slug: string}>;
   programme_ids?: number[];
 }
@@ -214,25 +216,119 @@ export interface TvetField {
   certification_info: string;
 }
 
+export const CAREER_CATEGORIES = [
+  'Health and Medicine',
+  'Engineering and Technology',
+  'Business and Finance',
+  'Education',
+  'Law and Governance',
+  'Agriculture',
+  'Science and Research',
+  'Arts and Communication',
+  'Skilled Trades and Technical Careers',
+  'Entrepreneurship',
+] as const;
+
+export type CareerCategory = (typeof CAREER_CATEGORIES)[number];
+
 export interface CareerPathway {
   id: number;
   slug: string;
   title: string;
+  career_category?: string;
+  secondary_categories?: string[];
   description: string;
+  responsibilities?: string[];
+  required_qualifications?: string;
   programmes: string[];
   subjects: string[];
   skills: string[];
   tertiary_courses: string[];
+  tvet_pathways?: string[];
+  certifications?: string[];
   further_study: string[];
   industries: string[];
   employment_areas: string[];
   entrepreneurship: string[];
+  career_progression?: string[];
+  is_published?: number;
+}
+
+export const PROSPECTUS_TIERS = [
+  'SHS',
+  'STEM',
+  'TVET',
+  'Technical University',
+  'University / Tertiary',
+  'College of Education',
+  'Health & Nursing Training',
+] as const;
+
+export const ADMISSION_EDUCATION_LEVELS = [
+  'Senior High Schools (SHS)',
+  'STEM Schools',
+  'Technical and TVET Institutions',
+  'Technical Universities',
+  'Traditional Universities',
+  'Other Tertiary Institutions',
+] as const;
+
+export type AdmissionEducationLevel = (typeof ADMISSION_EDUCATION_LEVELS)[number];
+
+export const PROSPECTUS_REQUIREMENT_SCOPES = [
+  'General Recommended Guidance',
+  'Official School Requirement',
+] as const;
+
+export const PROSPECTUS_DISTRIBUTION_PERMISSIONS = [
+  'Authorised Download',
+  'Admin Verified Upload',
+  'Official Link Only',
+] as const;
+
+export const CHECKLIST_PREPARATION_CATEGORIES = [
+  'Academic documents',
+  'Personal documents',
+  'Clothing',
+  'Bedding',
+  'Toiletries',
+  'Learning materials',
+  'Other recommended items',
+] as const;
+
+export type ChecklistPreparationCategory = (typeof CHECKLIST_PREPARATION_CATEGORIES)[number];
+
+export const PROSPECTUS_ITEM_CATEGORIES = [
+  'Clothing & Footwear',
+  'Stationery & Academic',
+  'Toiletries & Personal Care',
+  'Bedding & Dormitory',
+  'Workshop, Clinical & Other Essentials',
+] as const;
+
+export interface CategorizedChecklistGroup {
+  category: string;
+  mode: 'Boarding' | 'Day' | 'Both';
+  scope: 'General Recommended' | 'Official Requirement';
+  items: string[];
 }
 
 export interface ProspectusRecord {
   id: number;
   school_id: number | null;
   school_name: string | null;
+  school_region?: string | null;
+  school_category?: string | null;
+  school_phone?: string | null;
+  school_email?: string | null;
+  school_website?: string | null;
+  school_address?: string | null;
+  school_logo_url?: string | null;
+  directory_section?: string | null;
+  institution_tier?: string;
+  education_level?: string;
+  requirement_scope?: string;
+  region?: string;
   academic_year: string;
   title: string;
   version_label: string;
@@ -241,15 +337,32 @@ export interface ProspectusRecord {
   orientation_info: string;
   uniform_notes: string;
   rules_notes: string;
+  admission_requirements?: string;
+  minimum_qualifications?: string;
+  required_subjects?: string;
+  application_procedure?: string;
+  application_deadline?: string;
+  official_portal_url?: string;
+  contact_info?: string;
+  source_attribution?: string;
   pdf_url?: string;
+  distribution_permission?: 'Authorised Download' | 'Admin Verified Upload' | 'Official Link Only';
+  copyright_confirmed?: number;
+  is_featured?: number;
+  download_count?: number;
+  view_count?: number;
   fees_summary?: string;
   documents: string[];
   items: {
     boarding?: string[];
     day?: string[];
     schoolUseGroups?: Record<string, string[]>;
+    categorized?: CategorizedChecklistGroup[];
+    academicDocuments?: string[];
+    personalDocuments?: string[];
   };
   published_at: string;
+  updated_at?: string;
 }
 
 export interface PublicAd {
@@ -263,6 +376,7 @@ export interface PublicAd {
   destination_url: string;
   banner_url: string;
   school_id: number | null;
+  school_name?: string | null;
 }
 
 export const COUNSELLING_CATEGORIES = [
@@ -293,14 +407,68 @@ export const LEARNING_CATEGORIES = [
 export const OPPORTUNITY_TYPES = [
   'Scholarship',
   'Bursary',
-  'Educational Competition',
+  'Grant',
   'Internship',
   'Apprenticeship',
-  'Educational Event',
+  'Educational Competition',
+  'Educational Programme',
   'Workshop',
   'Career Fair',
+  'Educational Event',
   'Study Abroad',
   'Professional Training',
+] as const;
+
+export const SCHOLARSHIP_CATEGORIES = [
+  'Ghanaian Government Scholarships',
+  'International Scholarships',
+  'University Scholarships',
+  'Undergraduate Scholarships',
+  'Postgraduate Scholarships',
+  'TVET and Vocational Scholarships',
+  'STEM Scholarships',
+  'Educational Grants and Financial Aid',
+  'Internships and Graduate Programmes',
+  'Competitions and Educational Awards',
+] as const;
+
+export const OPPORTUNITY_FUNDING_TYPES = [
+  'Full Scholarship',
+  'Partial Scholarship',
+  'Tuition & Stipend',
+  'Grant / Financial Aid',
+  'Paid Internship / Stipend',
+  'Training Support / Materials',
+  'Award / Prize',
+] as const;
+
+export const OPPORTUNITY_LEVELS = [
+  'SHS / Pre-Tertiary',
+  'Vocational / TVET',
+  'Undergraduate',
+  'Undergraduate & Vocational',
+  'Undergraduate & Postgraduate',
+  'Postgraduate',
+  'SHS, TVET & Graduate',
+  'Undergraduate & Youth (18–40)',
+  'All Levels',
+] as const;
+
+export const OPPORTUNITY_LOCATIONS = [
+  'Local (Ghana)',
+  'International',
+  'Local & International',
+] as const;
+
+export const OPPORTUNITY_SUBJECTS = [
+  'All Subjects / Open',
+  'STEM & Engineering',
+  'STEM & Vocational Skills',
+  'Vocational & Technical Skills',
+  'Health & Sciences',
+  'Business & Entrepreneurship',
+  'Public Policy & Leadership',
+  'Career Readiness & Trades',
 ] as const;
 
 export interface CounsellorAvailability {
@@ -361,12 +529,72 @@ export interface CounsellingBooking {
   contact_email: string;
   topic_summary: string;
   status: 'Pending' | 'Confirmed' | 'Rescheduled' | 'Completed' | 'Cancelled' | 'Declined';
+  counsellor_response?: string;
   private_notes?: string;
   reschedule_reason: string;
   created_at: string;
   updated_at: string;
   history?: CounsellingBookingHistoryEntry[];
 }
+
+export interface SavedCareerAssessment {
+  id: number;
+  education_level: string;
+  answers: {
+    favoriteSubjects: string[];
+    interests: string[];
+    strengthsAbilities: string[];
+    talentsSkills: string[];
+    workEnvironments: string[];
+    careerAmbitions: string;
+  };
+  profile_summary: Record<string, unknown>;
+  recommendations: Array<{
+    slug: string;
+    title: string;
+    score: number;
+    shs_programmes: string[];
+    career_examples: string[];
+  }>;
+  created_at: string;
+}
+
+export interface StudentCounsellingNotification {
+  key: string;
+  booking_id: number;
+  booking_ref: string;
+  category: string;
+  status: string;
+  counsellor_name: string;
+  appointment_date: string;
+  appointment_time: string;
+  mode: string;
+  counsellor_response: string;
+  updated_at: string;
+  is_read: boolean;
+}
+
+export const LEARNING_LEVELS = [
+  'JHS / BECE',
+  'SHS / WASSCE',
+  'JHS & SHS',
+  'TVET & Tertiary',
+  'All Students',
+] as const;
+
+export const LEARNING_SUBJECTS = [
+  'Core Mathematics',
+  'Elective Mathematics',
+  'English Language',
+  'Integrated Science',
+  'Biology',
+  'Chemistry',
+  'Physics',
+  'Computing / ICT',
+  'Social Studies',
+  'Applied STEM',
+  'Study & Exam Skills',
+] as const;
 
 export interface LearningResource {
   id: number;
@@ -375,15 +603,25 @@ export interface LearningResource {
   category: string;
   subject: string;
   level_tag: string;
+  education_level?: string;
+  exam_type?: string;
   summary: string;
   content_body: string;
   resource_type: 'Article' | 'PDF' | 'Video Link' | 'External Resource';
   file_url: string;
+  answer_guide_url?: string;
+  answer_guide_body?: string;
   external_url: string;
   copyright_owner: string;
   copyright_confirmed: number;
   source_attribution: string;
+  license_type?: string;
   is_published: number;
+  is_featured?: number;
+  view_count?: number;
+  download_count?: number;
+  file_size_bytes?: number;
+  answer_guide_size_bytes?: number;
   created_at: string;
   updated_at: string;
 }
@@ -393,19 +631,50 @@ export interface OpportunityRecord {
   slug: string;
   title: string;
   opportunity_type: string;
+  scholarship_category?: string;
+  funding_type?: string;
   provider: string;
+  education_level?: string;
+  location_scope?: string;
+  country_region?: string;
+  subject_focus?: string;
   description: string;
+  benefits?: string;
   eligibility: string;
   requirements: string;
+  opening_date?: string;
   deadline: string;
+  deadline_note?: string;
+  deadline_status?: 'Open' | 'Closing Soon' | 'Opening Soon' | 'Closed';
+  days_remaining?: number | null;
+  days_until_open?: number | null;
   application_instructions: string;
   official_link: string;
+  supporting_document_url?: string;
+  supporting_document_name?: string;
+  contact_info?: string;
   source_of_info: string;
   verification_status: 'Verified' | 'Provisional' | 'Unverified';
   is_published: number;
+  is_featured?: number;
+  is_archived?: number;
+  view_count?: number;
+  click_count?: number;
   is_expired?: boolean;
   created_at: string;
   updated_at: string;
+}
+
+export interface OpportunityDeadlineNotification {
+  key: string;
+  opportunity_id: number;
+  title: string;
+  provider: string;
+  deadline: string;
+  deadline_status: 'Open' | 'Closing Soon' | 'Opening Soon' | 'Closed';
+  days_remaining: number | null;
+  tracking_status: 'Saved' | 'Interested' | 'Applied';
+  is_read: boolean;
 }
 
 export interface CareerAssessmentTrack {
@@ -423,3 +692,167 @@ export interface CareerAssessmentTrack {
   tertiary_qualifications: string[];
   is_published: number;
 }
+
+export interface ExamSchedulePaper {
+  date: string;
+  time: string;
+  paper_code: string;
+  subject: string;
+  duration: string;
+}
+
+export interface ExamScheduleRecord {
+  id: number;
+  exam_type: 'BECE' | 'WASSCE';
+  candidate_category: 'School' | 'Private';
+  sitting_label: string;
+  academic_year: string;
+  start_date: string;
+  end_date: string;
+  is_date_verified: number;
+  timetable_status: string;
+  timetable_pdf_url: string;
+  official_source_url: string;
+  registration_window: string;
+  registration_guidance: string;
+  papers: ExamSchedulePaper[];
+  source_attribution: string;
+  is_published: number;
+  updated_at: string;
+}
+
+export interface ExamRegionalOffice {
+  region: string;
+  office_name: string;
+  location: string;
+  telephone: string;
+  digital_address: string;
+  postal_address?: string;
+  email?: string;
+}
+
+export interface ExamPracticeQuestion {
+  id: string;
+  exam_type: 'BECE' | 'WASSCE';
+  subject: string;
+  topic: string;
+  question: string;
+  options: string[];
+  correct_index: number;
+  explanation: string;
+}
+
+export interface StudentProfile {
+  user_id: number;
+  email: string;
+  full_name: string;
+  role: UserRole;
+  education_level: string;
+  region: string;
+  target_exam: string;
+  current_school: string;
+  phone: string;
+  notify_admissions: boolean;
+  notify_scholarships: boolean;
+  notify_exams: boolean;
+  notify_counselling: boolean;
+  notify_learning: boolean;
+}
+
+export interface StudentSavedItemSummary {
+  saved_type: 'school' | 'opportunity' | 'learning_resource';
+  item_id: number;
+  saved_at: string;
+}
+
+export interface StudentRecentView {
+  id: number;
+  item_type: 'school' | 'opportunity' | 'learning_resource' | 'prospectus' | 'section';
+  item_id: number | null;
+  item_key: string;
+  title: string;
+  subtitle: string;
+  section_target: string;
+  viewed_at: string;
+}
+
+export interface StudentAppointment {
+  id: number;
+  booking_ref: string;
+  category: string;
+  counsellor_id: number | null;
+  counsellor_name: string | null;
+  appointment_date: string;
+  appointment_time: string;
+  mode: 'Telephone' | 'Online';
+  client_name: string;
+  client_role: 'Student' | 'Parent/Guardian';
+  status: 'Pending' | 'Confirmed' | 'Rescheduled' | 'Completed' | 'Cancelled' | 'Declined';
+  reschedule_reason: string;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface StudentNotification {
+  notification_key: string;
+  category: 'Admissions' | 'Scholarships' | 'Examinations' | 'Counselling' | 'Learning' | 'General';
+  title: string;
+  message: string;
+  source_attribution: string;
+  action_label: string;
+  action_target: string;
+  external_url: string;
+  published_at: string;
+  is_read: boolean;
+}
+
+export interface StudentDeadlineItem {
+  key: string;
+  kind: 'Scholarship / Opportunity' | 'Verified Examination' | 'Admission Guidance';
+  title: string;
+  deadline: string;
+  deadline_status: 'Open' | 'Closing Soon' | 'Closed' | 'Upcoming';
+  days_remaining: number | null;
+  provider_or_source: string;
+  action_target: string;
+  external_url: string;
+  is_saved?: boolean;
+}
+
+export interface PlatformAnnouncement {
+  id: number;
+  title: string;
+  category: 'Admissions' | 'Scholarships' | 'Examinations' | 'Learning' | 'General';
+  summary: string;
+  action_label: string;
+  action_target: string;
+  external_url: string;
+  source_attribution: string;
+  is_published: number;
+  published_at: string;
+}
+
+export interface PolicyItem {
+  id: string;
+  title: string;
+  updated: string;
+  body: string[];
+}
+
+export interface SupportInfo {
+  support_phone: string;
+  support_whatsapp: string;
+  support_email: string;
+  support_hours: string;
+  independence_disclaimer: string;
+  exam_guidance_notice: string;
+  waec_direct_url?: string;
+  waec_eresults_url?: string;
+  waec_portal_url?: string;
+  cssps_portal_url?: string;
+  bece_guidance_note?: string;
+  wassce_guidance_note?: string;
+}
+
+
+

@@ -11,6 +11,7 @@ import {
 import type {Programme, School, Subject, SubjectCombination} from '../types';
 import {LearningModule} from './LearningModule';
 import {ToolsModule} from './ToolsModule';
+import {AdBanner} from './AdBanner';
 
 export type StudentGuidanceTab =
   | 'programmes'
@@ -106,6 +107,7 @@ export const StudentGuidanceModule: React.FC<StudentGuidanceModuleProps> = ({
           combinations={combinations}
         />
       )}
+      {isToolTab && <AdBanner placement="Career Guidance" onNavigateSection={onNavigateSection} />}
     </div>
   );
 };

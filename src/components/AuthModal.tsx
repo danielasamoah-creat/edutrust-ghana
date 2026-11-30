@@ -1,6 +1,7 @@
 import React, {useState} from 'react';
 import {ShieldCheck, X} from 'lucide-react';
 import type {AuthUser} from '../types';
+import {authFetch, setSessionToken} from '../utils/authSession';
 
 interface AuthModalProps {
   bootstrapRequired: boolean;
@@ -33,7 +34,7 @@ export const AuthModal: React.FC<AuthModalProps> = ({
     setError('');
     setBusy(true);
     try {
-      const res = await fetch('/api/auth/bootstrap-admin', {
+      const res = await authFetch('/api/auth/bootstrap-admin', {
         method: 'POST',
         headers: {'Content-Type': 'application/json'},
         body: JSON.stringify({email, full_name: fullName, password}),
@@ -43,6 +44,7 @@ export const AuthModal: React.FC<AuthModalProps> = ({
         setError(data.error || 'Could not create administrator account.');
         return;
       }
+      setSessionToken(data.sessionToken || null);
       onAuthenticated(data.user);
     } catch {
       setError('Network error while configuring administrator account.');
@@ -56,7 +58,7 @@ export const AuthModal: React.FC<AuthModalProps> = ({
     setError('');
     setBusy(true);
     try {
-      const res = await fetch('/api/auth/login', {
+      const res = await authFetch('/api/auth/login', {
         method: 'POST',
         headers: {'Content-Type': 'application/json'},
         body: JSON.stringify({email, password, mfaCode: mfaRequired ? mfaCode : undefined}),
@@ -76,6 +78,13 @@ export const AuthModal: React.FC<AuthModalProps> = ({
         setError(data.error || 'Sign in failed.');
         return;
       }
+      if (data.user?.role === 'public_user') {
+        await authFetch('/api/auth/logout', {method: 'POST'}).catch(() => {});
+        setSessionToken(null);
+        setError('This account is registered as a Student account and cannot access the Staff & Administrator Workspace.');
+        return;
+      }
+      setSessionToken(data.sessionToken || null);
       onAuthenticated(data.user);
     } catch {
       setError('Unable to reach authentication server. Check your connection.');

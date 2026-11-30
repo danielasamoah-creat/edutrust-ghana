@@ -237,7 +237,7 @@ export function createCounsellorRouter(db: Database.Database): Router {
       return res.status(403).json({error: 'Access denied: booking belongs to another counsellor.'});
     }
 
-    const {status, availability_id, appointment_date, appointment_time, mode, private_notes, reschedule_reason} = req.body || {};
+    const {status, availability_id, appointment_date, appointment_time, mode, private_notes, counsellor_response, reschedule_reason} = req.body || {};
     const allowedStatuses = ['Pending', 'Confirmed', 'Rescheduled', 'Completed', 'Cancelled', 'Declined'];
     const currentStatus = String(booking.status);
     const nextStatus = typeof status === 'string' && allowedStatuses.includes(status) ? status : currentStatus;
@@ -331,6 +331,10 @@ export function createCounsellorRouter(db: Database.Database): Router {
         }
 
         const effectiveStatus = scheduleChanged && nextStatus === currentStatus ? 'Rescheduled' : nextStatus;
+        const cleanResponse =
+          typeof counsellor_response === 'string' ? counsellor_response.trim().slice(0, 1000) : null;
+        const responseChanged =
+          cleanResponse !== null && cleanResponse !== String(booking.counsellor_response || '');
 
         db.prepare(
           `UPDATE counselling_bookings SET
@@ -340,6 +344,7 @@ export function createCounsellorRouter(db: Database.Database): Router {
             appointment_time = ?,
             mode = ?,
             private_notes = COALESCE(?, private_notes),
+            counsellor_response = COALESCE(?, counsellor_response),
             reschedule_reason = COALESCE(?, reschedule_reason),
             updated_by = ?,
             updated_at = datetime('now')
@@ -351,12 +356,13 @@ export function createCounsellorRouter(db: Database.Database): Router {
           nextTime,
           nextMode,
           typeof private_notes === 'string' ? private_notes : null,
+          cleanResponse,
           typeof reschedule_reason === 'string' ? reschedule_reason : null,
           req.user!.id,
           id
         );
 
-        if (scheduleChanged || effectiveStatus !== currentStatus || nextMode !== String(booking.mode)) {
+        if (scheduleChanged || effectiveStatus !== currentStatus || nextMode !== String(booking.mode) || responseChanged) {
           recordBookingHistory(db, {
             bookingId: id,
             bookingRef: String(booking.booking_ref),
@@ -370,7 +376,9 @@ export function createCounsellorRouter(db: Database.Database): Router {
                     ? 'BOOKING_CONFIRMED'
                     : effectiveStatus === 'Completed'
                       ? 'BOOKING_COMPLETED'
-                      : 'BOOKING_UPDATED',
+                      : responseChanged && effectiveStatus === currentStatus
+                        ? 'COUNSELLOR_RESPONSE_SENT'
+                        : 'BOOKING_UPDATED',
             previousStatus: currentStatus,
             newStatus: effectiveStatus,
             previousCounsellorId: Number(booking.counsellor_id),
@@ -382,7 +390,12 @@ export function createCounsellorRouter(db: Database.Database): Router {
             newDate: nextDate,
             newTime: nextTime,
             mode: nextMode,
-            reason: typeof reschedule_reason === 'string' ? reschedule_reason.trim().slice(0, 300) : '',
+            reason:
+              typeof reschedule_reason === 'string' && reschedule_reason.trim()
+                ? reschedule_reason.trim().slice(0, 300)
+                : responseChanged
+                  ? 'Student-facing guidance response updated'
+                  : '',
             actorType: 'counsellor',
             actorUserId: req.user!.id,
             actorLabel: String(profile.display_name || req.user!.full_name),

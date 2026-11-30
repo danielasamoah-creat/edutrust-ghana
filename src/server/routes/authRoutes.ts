@@ -3,6 +3,7 @@ import type Database from 'better-sqlite3';
 import {
   clearSessionCookie,
   createRateLimiter,
+  extractBearerToken,
   generateOpaqueToken,
   generateTotpSecret,
   hashPassword,
@@ -110,6 +111,7 @@ export function createAuthRouter(db: Database.Database): Router {
     setSessionCookie(req, res, rawToken);
 
     return res.status(201).json({
+      sessionToken: rawToken,
       user: {
         id: createdUserId,
         email: cleanEmail,
@@ -185,6 +187,7 @@ export function createAuthRouter(db: Database.Database): Router {
     setSessionCookie(req, res, rawToken);
 
     return res.json({
+      sessionToken: rawToken,
       user: {
         id: user.id,
         email: user.email,
@@ -197,8 +200,9 @@ export function createAuthRouter(db: Database.Database): Router {
   });
 
   router.post('/logout', (req, res) => {
-    const token = req.cookies?.shs_session as string | undefined;
-    if (token) {
+    const cookieToken = req.cookies?.shs_session as string | undefined;
+    const bearerToken = extractBearerToken(req);
+    for (const token of new Set([cookieToken, bearerToken].filter((t): t is string => Boolean(t)))) {
       db.prepare('DELETE FROM sessions WHERE token_hash = ?').run(hashToken(token));
     }
     if (req.user) {

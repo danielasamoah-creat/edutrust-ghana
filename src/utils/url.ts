@@ -11,7 +11,7 @@ export function sanitizeExternalUrl(
     return trimmed;
   }
 
-  if (allowUploadPath && /^\/uploads\/[a-zA-Z0-9._-]+$/.test(trimmed)) {
+  if (allowUploadPath && /^\/(?:uploads|learning-materials)\/[a-zA-Z0-9._-]+$/.test(trimmed)) {
     return trimmed;
   }
 

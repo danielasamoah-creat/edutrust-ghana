@@ -444,9 +444,28 @@ export const LearningModule: React.FC<LearningModuleProps> = ({
             {activeCareer && (
               <div className="rounded-xl border border-[#E0E0E1] bg-white p-6 lg:col-span-8 space-y-5">
                 <div>
-                  <h4 className="font-display text-2xl font-bold text-[#151515]">{activeCareer.title}</h4>
+                  {activeCareer.career_category && (
+                    <div className="text-xs font-semibold uppercase tracking-wider text-[#2B40B6]">
+                      {activeCareer.career_category}
+                      {activeCareer.secondary_categories && activeCareer.secondary_categories.length > 0
+                        ? ` · ${activeCareer.secondary_categories.join(' · ')}`
+                        : ''}
+                    </div>
+                  )}
+                  <h4 className="mt-1 font-display text-2xl font-bold text-[#151515]">{activeCareer.title}</h4>
                   <p className="mt-2 text-sm leading-relaxed text-[#424248]">{activeCareer.description}</p>
                 </div>
+
+                {activeCareer.responsibilities && activeCareer.responsibilities.length > 0 && (
+                  <div className="border-t border-[#E0E0E1] pt-4">
+                    <h5 className="font-display text-sm font-semibold text-[#151515]">Main Responsibilities</h5>
+                    <ul className="mt-1.5 list-disc pl-5 space-y-1 text-sm text-[#424248]">
+                      {activeCareer.responsibilities.map((r) => (
+                        <li key={r}>{r}</li>
+                      ))}
+                    </ul>
+                  </div>
+                )}
 
                 <div className="grid grid-cols-1 gap-5 border-t border-[#E0E0E1] pt-5 sm:grid-cols-2">
                   <div>
@@ -457,6 +476,14 @@ export const LearningModule: React.FC<LearningModuleProps> = ({
                     <h5 className="font-display text-sm font-semibold text-[#151515]">Relevant Subjects</h5>
                     <p className="mt-1.5 text-sm text-[#424248]">{activeCareer.subjects.join(' · ')}</p>
                   </div>
+                  {activeCareer.required_qualifications && (
+                    <div className="sm:col-span-2">
+                      <h5 className="font-display text-sm font-semibold text-[#151515]">
+                        Required Educational Qualifications
+                      </h5>
+                      <p className="mt-1.5 text-sm text-[#424248]">{activeCareer.required_qualifications}</p>
+                    </div>
+                  )}
                   <div>
                     <h5 className="font-display text-sm font-semibold text-[#151515]">Required Skills</h5>
                     <p className="mt-1.5 text-sm text-[#424248]">{activeCareer.skills.join(' · ')}</p>
@@ -465,16 +492,38 @@ export const LearningModule: React.FC<LearningModuleProps> = ({
                     <h5 className="font-display text-sm font-semibold text-[#151515]">Tertiary Courses</h5>
                     <p className="mt-1.5 text-sm text-[#424248]">{activeCareer.tertiary_courses.join(' · ')}</p>
                   </div>
+                  {activeCareer.tvet_pathways && activeCareer.tvet_pathways.length > 0 && (
+                    <div>
+                      <h5 className="font-display text-sm font-semibold text-[#151515]">TVET Pathways</h5>
+                      <p className="mt-1.5 text-sm text-[#424248]">{activeCareer.tvet_pathways.join(' · ')}</p>
+                    </div>
+                  )}
+                  {activeCareer.certifications && activeCareer.certifications.length > 0 && (
+                    <div>
+                      <h5 className="font-display text-sm font-semibold text-[#151515]">
+                        Professional Certifications
+                      </h5>
+                      <p className="mt-1.5 text-sm text-[#424248]">{activeCareer.certifications.join(' · ')}</p>
+                    </div>
+                  )}
                   <div>
                     <h5 className="font-display text-sm font-semibold text-[#151515]">Further Study</h5>
                     <p className="mt-1.5 text-sm text-[#424248]">{activeCareer.further_study.join(' · ')}</p>
                   </div>
                   <div>
-                    <h5 className="font-display text-sm font-semibold text-[#151515]">Industries & Employment Areas</h5>
+                    <h5 className="font-display text-sm font-semibold text-[#151515]">Industries &amp; Employment Areas</h5>
                     <p className="mt-1.5 text-sm text-[#424248]">
                       {activeCareer.industries.join(', ')} ({activeCareer.employment_areas.join(', ')})
                     </p>
                   </div>
+                  {activeCareer.career_progression && activeCareer.career_progression.length > 0 && (
+                    <div className="sm:col-span-2">
+                      <h5 className="font-display text-sm font-semibold text-[#151515]">Possible Career Progression</h5>
+                      <p className="mt-1.5 text-sm text-[#424248]">
+                        {activeCareer.career_progression.join(' -> ')}
+                      </p>
+                    </div>
+                  )}
                   <div className="sm:col-span-2">
                     <h5 className="font-display text-sm font-semibold text-[#151515]">Entrepreneurship Opportunities</h5>
                     <p className="mt-1.5 text-sm text-[#424248]">{activeCareer.entrepreneurship.join(' · ')}</p>

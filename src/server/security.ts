@@ -174,8 +174,20 @@ export function generateOpaqueToken(): string {
 export function isRequestHttps(req: Request): boolean {
   if (req.secure) return true;
   const proto = req.get('x-forwarded-proto');
-  if (!proto) return false;
-  return proto.split(',')[0].trim().toLowerCase() === 'https';
+  if (proto && proto.split(',')[0].trim().toLowerCase() === 'https') return true;
+  if (req.get('x-forwarded-ssl')?.toLowerCase() === 'on') return true;
+  const origin = req.get('origin')?.toLowerCase() || '';
+  if (origin.startsWith('https://')) return true;
+  const referer = req.get('referer')?.toLowerCase() || '';
+  if (referer.startsWith('https://')) return true;
+  return false;
+}
+
+export function extractBearerToken(req: Request): string | undefined {
+  const header = req.get('authorization');
+  if (!header) return undefined;
+  const match = /^Bearer\s+([A-Za-z0-9._~+/-]+=*)$/i.exec(header.trim());
+  return match ? match[1] : undefined;
 }
 
 export function setSessionCookie(req: Request, res: Response, rawToken: string): void {
@@ -288,48 +300,68 @@ export function createAuthMiddleware(db: Database.Database) {
       }
     }
 
-    const token = req.cookies?.shs_session as string | undefined;
-    if (!token) {
+    const bearerToken = extractBearerToken(req);
+    const cookieToken = req.cookies?.shs_session as string | undefined;
+    const candidateTokens = Array.from(
+      new Set([bearerToken, cookieToken].filter((t): t is string => Boolean(t && t.trim())))
+    );
+
+    if (candidateTokens.length === 0) {
       req.user = null;
       return next();
     }
-    const tokenHash = hashToken(token);
-    const row = db
-      .prepare(
-        `SELECT s.user_id, s.expires_at, u.email, u.full_name, u.role, u.assigned_school_id, u.is_active, u.mfa_enabled
-         FROM sessions s
-         JOIN users u ON u.id = s.user_id
-         WHERE s.token_hash = ?`
-      )
-      .get(tokenHash) as
-      | {
-          user_id: number;
-          expires_at: string;
-          email: string;
-          full_name: string;
-          role: UserRole;
-          assigned_school_id: number | null;
-          is_active: number;
-          mfa_enabled: number;
-        }
-      | undefined;
 
-    if (!row || !row.is_active || new Date(row.expires_at).getTime() <= now) {
+    const sessionStmt = db.prepare(
+      `SELECT s.user_id, s.expires_at, u.email, u.full_name, u.role, u.assigned_school_id, u.is_active, u.mfa_enabled
+       FROM sessions s
+       JOIN users u ON u.id = s.user_id
+       WHERE s.token_hash = ?`
+    );
+
+    type SessionRow = {
+      user_id: number;
+      expires_at: string;
+      email: string;
+      full_name: string;
+      role: UserRole;
+      assigned_school_id: number | null;
+      is_active: number;
+      mfa_enabled: number;
+    };
+
+    let validRow: SessionRow | undefined;
+    let invalidCookieHash: string | null = null;
+
+    for (const candidate of candidateTokens) {
+      const tokenHash = hashToken(candidate);
+      const row = sessionStmt.get(tokenHash) as SessionRow | undefined;
+      if (row && row.is_active && new Date(row.expires_at).getTime() > now) {
+        validRow = row;
+        break;
+      }
       if (row) {
         db.prepare('DELETE FROM sessions WHERE token_hash = ?').run(tokenHash);
       }
-      clearSessionCookie(req, res);
+      if (candidate === cookieToken) {
+        invalidCookieHash = tokenHash;
+      }
+    }
+
+    if (!validRow) {
+      if (invalidCookieHash || cookieToken) {
+        clearSessionCookie(req, res);
+      }
       req.user = null;
       return next();
     }
 
     req.user = {
-      id: row.user_id,
-      email: row.email,
-      full_name: row.full_name,
-      role: row.role,
-      assigned_school_id: row.assigned_school_id,
-      mfa_enabled: Boolean(row.mfa_enabled),
+      id: validRow.user_id,
+      email: validRow.email,
+      full_name: validRow.full_name,
+      role: validRow.role,
+      assigned_school_id: validRow.assigned_school_id,
+      mfa_enabled: Boolean(validRow.mfa_enabled),
     };
     return next();
   };
@@ -656,7 +688,7 @@ export function sanitizeExternalUrl(
   if (allowHashFragment && /^#[a-zA-Z0-9_-]+$/.test(trimmed)) {
     return trimmed;
   }
-  if (allowUploadPath && /^\/uploads\/[a-zA-Z0-9._-]+$/.test(trimmed)) {
+  if (allowUploadPath && /^\/(?:uploads|learning-materials)\/[a-zA-Z0-9._-]+$/.test(trimmed)) {
     return trimmed;
   }
   try {

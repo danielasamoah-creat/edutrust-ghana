@@ -3,13 +3,17 @@ import {
   Archive,
   Award,
   BarChart3,
+  Bell,
   BookOpen,
   Building2,
   Calendar,
+  CheckCircle2,
   Database,
   Download,
   Edit3,
+  ExternalLink,
   FileDown,
+  Globe,
   Headset,
   KeyRound,
   Layers,
@@ -23,6 +27,7 @@ import {
   Search,
   Settings,
   Shield,
+  Star,
   Trash2,
   Upload,
   Users,
@@ -31,25 +36,172 @@ import {
 } from 'lucide-react';
 import {jsPDF} from 'jspdf';
 import {
+  ADMISSION_EDUCATION_LEVELS,
   INSTITUTION_CATEGORIES,
   LEARNING_CATEGORIES,
+  LEARNING_LEVELS,
+  LEARNING_SUBJECTS,
+  OPPORTUNITY_FUNDING_TYPES,
+  OPPORTUNITY_LEVELS,
+  OPPORTUNITY_LOCATIONS,
+  OPPORTUNITY_SUBJECTS,
   OPPORTUNITY_TYPES,
+  SCHOLARSHIP_CATEGORIES,
+  PROSPECTUS_DISTRIBUTION_PERMISSIONS,
+  PROSPECTUS_REQUIREMENT_SCOPES,
+  PROSPECTUS_TIERS,
   type AuthUser,
   type CareerAssessmentTrack,
   type CounsellingBooking,
   type CounsellorPublic,
   type DirectorySection,
+  type ExamScheduleRecord,
   type InstitutionCategoryRecord,
   type LearningResource,
   type OpportunityRecord,
+  type PlatformAnnouncement,
+  type PolicyItem,
   type Programme,
+  type ProspectusRecord,
   type School,
   type SchoolCategory,
   type StemClassification,
+  type SupportInfo,
   type VerificationStatus,
 } from '../types';
 import {sanitizeExternalUrl} from '../utils/url';
+import {authDownload, authFetch, setSessionToken} from '../utils/authSession';
 import {CounsellorWorkspace} from './CounsellorWorkspace';
+
+const AD_PLACEMENT_OPTIONS: Array<{value: string; label: string; hint: string}> = [
+  {value: 'Dashboard', label: 'Homepage', hint: 'Main EduTrust homepage overview'},
+  {value: 'Learning Centre', label: 'Learning Centre', hint: 'Study notes, past questions & videos'},
+  {value: 'Scholarships & Opportunities', label: 'Scholarships & Opportunities', hint: 'Scholarships, grants & bursaries'},
+  {value: 'School Directory', label: 'Explore Institutions', hint: 'SHS, TVET, STEM & tertiary directory'},
+  {value: 'Career Guidance', label: 'Career Guidance & Counselling', hint: 'Guidance, counselling & selection tools'},
+  {value: 'Admission Prospectus', label: 'Admission & Prospectus Centre', hint: 'Admission checklists & prospectuses'},
+  {value: 'BECE & WASSCE Support', label: 'BECE & WASSCE Support', hint: 'Results checker & exam support'},
+  {value: 'Programme Guide', label: 'Programme Guide', hint: 'SHS academic programmes overview'},
+  {value: 'STEM', label: 'STEM Learning Hub', hint: 'STEM education & robotics hub'},
+  {value: 'TVET', label: 'TVET Learning Hub', hint: 'CTVET trades & technical pathways'},
+  {value: 'Footer', label: 'Site Footer', hint: 'Sitewide footer banner'},
+];
+
+const AD_PLACEMENT_LABEL_MAP = new Map(AD_PLACEMENT_OPTIONS.map((o) => [o.value, o.label]));
+
+function formatPlacementLabel(value: string): string {
+  return AD_PLACEMENT_LABEL_MAP.get(value) || value;
+}
+
+function extractAdPlacements(record: Record<string, unknown>): string[] {
+  const rawList: string[] = [];
+  if (Array.isArray(record.placements)) {
+    for (const item of record.placements) {
+      const cleaned = String(item || '').trim();
+      if (cleaned) rawList.push(cleaned);
+    }
+  }
+  if (rawList.length === 0 && typeof record.placement === 'string' && record.placement.trim()) {
+    rawList.push(record.placement.trim());
+  }
+  return Array.from(new Set(rawList));
+}
+
+interface PlacementMultiSelectProps {
+  selected: string[];
+  onChange: (next: string[]) => void;
+  idPrefix: string;
+}
+
+const PlacementMultiSelect: React.FC<PlacementMultiSelectProps> = ({selected, onChange, idPrefix}) => {
+  const uniqueSelected = Array.from(new Set(selected));
+  const allValues = AD_PLACEMENT_OPTIONS.map((o) => o.value);
+  const allSelected = allValues.every((v) => uniqueSelected.includes(v));
+
+  const togglePlacement = (value: string) => {
+    if (uniqueSelected.includes(value)) {
+      onChange(uniqueSelected.filter((item) => item !== value));
+    } else {
+      onChange(Array.from(new Set([...uniqueSelected, value])));
+    }
+  };
+
+  return (
+    <div className="sm:col-span-2 rounded-lg border border-[#E0E0E1] bg-[#F8F9FC] p-3 space-y-2.5">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div>
+          <span className="block text-xs font-semibold text-[#151515]">
+            Target Website Placements *
+          </span>
+          <span className="text-[11px] text-[#5A5A62]">
+            Choose one or more EduTrust sections ({uniqueSelected.length} of {allValues.length} selected)
+          </span>
+        </div>
+        <div className="flex flex-wrap items-center gap-1.5">
+          <button
+            type="button"
+            onClick={() => onChange(allValues)}
+            disabled={allSelected}
+            className="min-h-[32px] rounded-md border border-[#2B40B6] bg-white px-2.5 py-1 text-[11px] font-semibold text-[#2B40B6] hover:bg-[#2B40B6] hover:text-white disabled:opacity-50 disabled:cursor-not-allowed transition-colors cursor-pointer"
+          >
+            Select All
+          </button>
+          <button
+            type="button"
+            onClick={() => onChange([])}
+            disabled={uniqueSelected.length === 0}
+            className="min-h-[32px] rounded-md border border-[#E0E0E1] bg-white px-2.5 py-1 text-[11px] font-semibold text-[#424248] hover:border-red-300 hover:text-red-700 disabled:opacity-50 disabled:cursor-not-allowed transition-colors cursor-pointer"
+          >
+            Clear All
+          </button>
+        </div>
+      </div>
+
+      <div className="grid grid-cols-1 gap-1.5 sm:grid-cols-2">
+        {AD_PLACEMENT_OPTIONS.map((opt) => {
+          const checked = uniqueSelected.includes(opt.value);
+          const inputId = `${idPrefix}-${opt.value.toLowerCase().replace(/[^a-z0-9]+/g, '-')}`;
+          return (
+            <label
+              key={opt.value}
+              htmlFor={inputId}
+              className={`flex items-start gap-2 rounded-lg border px-2.5 py-2 text-xs cursor-pointer transition-colors ${
+                checked
+                  ? 'border-[#2B40B6] bg-white text-[#0B0B60]'
+                  : 'border-[#E0E0E1] bg-white/80 text-[#151515] hover:border-[#2B40B6]/50'
+              }`}
+            >
+              <input
+                id={inputId}
+                type="checkbox"
+                checked={checked}
+                onChange={() => togglePlacement(opt.value)}
+                className="mt-0.5 h-4 w-4 shrink-0 accent-[#2B40B6] cursor-pointer"
+              />
+              <span className="min-w-0 leading-snug">
+                <span className="block font-semibold">{opt.label}</span>
+                <span className="block text-[10px] text-[#5A5A62]">{opt.hint}</span>
+              </span>
+            </label>
+          );
+        })}
+      </div>
+
+      <div className="rounded-md border border-[#E0E0E1] bg-white px-2.5 py-2 text-[11px]">
+        {uniqueSelected.length === 0 ? (
+          <span className="font-medium text-amber-700">
+            No placements selected. Select at least one placement or click Select All before saving.
+          </span>
+        ) : (
+          <span className="text-[#424248]">
+            <strong className="text-[#0B0B60]">Selected Placements ({uniqueSelected.length}): </strong>
+            {uniqueSelected.map((p) => formatPlacementLabel(p)).join(' · ')}
+          </span>
+        )}
+      </div>
+    </div>
+  );
+};
 
 const GHANA_16_REGIONS = [
   'Greater Accra',
@@ -83,6 +235,7 @@ type AdminTab =
   | 'schools'
   | 'curriculum'
   | 'learning'
+  | 'announcements'
   | 'counselling'
   | 'candidates'
   | 'ads'
@@ -91,6 +244,23 @@ type AdminTab =
   | 'settings';
 
 export const AdminWorkspace: React.FC<AdminWorkspaceProps> = (props) => {
+  if (props.user.role === 'public_user') {
+    return (
+      <div className="rounded-xl border border-red-200 bg-red-50 p-6 text-sm text-red-900 space-y-3">
+        <div className="font-display text-base font-bold">Staff &amp; Administrator Access Restricted</div>
+        <p>
+          Student accounts cannot access the EduTrust Ghana Administration Workspace. Please sign out and use public learning, comparison, and scholarship tools.
+        </p>
+        <button
+          type="button"
+          onClick={props.onLogout}
+          className="rounded-lg bg-[#0B0B60] px-4 py-2 text-xs font-semibold text-white hover:bg-[#2B40B6] cursor-pointer"
+        >
+          Sign Out
+        </button>
+      </div>
+    );
+  }
   if (props.user.role === 'counsellor') {
     return (
       <CounsellorWorkspace
@@ -121,6 +291,7 @@ const AdminStaffConsole: React.FC<AdminWorkspaceProps> = ({
   // Dashboard state
   const [dash, setDash] = useState<{
     stats: Record<string, number>;
+    topAds?: Array<Record<string, unknown>>;
     charts: {
       schoolsByRegion: Array<{region: string; count: number}>;
       schoolsByCategory: Array<{category: string; count: number}>;
@@ -132,7 +303,10 @@ const AdminStaffConsole: React.FC<AdminWorkspaceProps> = ({
   const [schools, setSchools] = useState<School[]>([]);
   const [adminSchoolSearch, setAdminSchoolSearch] = useState('');
   const [adminSectionFilter, setAdminSectionFilter] = useState<'All' | DirectorySection>('All');
+  const [adminRegionFilter, setAdminRegionFilter] = useState('All');
   const [adminVerificationFilter, setAdminVerificationFilter] = useState<'All' | VerificationStatus>('All');
+  const [adminFeaturedOnly, setAdminFeaturedOnly] = useState(false);
+  const [showRegionsOverview, setShowRegionsOverview] = useState(false);
   const [newSchool, setNewSchool] = useState({
     code: '',
     name: '',
@@ -152,6 +326,7 @@ const AdminStaffConsole: React.FC<AdminWorkspaceProps> = ({
     accreditation_status: '',
     source_of_info: '',
     verification_status: 'Verified' as VerificationStatus,
+    is_featured: false,
     phone: '',
     email: '',
     website: '',
@@ -171,6 +346,7 @@ const AdminStaffConsole: React.FC<AdminWorkspaceProps> = ({
   const [csvSkippedList, setCsvSkippedList] = useState<string[]>([]);
   const [institutionCategories, setInstitutionCategories] = useState<InstitutionCategoryRecord[]>([]);
   const [showCategoryManager, setShowCategoryManager] = useState(false);
+  const [editingCategory, setEditingCategory] = useState<InstitutionCategoryRecord | null>(null);
   const [newCategoryForm, setNewCategoryForm] = useState({
     name: '',
     regulator: '',
@@ -225,16 +401,91 @@ const AdminStaffConsole: React.FC<AdminWorkspaceProps> = ({
     subject_type: 'Elective',
     category: 'General',
   });
+  const [examSchedules, setExamSchedules] = useState<ExamScheduleRecord[]>([]);
+  const [editingExamSched, setEditingExamSched] = useState<{
+    id: number;
+    exam_type: 'BECE' | 'WASSCE';
+    candidate_category: 'School' | 'Private';
+    sitting_label: string;
+    academic_year: string;
+    start_date: string;
+    end_date: string;
+    is_date_verified: boolean;
+    timetable_status: string;
+    timetable_pdf_url: string;
+    official_source_url: string;
+    registration_window: string;
+    registration_guidance: string;
+    source_attribution: string;
+    papers_text: string;
+  } | null>(null);
+  const [prospAdminSearch, setProspAdminSearch] = useState('');
+  const [prospAdminLevelFilter, setProspAdminLevelFilter] = useState('All');
+  const [editingProsp, setEditingProsp] = useState<{
+    id: number;
+    school_id: string;
+    institution_tier: string;
+    education_level: string;
+    requirement_scope: string;
+    region: string;
+    academic_year: string;
+    title: string;
+    version_label: string;
+    status: 'Published' | 'Archived';
+    reporting_date: string;
+    orientation_info: string;
+    uniform_notes: string;
+    rules_notes: string;
+    admission_requirements: string;
+    minimum_qualifications: string;
+    required_subjects: string;
+    application_procedure: string;
+    application_deadline: string;
+    official_portal_url: string;
+    contact_info: string;
+    source_attribution: string;
+    pdf_url: string;
+    distribution_permission: 'Authorised Download' | 'Admin Verified Upload' | 'Official Link Only';
+    copyright_confirmed: boolean;
+    is_featured: boolean;
+    fees_summary: string;
+    documents_text: string;
+    boarding_items_text: string;
+    day_items_text: string;
+    items: Record<string, unknown>;
+  } | null>(null);
   const [newProsp, setNewProsp] = useState({
     academic_year: '2026/2027',
     title: '',
     version_label: 'v1.0',
     school_id: '',
+    institution_tier: PROSPECTUS_TIERS[0] as string,
+    education_level: ADMISSION_EDUCATION_LEVELS[0] as string,
+    requirement_scope: PROSPECTUS_REQUIREMENT_SCOPES[0] as string,
+    region: 'National (All Regions)',
     reporting_date: '',
+    orientation_info: '',
     uniform_notes: '',
     rules_notes: '',
+    admission_requirements: '',
+    minimum_qualifications: '',
+    required_subjects: '',
+    application_procedure: '',
+    application_deadline: '',
+    official_portal_url: '',
+    contact_info: '',
+    source_attribution: '',
     pdf_url: '',
+    distribution_permission: PROSPECTUS_DISTRIBUTION_PERMISSIONS[0] as
+      | 'Authorised Download'
+      | 'Admin Verified Upload'
+      | 'Official Link Only',
+    copyright_confirmed: true,
+    is_featured: false,
     fees_summary: '',
+    documents_text: '',
+    boarding_items_text: '',
+    day_items_text: '',
   });
   const [contentData, setContentData] = useState<{
     stemTopics: Array<Record<string, unknown>>;
@@ -247,6 +498,15 @@ const AdminStaffConsole: React.FC<AdminWorkspaceProps> = ({
     subtitle: '',
     body: '',
   });
+  const [editingContent, setEditingContent] = useState<{
+    kind: 'stem' | 'tvet' | 'career';
+    id: number;
+    title: string;
+    subtitle: string;
+    body: string;
+    certification_info: string;
+    is_published: number;
+  } | null>(null);
   const [ruleDrafts, setRuleDrafts] = useState<Record<number, string>>({});
 
   // Career Assessment Tracks state
@@ -266,39 +526,84 @@ const AdminStaffConsole: React.FC<AdminWorkspaceProps> = ({
 
   // Learning Resources & Opportunities state
   const [learningList, setLearningList] = useState<LearningResource[]>([]);
+  const [learningSearch, setLearningSearch] = useState('');
+  const [learningCategoryFilter, setLearningCategoryFilter] = useState('All');
+  const [confirmDeleteLearningId, setConfirmDeleteLearningId] = useState<number | null>(null);
+  const [editingResource, setEditingResource] = useState<{
+    id: number;
+    title: string;
+    category: string;
+    subject: string;
+    level_tag: string;
+    education_level: string;
+    exam_type: string;
+    summary: string;
+    content_body: string;
+    resource_type: LearningResource['resource_type'];
+    file_url: string;
+    answer_guide_url: string;
+    answer_guide_body: string;
+    external_url: string;
+    copyright_owner: string;
+    source_attribution: string;
+    license_type: string;
+    is_published: number;
+    is_featured: number;
+  } | null>(null);
   const [newResource, setNewResource] = useState({
     title: '',
     category: LEARNING_CATEGORIES[0] as string,
     subject: '',
-    level_tag: 'JHS / SHS',
+    level_tag: 'JHS & SHS',
+    education_level: 'JHS & SHS',
+    exam_type: 'General',
     summary: '',
     content_body: '',
     resource_type: 'Article' as LearningResource['resource_type'],
     file_url: '',
+    answer_guide_url: '',
+    answer_guide_body: '',
     external_url: '',
     copyright_owner: '',
     copyright_confirmed: false,
     source_attribution: '',
+    license_type: 'EduTrust Original Open Resource',
+    is_featured: false,
   });
   const [oppsList, setOppsList] = useState<OpportunityRecord[]>([]);
+  const [editingOpp, setEditingOpp] = useState<OpportunityRecord | null>(null);
   const [newOpp, setNewOpp] = useState({
     title: '',
     opportunity_type: OPPORTUNITY_TYPES[0] as string,
+    scholarship_category: SCHOLARSHIP_CATEGORIES[0] as string,
+    funding_type: OPPORTUNITY_FUNDING_TYPES[0] as string,
     provider: '',
+    education_level: OPPORTUNITY_LEVELS[2] as string,
+    location_scope: OPPORTUNITY_LOCATIONS[0] as string,
+    country_region: 'Ghana',
+    subject_focus: OPPORTUNITY_SUBJECTS[0] as string,
     description: '',
+    benefits: '',
     eligibility: '',
     requirements: '',
+    opening_date: '',
     deadline: '',
+    deadline_note: '',
     application_instructions: '',
     official_link: '',
+    supporting_document_url: '',
+    supporting_document_name: '',
+    contact_info: '',
     source_of_info: '',
     verification_status: 'Verified' as 'Verified' | 'Provisional' | 'Unverified',
+    is_published: true,
+    is_featured: false,
   });
 
   // Counselling & Bookings oversight state
   const [counsellorsAdmin, setCounsellorsAdmin] = useState<Array<CounsellorPublic & {email?: string; active_slots?: number; total_bookings?: number}>>([]);
   const [bookingsAdmin, setBookingsAdmin] = useState<CounsellingBooking[]>([]);
-  const [bookingDrafts, setBookingDrafts] = useState<Record<number, {counsellor_id: string; availability_id: string; appointment_date: string; appointment_time: string; mode: 'Telephone' | 'Online'; status: string; reschedule_reason: string}>>({});
+  const [bookingDrafts, setBookingDrafts] = useState<Record<number, {counsellor_id: string; availability_id: string; appointment_date: string; appointment_time: string; mode: 'Telephone' | 'Online'; status: string; reschedule_reason: string; counsellor_response: string}>>({});
 
   // Reports state
   const [reportsData, setReportsData] = useState<{
@@ -359,16 +664,48 @@ const AdminStaffConsole: React.FC<AdminWorkspaceProps> = ({
 
   // Ads state
   const [adData, setAdData] = useState<{
+    today?: string;
     ads: Array<Record<string, unknown>>;
     advertisers?: Array<Record<string, unknown>>;
     enquiries: Array<Record<string, unknown>>;
     payments: Array<Record<string, unknown>>;
+    summary?: {
+      totalAds: number;
+      activeCount: number;
+      scheduledCount: number;
+      pendingCount: number;
+      pausedCount: number;
+      expiredCount: number;
+      rejectedCount: number;
+      sponsoredSchoolsCount: number;
+      totalImpressions: number;
+      totalClicks: number;
+      ctrPercent: number;
+      recordedRevenueGhs: number;
+      recordedPaymentsCount: number;
+      pendingPaymentsGhs: number;
+    };
+    placementBreakdown?: Array<{
+      placement: string;
+      campaigns: number;
+      active: number;
+      impressions: number;
+      clicks: number;
+      ctrPercent: number;
+    }>;
     gatewayConfig?: {
       paystackConfigured: boolean;
       flutterwaveConfigured: boolean;
       hubtelConfigured: boolean;
     };
   } | null>(null);
+  const [adsLoading, setAdsLoading] = useState(false);
+  const [adsError, setAdsError] = useState<string | null>(null);
+  const [adStatusFilter, setAdStatusFilter] = useState<
+    'All' | 'Active' | 'Pending' | 'Paused' | 'Expired' | 'Rejected' | 'Sponsored'
+  >('All');
+  const [adPlacementFilter, setAdPlacementFilter] = useState('All');
+  const [adSearch, setAdSearch] = useState('');
   const [newAdvertiser, setNewAdvertiser] = useState({
     organization_name: '',
     category: 'SHS / School',
@@ -378,6 +715,16 @@ const AdminStaffConsole: React.FC<AdminWorkspaceProps> = ({
     website: '',
     is_verified: true,
   });
+  const [editingAdvertiser, setEditingAdvertiser] = useState<{
+    id: number;
+    organization_name: string;
+    category: string;
+    contact_name: string;
+    contact_email: string;
+    contact_phone: string;
+    website: string;
+    is_verified: boolean;
+  } | null>(null);
   const [newAd, setNewAd] = useState({
     advertiser_id: '',
     advertiser_name: '',
@@ -385,12 +732,12 @@ const AdminStaffConsole: React.FC<AdminWorkspaceProps> = ({
     description: '',
     format: 'Educational Banner',
     category: 'Bookshops',
-    placement: 'School Directory',
+    placements: ['School Directory'] as string[],
     destination_url: 'https://',
     banner_url: '',
     school_id: '',
-    start_date: '2026-01-01',
-    end_date: '2026-12-31',
+    start_date: new Date().toISOString().slice(0, 10),
+    end_date: `${new Date().getFullYear() + 1}-12-31`,
     fee_ghs: '500',
     approval_status: 'Approved',
   });
@@ -402,6 +749,62 @@ const AdminStaffConsole: React.FC<AdminWorkspaceProps> = ({
     notes: '',
   });
   const [confirmDeleteAdId, setConfirmDeleteAdId] = useState<number | null>(null);
+  const [editingAd, setEditingAd] = useState<{
+    id: number;
+    advertiser_id: string;
+    advertiser_name: string;
+    title: string;
+    description: string;
+    format: string;
+    category: string;
+    placements: string[];
+    destination_url: string;
+    banner_url: string;
+    school_id: string;
+    start_date: string;
+    end_date: string;
+    fee_ghs: string;
+    approval_status: string;
+  } | null>(null);
+  const [verifyingOppId, setVerifyingOppId] = useState<number | null>(null);
+  const [verifyOppResult, setVerifyOppResult] = useState<{
+    id: number;
+    reachable: boolean;
+    message: string;
+  } | null>(null);
+
+  // Educational Announcements & Policies Management state
+  const [announcements, setAnnouncements] = useState<PlatformAnnouncement[]>([]);
+  const [newAnnouncement, setNewAnnouncement] = useState({
+    title: '',
+    category: 'Admissions' as PlatformAnnouncement['category'],
+    summary: '',
+    action_label: '',
+    action_target: '',
+    external_url: '',
+    source_attribution: 'EduTrust Ghana Editorial Notice',
+    is_published: 1,
+  });
+  const [editingAnnouncement, setEditingAnnouncement] = useState<PlatformAnnouncement | null>(null);
+  const [policies, setPolicies] = useState<PolicyItem[]>([]);
+  const [selectedPolicyId, setSelectedPolicyId] = useState('privacy');
+  const [policyBodyDraft, setPolicyBodyDraft] = useState('');
+  const [supportInfoDraft, setSupportInfoDraft] = useState<SupportInfo>({
+    support_phone: '+233544660316',
+    support_whatsapp: '+233544660316',
+    support_email: 'megaprophetgyan@gmail.com',
+    support_hours: 'Monday – Friday, 8:00 AM – 5:00 PM GMT (Africa/Accra)',
+    independence_disclaimer: '',
+    exam_guidance_notice: '',
+    waec_direct_url: 'https://ghana.waecdirect.org',
+    waec_eresults_url: 'https://eresults.waecgh.org',
+    waec_portal_url: 'https://www.waecgh.org',
+    cssps_portal_url: 'https://www.cssps.gov.gh',
+    bece_guidance_note: '',
+    wassce_guidance_note: '',
+  });
+  const [savingExamSettings, setSavingExamSettings] = useState(false);
+  const [savingPolicies, setSavingPolicies] = useState(false);
 
   // Support state
   const [tickets, setTickets] = useState<Array<Record<string, unknown>>>([]);
@@ -410,6 +813,8 @@ const AdminStaffConsole: React.FC<AdminWorkspaceProps> = ({
 
   // Users & Settings state
   const [usersList, setUsersList] = useState<Array<Record<string, unknown>>>([]);
+  const [userFilterRole, setUserFilterRole] = useState<'All' | 'Staff' | 'Students'>('All');
+  const [userSearch, setUserSearch] = useState('');
   const [newUser, setNewUser] = useState({
     email: '',
     full_name: '',
@@ -442,7 +847,7 @@ const AdminStaffConsole: React.FC<AdminWorkspaceProps> = ({
 
   const loadDashboard = useCallback(async () => {
     try {
-      const res = await fetch('/api/admin/dashboard');
+      const res = await authFetch('/api/admin/dashboard');
       if (res.ok) setDash(await res.json());
     } catch {
       // silent refresh failure
@@ -452,8 +857,8 @@ const AdminStaffConsole: React.FC<AdminWorkspaceProps> = ({
   const loadSchools = useCallback(async () => {
     try {
       const [sRes, cRes] = await Promise.all([
-        fetch('/api/admin/schools'),
-        fetch('/api/admin/institution-categories'),
+        authFetch('/api/admin/schools'),
+        authFetch('/api/admin/institution-categories'),
       ]);
       if (sRes.ok) {
         const d = await sRes.json();
@@ -470,7 +875,12 @@ const AdminStaffConsole: React.FC<AdminWorkspaceProps> = ({
 
   const loadCurriculum = useCallback(async () => {
     try {
-      const [res, cRes] = await Promise.all([fetch('/api/admin/programmes'), fetch('/api/admin/content')]);
+      const [res, cRes, exRes, exSetRes] = await Promise.all([
+        authFetch('/api/admin/programmes'),
+        authFetch('/api/admin/content'),
+        authFetch('/api/admin/exam-schedules'),
+        authFetch('/api/admin/exam-settings'),
+      ]);
       if (res.ok) {
         const d = await res.json();
         setCurrData(d);
@@ -482,6 +892,16 @@ const AdminStaffConsole: React.FC<AdminWorkspaceProps> = ({
       }
       if (cRes.ok) {
         setContentData(await cRes.json());
+      }
+      if (exRes.ok) {
+        const exd = await exRes.json();
+        setExamSchedules(exd.schedules || []);
+      }
+      if (exSetRes.ok) {
+        const sd = await exSetRes.json();
+        if (sd.examSettings) {
+          setSupportInfoDraft((prev) => ({...prev, ...sd.examSettings}));
+        }
       }
     } catch {
       // ignore
@@ -495,7 +915,7 @@ const AdminStaffConsole: React.FC<AdminWorkspaceProps> = ({
       if (candSearch.trim()) params.set('q', candSearch.trim());
       if (candRegion !== 'All') params.set('region', candRegion);
       if (candExamYear !== 'All') params.set('exam_year', candExamYear);
-      const res = await fetch(`/api/admin/candidates?${params.toString()}`);
+      const res = await authFetch(`/api/admin/candidates?${params.toString()}`);
       if (res.ok) {
         const d = await res.json();
         setCandidates(d.candidates || []);
@@ -507,18 +927,50 @@ const AdminStaffConsole: React.FC<AdminWorkspaceProps> = ({
 
   const loadAds = useCallback(async () => {
     if (!isAdmin) return;
+    setAdsLoading(true);
+    setAdsError(null);
     try {
-      const res = await fetch('/api/admin/ads');
-      if (res.ok) setAdData(await res.json());
+      const res = await authFetch('/api/admin/ads');
+      const rawText = await res.text();
+      let parsed: Record<string, unknown> = {};
+      try {
+        parsed = rawText ? (JSON.parse(rawText) as Record<string, unknown>) : {};
+      } catch {
+        parsed = {};
+      }
+      if (!res.ok) {
+        setAdsError(
+          res.status === 401
+            ? 'Your administrator session was not recognized by the server (HTTP 401). Click "Sign In Again" to refresh your session.'
+            : typeof parsed.error === 'string' && parsed.error
+              ? parsed.error
+              : `Unable to load Ads & Revenue (HTTP ${res.status}).`
+        );
+        return;
+      }
+      setAdData({
+        today: typeof parsed.today === 'string' ? parsed.today : undefined,
+        ads: Array.isArray(parsed.ads) ? (parsed.ads as Array<Record<string, unknown>>) : [],
+        advertisers: Array.isArray(parsed.advertisers) ? (parsed.advertisers as Array<Record<string, unknown>>) : [],
+        enquiries: Array.isArray(parsed.enquiries) ? (parsed.enquiries as Array<Record<string, unknown>>) : [],
+        payments: Array.isArray(parsed.payments) ? (parsed.payments as Array<Record<string, unknown>>) : [],
+        summary: parsed.summary as NonNullable<typeof adData>['summary'],
+        placementBreakdown: Array.isArray(parsed.placementBreakdown)
+          ? (parsed.placementBreakdown as NonNullable<typeof adData>['placementBreakdown'])
+          : [],
+        gatewayConfig: parsed.gatewayConfig as NonNullable<typeof adData>['gatewayConfig'],
+      });
     } catch {
-      // ignore
+      setAdsError('Network error while loading Ads & Revenue data. Please check your connection and retry.');
+    } finally {
+      setAdsLoading(false);
     }
   }, [isAdmin]);
 
   const loadSupport = useCallback(async () => {
     if (!isAdmin) return;
     try {
-      const res = await fetch('/api/admin/support');
+      const res = await authFetch('/api/admin/support');
       if (res.ok) {
         const d = await res.json();
         setTickets(d.tickets || []);
@@ -532,8 +984,8 @@ const AdminStaffConsole: React.FC<AdminWorkspaceProps> = ({
     if (!canManageCatalog) return;
     try {
       const [lrRes, opRes] = await Promise.all([
-        fetch('/api/admin/learning-resources'),
-        fetch('/api/admin/opportunities'),
+        authFetch('/api/admin/learning-resources'),
+        authFetch('/api/admin/opportunities'),
       ]);
       if (lrRes.ok) {
         const d = await lrRes.json();
@@ -551,7 +1003,7 @@ const AdminStaffConsole: React.FC<AdminWorkspaceProps> = ({
   const loadAssessmentTracks = useCallback(async () => {
     if (!canManageCatalog) return;
     try {
-      const res = await fetch('/api/admin/career-assessment');
+      const res = await authFetch('/api/admin/career-assessment');
       if (res.ok) {
         const d = await res.json();
         setAssessmentTracks(d.tracks || []);
@@ -564,7 +1016,7 @@ const AdminStaffConsole: React.FC<AdminWorkspaceProps> = ({
   const loadCounsellingAdmin = useCallback(async () => {
     if (!isAdmin) return;
     try {
-      const [cRes, bRes] = await Promise.all([fetch('/api/admin/counsellors'), fetch('/api/admin/bookings')]);
+      const [cRes, bRes] = await Promise.all([authFetch('/api/admin/counsellors'), authFetch('/api/admin/bookings')]);
       if (cRes.ok) {
         const d = await cRes.json();
         setCounsellorsAdmin(d.counsellors || []);
@@ -585,6 +1037,7 @@ const AdminStaffConsole: React.FC<AdminWorkspaceProps> = ({
                 mode: b.mode === 'Online' ? 'Online' : 'Telephone',
                 status: b.status || 'Pending',
                 reschedule_reason: b.reschedule_reason || '',
+                counsellor_response: b.counsellor_response || '',
               },
             ])
           )
@@ -598,7 +1051,7 @@ const AdminStaffConsole: React.FC<AdminWorkspaceProps> = ({
   const loadReportsData = useCallback(async () => {
     if (!isAdmin) return;
     try {
-      const res = await fetch('/api/admin/reports');
+      const res = await authFetch('/api/admin/reports');
       if (res.ok) setReportsData(await res.json());
     } catch {
       // ignore
@@ -608,7 +1061,7 @@ const AdminStaffConsole: React.FC<AdminWorkspaceProps> = ({
   const loadUsersAndSettings = useCallback(async () => {
     if (!isAdmin) return;
     try {
-      const [uRes, sRes] = await Promise.all([fetch('/api/admin/users'), fetch('/api/admin/settings')]);
+      const [uRes, sRes] = await Promise.all([authFetch('/api/admin/users'), authFetch('/api/admin/settings')]);
       if (uRes.ok) {
         const ud = await uRes.json();
         setUsersList(ud.users || []);
@@ -627,10 +1080,40 @@ const AdminStaffConsole: React.FC<AdminWorkspaceProps> = ({
     }
   }, [isAdmin]);
 
+  const loadAnnouncementsAndPolicies = useCallback(async () => {
+    if (!canManageCatalog) return;
+    try {
+      const [annRes, polRes] = await Promise.all([
+        authFetch('/api/admin/announcements'),
+        authFetch('/api/admin/policies'),
+      ]);
+      if (annRes.ok) {
+        const ad = await annRes.json();
+        setAnnouncements(ad.announcements || []);
+      }
+      if (polRes.ok) {
+        const pd = await polRes.json();
+        const polList: PolicyItem[] = Array.isArray(pd.policies) ? pd.policies : [];
+        setPolicies(polList);
+        if (polList.length > 0) {
+          const active = polList.find((p) => p.id === selectedPolicyId) || polList[0];
+          setSelectedPolicyId(active.id);
+          setPolicyBodyDraft(active.body.join('\n\n'));
+        }
+        if (pd.supportInfo) {
+          setSupportInfoDraft(pd.supportInfo);
+        }
+      }
+    } catch {
+      // ignore
+    }
+  }, [canManageCatalog, selectedPolicyId]);
+
   useEffect(() => {
     loadDashboard();
     loadSchools();
-  }, [loadDashboard, loadSchools]);
+    if (isAdmin) loadAds();
+  }, [loadDashboard, loadSchools, isAdmin, loadAds]);
 
   useEffect(() => {
     if (tab === 'curriculum') {
@@ -638,6 +1121,7 @@ const AdminStaffConsole: React.FC<AdminWorkspaceProps> = ({
       loadAssessmentTracks();
     }
     if (tab === 'learning') loadLearningAndOpps();
+    if (tab === 'announcements') loadAnnouncementsAndPolicies();
     if (tab === 'counselling') loadCounsellingAdmin();
     if (tab === 'candidates') {
       loadCandidates();
@@ -652,6 +1136,7 @@ const AdminStaffConsole: React.FC<AdminWorkspaceProps> = ({
     loadCurriculum,
     loadAssessmentTracks,
     loadLearningAndOpps,
+    loadAnnouncementsAndPolicies,
     loadCounsellingAdmin,
     loadCandidates,
     loadAds,
@@ -687,6 +1172,12 @@ const AdminStaffConsole: React.FC<AdminWorkspaceProps> = ({
   const filteredAdminSchools = useMemo(() => {
     const q = adminSchoolSearch.trim().toLowerCase();
     return schools.filter((s) => {
+      if (adminFeaturedOnly && Number(s.is_featured) !== 1) {
+        return false;
+      }
+      if (adminRegionFilter !== 'All' && s.region !== adminRegionFilter) {
+        return false;
+      }
       if (adminSectionFilter !== 'All' && s.directory_section !== adminSectionFilter) {
         if (!(adminSectionFilter === 'STEM' && Boolean(s.stem_classification))) {
           return false;
@@ -709,7 +1200,7 @@ const AdminStaffConsole: React.FC<AdminWorkspaceProps> = ({
         (s.institution_category || '').toLowerCase().includes(q)
       );
     });
-  }, [schools, adminSchoolSearch, adminSectionFilter, adminVerificationFilter]);
+  }, [schools, adminSchoolSearch, adminSectionFilter, adminRegionFilter, adminVerificationFilter, adminFeaturedOnly]);
 
   const availableAdminCategories = useMemo(() => {
     if (institutionCategories.length > 0) {
@@ -721,7 +1212,7 @@ const AdminStaffConsole: React.FC<AdminWorkspaceProps> = ({
   const handleCreateSchool = async (e: React.FormEvent) => {
     e.preventDefault();
     try {
-      const res = await fetch('/api/admin/schools', {
+      const res = await authFetch('/api/admin/schools', {
         method: 'POST',
         headers: {'Content-Type': 'application/json'},
         body: JSON.stringify(newSchool),
@@ -748,6 +1239,7 @@ const AdminStaffConsole: React.FC<AdminWorkspaceProps> = ({
         accreditation_status: '',
         source_of_info: '',
         verification_status: 'Verified',
+        is_featured: false,
         phone: '',
         email: '',
         website: '',
@@ -786,7 +1278,7 @@ const AdminStaffConsole: React.FC<AdminWorkspaceProps> = ({
       return;
     }
     try {
-      const res = await fetch(`/api/admin/schools/${id}/verification`, {
+      const res = await authFetch(`/api/admin/schools/${id}/verification`, {
         method: 'PATCH',
         headers: {'Content-Type': 'application/json'},
         body: JSON.stringify({
@@ -811,7 +1303,7 @@ const AdminStaffConsole: React.FC<AdminWorkspaceProps> = ({
     e.preventDefault();
     if (!editingSchool) return;
     try {
-      const res = await fetch(`/api/admin/schools/${editingSchool.id}`, {
+      const res = await authFetch(`/api/admin/schools/${editingSchool.id}`, {
         method: 'PUT',
         headers: {'Content-Type': 'application/json'},
         body: JSON.stringify({
@@ -834,13 +1326,19 @@ const AdminStaffConsole: React.FC<AdminWorkspaceProps> = ({
           source_of_info: editingSchool.source_of_info,
           verification_status: editingSchool.verification_status,
           verified_at: editingSchool.verified_at,
+          is_featured: Number(editingSchool.is_featured || 0) === 1,
           physical_address: editingSchool.physical_address,
+          postal_address: editingSchool.postal_address || '',
           gps_location: editingSchool.gps_location,
           phone: editingSchool.phone,
+          alt_phone: editingSchool.alt_phone || '',
           whatsapp: editingSchool.whatsapp,
           email: editingSchool.email,
           website: editingSchool.website,
           facebook_url: editingSchool.facebook_url,
+          instagram_url: editingSchool.instagram_url || '',
+          youtube_url: editingSchool.youtube_url || '',
+          other_url: editingSchool.other_url || '',
           logo_url: editingSchool.logo_url || '',
           description: editingSchool.description,
           facilities: editingSchool.facilities || '',
@@ -863,11 +1361,30 @@ const AdminStaffConsole: React.FC<AdminWorkspaceProps> = ({
     }
   };
 
+  const handleToggleFeaturedSchool = async (school: School) => {
+    const nextFeatured = Number(school.is_featured) !== 1;
+    try {
+      const res = await authFetch(`/api/admin/schools/${school.id}/featured`, {
+        method: 'PATCH',
+        headers: {'Content-Type': 'application/json'},
+        body: JSON.stringify({is_featured: nextFeatured}),
+      });
+      const d = await res.json();
+      if (!res.ok) return flash(false, d.error || 'Could not update featured status.');
+      flash(true, `${school.name} ${nextFeatured ? 'featured on public highlights' : 'removed from featured highlights'}.`);
+      loadSchools();
+      loadDashboard();
+      onRefreshPublicData();
+    } catch {
+      flash(false, 'Network error toggling featured institution.');
+    }
+  };
+
   const handleArchiveSchool = async (id: number, archived = true) => {
     try {
       const res = archived
-        ? await fetch(`/api/admin/schools/${id}`, {method: 'DELETE'})
-        : await fetch(`/api/admin/schools/${id}/verification`, {
+        ? await authFetch(`/api/admin/schools/${id}`, {method: 'DELETE'})
+        : await authFetch(`/api/admin/schools/${id}/verification`, {
             method: 'PATCH',
             headers: {'Content-Type': 'application/json'},
             body: JSON.stringify({verification_status: 'Provisional'}),
@@ -885,7 +1402,7 @@ const AdminStaffConsole: React.FC<AdminWorkspaceProps> = ({
 
   const handlePermanentDeleteSchool = async (id: number) => {
     try {
-      const res = await fetch(`/api/admin/schools/${id}?permanent=1`, {method: 'DELETE'});
+      const res = await authFetch(`/api/admin/schools/${id}?permanent=1`, {method: 'DELETE'});
       const d = await res.json();
       if (!res.ok) return flash(false, d.error || 'Cannot permanently delete institution.');
       flash(true, 'Archived institution permanently removed.');
@@ -902,7 +1419,7 @@ const AdminStaffConsole: React.FC<AdminWorkspaceProps> = ({
     setScanningDuplicates(true);
     setShowDuplicateScanner(true);
     try {
-      const res = await fetch('/api/admin/schools/duplicates');
+      const res = await authFetch('/api/admin/schools/duplicates');
       const d = await res.json();
       if (!res.ok) return flash(false, d.error || 'Failed scanning duplicates.');
       const clusters = Array.isArray(d.clusters) ? d.clusters : [];
@@ -928,7 +1445,7 @@ const AdminStaffConsole: React.FC<AdminWorkspaceProps> = ({
     const duplicateIds = items.map((i) => i.id).filter((id) => id !== primaryId);
     if (duplicateIds.length === 0) return;
     try {
-      const res = await fetch('/api/admin/schools/deduplicate', {
+      const res = await authFetch('/api/admin/schools/deduplicate', {
         method: 'POST',
         headers: {'Content-Type': 'application/json'},
         body: JSON.stringify({primaryId, duplicateIds}),
@@ -948,7 +1465,7 @@ const AdminStaffConsole: React.FC<AdminWorkspaceProps> = ({
   const handleCreateCategory = async (e: React.FormEvent) => {
     e.preventDefault();
     try {
-      const res = await fetch('/api/admin/institution-categories', {
+      const res = await authFetch('/api/admin/institution-categories', {
         method: 'POST',
         headers: {'Content-Type': 'application/json'},
         body: JSON.stringify(newCategoryForm),
@@ -964,9 +1481,36 @@ const AdminStaffConsole: React.FC<AdminWorkspaceProps> = ({
     }
   };
 
+  const handleUpdateCategory = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!editingCategory) return;
+    try {
+      const res = await authFetch(`/api/admin/institution-categories/${editingCategory.id}`, {
+        method: 'PUT',
+        headers: {'Content-Type': 'application/json'},
+        body: JSON.stringify({
+          name: editingCategory.name,
+          regulator: editingCategory.regulator,
+          default_section: editingCategory.default_section,
+          description: editingCategory.description,
+          is_active: editingCategory.is_active,
+        }),
+      });
+      const d = await res.json();
+      if (!res.ok) return flash(false, d.error || 'Could not update category.');
+      flash(true, `Category "${editingCategory.name}" updated across institutions.`);
+      setEditingCategory(null);
+      loadSchools();
+      loadDashboard();
+      onRefreshPublicData();
+    } catch {
+      flash(false, 'Network error updating category.');
+    }
+  };
+
   const handleToggleCategoryActive = async (cat: InstitutionCategoryRecord) => {
     try {
-      const res = await fetch(`/api/admin/institution-categories/${cat.id}`, {
+      const res = await authFetch(`/api/admin/institution-categories/${cat.id}`, {
         method: 'PUT',
         headers: {'Content-Type': 'application/json'},
         body: JSON.stringify({is_active: cat.is_active ? 0 : 1}),
@@ -983,7 +1527,7 @@ const AdminStaffConsole: React.FC<AdminWorkspaceProps> = ({
 
   const handleDeleteCategory = async (cat: InstitutionCategoryRecord) => {
     try {
-      const res = await fetch(`/api/admin/institution-categories/${cat.id}`, {method: 'DELETE'});
+      const res = await authFetch(`/api/admin/institution-categories/${cat.id}`, {method: 'DELETE'});
       const d = await res.json();
       if (!res.ok) return flash(false, d.error || 'Could not delete category.');
       flash(true, `Category "${cat.name}" deleted.`);
@@ -996,7 +1540,7 @@ const AdminStaffConsole: React.FC<AdminWorkspaceProps> = ({
 
   const handleImportSchoolsCsv = async () => {
     try {
-      const res = await fetch('/api/admin/import/schools', {
+      const res = await authFetch('/api/admin/import/schools', {
         method: 'POST',
         headers: {'Content-Type': 'application/json'},
         body: JSON.stringify({csvText: csvImportText}),
@@ -1021,7 +1565,7 @@ const AdminStaffConsole: React.FC<AdminWorkspaceProps> = ({
   const handleCreateCandidate = async (e: React.FormEvent) => {
     e.preventDefault();
     try {
-      const res = await fetch('/api/admin/candidates', {
+      const res = await authFetch('/api/admin/candidates', {
         method: 'POST',
         headers: {'Content-Type': 'application/json'},
         body: JSON.stringify(newCand),
@@ -1100,7 +1644,7 @@ const AdminStaffConsole: React.FC<AdminWorkspaceProps> = ({
     e.preventDefault();
     if (!editingCandidate) return;
     try {
-      const res = await fetch(`/api/admin/candidates/${editingCandidate.id}`, {
+      const res = await authFetch(`/api/admin/candidates/${editingCandidate.id}`, {
         method: 'PUT',
         headers: {'Content-Type': 'application/json'},
         body: JSON.stringify({
@@ -1143,7 +1687,7 @@ const AdminStaffConsole: React.FC<AdminWorkspaceProps> = ({
 
   const handleArchiveCandidate = async (id: number) => {
     try {
-      const res = await fetch(`/api/admin/candidates/${id}`, {method: 'DELETE'});
+      const res = await authFetch(`/api/admin/candidates/${id}`, {method: 'DELETE'});
       const d = await res.json();
       if (!res.ok) return flash(false, d.error || 'Could not archive candidate.');
       setConfirmArchiveCandId(null);
@@ -1197,7 +1741,7 @@ const AdminStaffConsole: React.FC<AdminWorkspaceProps> = ({
   const handleRegisterAdvertiser = async (e: React.FormEvent) => {
     e.preventDefault();
     try {
-      const res = await fetch('/api/admin/advertisers', {
+      const res = await authFetch('/api/admin/advertisers', {
         method: 'POST',
         headers: {'Content-Type': 'application/json'},
         body: JSON.stringify(newAdvertiser),
@@ -1222,7 +1766,7 @@ const AdminStaffConsole: React.FC<AdminWorkspaceProps> = ({
 
   const handleToggleAdvertiser = async (id: number, currentVerified: boolean) => {
     try {
-      const res = await fetch(`/api/admin/advertisers/${id}`, {
+      const res = await authFetch(`/api/admin/advertisers/${id}`, {
         method: 'PATCH',
         headers: {'Content-Type': 'application/json'},
         body: JSON.stringify({is_verified: !currentVerified}),
@@ -1236,6 +1780,25 @@ const AdminStaffConsole: React.FC<AdminWorkspaceProps> = ({
     }
   };
 
+  const handleSaveAdvertiserEdit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!editingAdvertiser) return;
+    try {
+      const res = await authFetch(`/api/admin/advertisers/${editingAdvertiser.id}`, {
+        method: 'PUT',
+        headers: {'Content-Type': 'application/json'},
+        body: JSON.stringify(editingAdvertiser),
+      });
+      const d = await res.json();
+      if (!res.ok) return flash(false, d.error || 'Could not update advertiser details.');
+      flash(true, `Updated advertiser "${editingAdvertiser.organization_name}".`);
+      setEditingAdvertiser(null);
+      loadAds();
+    } catch {
+      flash(false, 'Network error saving advertiser details.');
+    }
+  };
+
   const handleAdBannerUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
@@ -1243,7 +1806,7 @@ const AdminStaffConsole: React.FC<AdminWorkspaceProps> = ({
     fd.append('file', file);
     fd.append('category', 'Advertisement Banner');
     try {
-      const res = await fetch('/api/admin/upload', {method: 'POST', body: fd});
+      const res = await authFetch('/api/admin/upload', {method: 'POST', body: fd});
       const d = await res.json();
       if (res.ok && d.url) {
         setNewAd((prev) => ({...prev, banner_url: d.url}));
@@ -1253,20 +1816,30 @@ const AdminStaffConsole: React.FC<AdminWorkspaceProps> = ({
       }
     } catch {
       flash(false, 'Network error uploading banner image.');
+    } finally {
+      e.target.value = '';
     }
   };
 
   const handleCreateAd = async (e: React.FormEvent) => {
     e.preventDefault();
+    const dedupedPlacements = Array.from(new Set(newAd.placements));
+    if (dedupedPlacements.length === 0) {
+      return flash(false, 'Please select at least one website placement for this campaign.');
+    }
     try {
-      const res = await fetch('/api/admin/ads', {
+      const res = await authFetch('/api/admin/ads', {
         method: 'POST',
         headers: {'Content-Type': 'application/json'},
-        body: JSON.stringify(newAd),
+        body: JSON.stringify({
+          ...newAd,
+          placement: dedupedPlacements[0],
+          placements: dedupedPlacements,
+        }),
       });
       const d = await res.json();
       if (!res.ok) return flash(false, d.error || 'Failed to create advertisement.');
-      flash(true, 'Advertisement created.');
+      flash(true, `Advertisement created across ${dedupedPlacements.length} placement(s).`);
       setNewAd({
         advertiser_id: '',
         advertiser_name: '',
@@ -1274,12 +1847,12 @@ const AdminStaffConsole: React.FC<AdminWorkspaceProps> = ({
         description: '',
         format: 'Educational Banner',
         category: 'Bookshops',
-        placement: 'School Directory',
+        placements: ['School Directory'],
         destination_url: 'https://',
         banner_url: '',
         school_id: '',
-        start_date: '2026-01-01',
-        end_date: '2026-12-31',
+        start_date: new Date().toISOString().slice(0, 10),
+        end_date: `${new Date().getFullYear() + 1}-12-31`,
         fee_ghs: '500',
         approval_status: 'Approved',
       });
@@ -1293,7 +1866,7 @@ const AdminStaffConsole: React.FC<AdminWorkspaceProps> = ({
 
   const handleAdStatus = async (id: number, status: string) => {
     try {
-      const res = await fetch(`/api/admin/ads/${id}`, {
+      const res = await authFetch(`/api/admin/ads/${id}`, {
         method: 'PATCH',
         headers: {'Content-Type': 'application/json'},
         body: JSON.stringify({approval_status: status}),
@@ -1309,9 +1882,70 @@ const AdminStaffConsole: React.FC<AdminWorkspaceProps> = ({
     }
   };
 
+  const handleEditAdBannerUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file || !editingAd) return;
+    const fd = new FormData();
+    fd.append('file', file);
+    fd.append('category', 'Advertisement Banner');
+    try {
+      const res = await authFetch('/api/admin/upload', {method: 'POST', body: fd});
+      const d = await res.json();
+      if (res.ok && d.url) {
+        setEditingAd((prev) => (prev ? {...prev, banner_url: d.url} : null));
+        flash(true, `Ad material uploaded: ${d.original_name}`);
+      } else {
+        flash(false, d.error || 'Banner image rejected.');
+      }
+    } catch {
+      flash(false, 'Network error uploading banner image.');
+    }
+  };
+
+  const handleSaveAdEdit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!editingAd) return;
+    const dedupedPlacements = Array.from(new Set(editingAd.placements));
+    if (dedupedPlacements.length === 0) {
+      return flash(false, 'Please select at least one website placement before saving.');
+    }
+    try {
+      const res = await authFetch(`/api/admin/ads/${editingAd.id}`, {
+        method: 'PUT',
+        headers: {'Content-Type': 'application/json'},
+        body: JSON.stringify({
+          advertiser_id: editingAd.advertiser_id || null,
+          advertiser_name: editingAd.advertiser_name,
+          title: editingAd.title,
+          description: editingAd.description,
+          format: editingAd.format,
+          category: editingAd.category,
+          placement: dedupedPlacements[0],
+          placements: dedupedPlacements,
+          destination_url: editingAd.destination_url,
+          banner_url: editingAd.banner_url,
+          school_id: editingAd.school_id || null,
+          start_date: editingAd.start_date,
+          end_date: editingAd.end_date,
+          fee_ghs: editingAd.fee_ghs,
+          approval_status: editingAd.approval_status,
+        }),
+      });
+      const d = await res.json();
+      if (!res.ok) return flash(false, d.error || 'Failed to update advertisement.');
+      flash(true, `Updated campaign "${editingAd.title}" (${dedupedPlacements.length} placement(s)).`);
+      setEditingAd(null);
+      loadAds();
+      loadDashboard();
+      onRefreshPublicData();
+    } catch {
+      flash(false, 'Network error updating campaign.');
+    }
+  };
+
   const handleDeleteAd = async (id: number) => {
     try {
-      const res = await fetch(`/api/admin/ads/${id}`, {method: 'DELETE'});
+      const res = await authFetch(`/api/admin/ads/${id}`, {method: 'DELETE'});
       const d = await res.json();
       if (!res.ok) return flash(false, d.error || 'Could not delete advertisement.');
       setConfirmDeleteAdId(null);
@@ -1324,9 +1958,55 @@ const AdminStaffConsole: React.FC<AdminWorkspaceProps> = ({
     }
   };
 
+  const handleMarkOpportunityExpired = async (op: OpportunityRecord) => {
+    try {
+      const res = await authFetch(`/api/admin/opportunities/${op.id}/mark-expired`, {
+        method: 'POST',
+        headers: {'Content-Type': 'application/json'},
+        body: JSON.stringify({}),
+      });
+      const d = await res.json();
+      if (!res.ok) return flash(false, d.error || 'Could not mark opportunity expired.');
+      flash(true, `${op.title} marked Closed / Expired (deadline set to ${d.deadline}).`);
+      loadLearningAndOpps();
+      loadDashboard();
+      onRefreshPublicData();
+    } catch {
+      flash(false, 'Network error marking opportunity expired.');
+    }
+  };
+
+  const handleVerifyOpportunityLink = async (opId: number, overrideLink?: string) => {
+    setVerifyingOppId(opId);
+    setVerifyOppResult(null);
+    try {
+      const res = await authFetch(`/api/admin/opportunities/${opId}/verify-link`, {
+        method: 'POST',
+        headers: {'Content-Type': 'application/json'},
+        body: JSON.stringify({official_link: overrideLink}),
+      });
+      const d = await res.json();
+      if (!res.ok) {
+        setVerifyOppResult({id: opId, reachable: false, message: d.error || 'Verification check rejected.'});
+        return flash(false, d.error || 'Verification check rejected.');
+      }
+      setVerifyOppResult({id: opId, reachable: Boolean(d.reachable), message: d.message});
+      flash(Boolean(d.reachable), d.message);
+      if (d.verification_status && editingOpp && editingOpp.id === opId) {
+        setEditingOpp({...editingOpp, verification_status: d.verification_status});
+      }
+      loadLearningAndOpps();
+      onRefreshPublicData();
+    } catch {
+      flash(false, 'Network error checking official application link.');
+    } finally {
+      setVerifyingOppId(null);
+    }
+  };
+
   const handleEnquiryStatus = async (id: number, status: string) => {
     try {
-      const res = await fetch(`/api/admin/ad-enquiries/${id}`, {
+      const res = await authFetch(`/api/admin/ad-enquiries/${id}`, {
         method: 'PATCH',
         headers: {'Content-Type': 'application/json'},
         body: JSON.stringify({status}),
@@ -1343,7 +2023,7 @@ const AdminStaffConsole: React.FC<AdminWorkspaceProps> = ({
   const handleRecordPayment = async (e: React.FormEvent) => {
     e.preventDefault();
     try {
-      const res = await fetch('/api/admin/payments', {
+      const res = await authFetch('/api/admin/payments', {
         method: 'POST',
         headers: {'Content-Type': 'application/json'},
         body: JSON.stringify(newPay),
@@ -1363,17 +2043,47 @@ const AdminStaffConsole: React.FC<AdminWorkspaceProps> = ({
     if (!adData) return;
     const doc = new jsPDF();
     doc.setFontSize(16);
-    doc.text('EduTrust Ghana — Advertising Revenue Report', 14, 18);
+    doc.text('EduTrust Ghana — Advertising Performance & Revenue Report', 14, 18);
     doc.setFontSize(10);
     doc.text(`Generated: ${new Date().toLocaleDateString()}`, 14, 26);
-    let y = 36;
-    for (const p of adData.payments) {
+
+    const summary = adData.summary;
+    let y = 34;
+    if (summary) {
       doc.text(
-        `${p.reference} | ${p.advertiser_name} | ${p.provider} | GHS ${Number(p.amount_ghs).toFixed(2)} | ${p.status}`,
+        `Campaigns: ${summary.totalAds} (Active: ${summary.activeCount}, Pending: ${summary.pendingCount}, Paused: ${summary.pausedCount}, Expired: ${summary.expiredCount})`,
         14,
         y
       );
-      y += 7;
+      y += 6;
+      doc.text(
+        `Impressions: ${summary.totalImpressions} | Clicks: ${summary.totalClicks} | CTR: ${summary.ctrPercent}% | Recorded Revenue: GHS ${Number(summary.recordedRevenueGhs).toFixed(2)}`,
+        14,
+        y
+      );
+      y += 10;
+    }
+
+    doc.setFontSize(11);
+    doc.text('Recorded Billing & Payment Transactions', 14, y);
+    y += 7;
+    doc.setFontSize(9);
+    if (adData.payments.length === 0) {
+      doc.text('No recorded payment or billing records exist yet (Total Recorded Revenue: GHS 0.00).', 14, y);
+      y += 8;
+    } else {
+      for (const p of adData.payments) {
+        if (y > 275) {
+          doc.addPage();
+          y = 18;
+        }
+        doc.text(
+          `${p.reference} | ${p.advertiser_name} | ${p.provider} | GHS ${Number(p.amount_ghs).toFixed(2)} | ${p.status}`,
+          14,
+          y
+        );
+        y += 6;
+      }
     }
     doc.save('edutrust-ghana-ad-revenue.pdf');
   };
@@ -1385,7 +2095,7 @@ const AdminStaffConsole: React.FC<AdminWorkspaceProps> = ({
     fd.append('file', file);
     fd.append('category', 'Prospectus / Asset');
     try {
-      const res = await fetch('/api/admin/upload', {method: 'POST', body: fd});
+      const res = await authFetch('/api/admin/upload', {method: 'POST', body: fd});
       const d = await res.json();
       if (res.ok) {
         setUploadStatus(`Uploaded safely: ${d.original_name} (${d.url})`);
@@ -1404,7 +2114,7 @@ const AdminStaffConsole: React.FC<AdminWorkspaceProps> = ({
     try {
       const text = await file.text();
       const json = JSON.parse(text);
-      const res = await fetch('/api/admin/restore', {
+      const res = await authFetch('/api/admin/restore', {
         method: 'POST',
         headers: {'Content-Type': 'application/json'},
         body: JSON.stringify(json),
@@ -1429,7 +2139,7 @@ const AdminStaffConsole: React.FC<AdminWorkspaceProps> = ({
 
   const handleIssueResetCode = async (userId: number) => {
     try {
-      const res = await fetch(`/api/admin/users/${userId}/issue-reset`, {method: 'POST'});
+      const res = await authFetch(`/api/admin/users/${userId}/issue-reset`, {method: 'POST'});
       const d = await res.json();
       if (!res.ok) return flash(false, d.error || 'Could not generate reset code.');
       setResetIssuedBanner({email: d.email, resetCode: d.resetCode, expiresAt: d.expiresAt});
@@ -1445,9 +2155,10 @@ const AdminStaffConsole: React.FC<AdminWorkspaceProps> = ({
       return flash(false, 'Type DELETE to confirm permanent removal of your account.');
     }
     try {
-      const res = await fetch('/api/auth/account', {method: 'DELETE'});
+      const res = await authFetch('/api/auth/account', {method: 'DELETE'});
       const d = await res.json();
       if (!res.ok) return flash(false, d.error || 'Could not delete account.');
+      setSessionToken(null);
       onLogout();
     } catch {
       flash(false, 'Network error deleting account.');
@@ -1490,6 +2201,7 @@ const AdminStaffConsole: React.FC<AdminWorkspaceProps> = ({
             ['schools', 'Institutions & CSV', true, Building2],
             ['curriculum', 'Prospectus, Programmes & Assessment', canManageCatalog, BookOpen],
             ['learning', 'Learning & Opportunities', canManageCatalog, Library],
+            ['announcements', 'Announcements & Policies', canManageCatalog, Bell],
             ['counselling', 'Counselling & Bookings', isAdmin, Calendar],
             ['candidates', 'Candidates (Private)', canAccessCandidates, Users],
             ['ads', 'Ads & Revenue', isAdmin, Megaphone],
@@ -1497,7 +2209,7 @@ const AdminStaffConsole: React.FC<AdminWorkspaceProps> = ({
             ['reports', 'Reports', isAdmin, BarChart3],
             ['settings', 'Users, MFA & Backups', isAdmin, Settings],
           ] as ReadonlyArray<readonly [
-            'dashboard' | 'schools' | 'curriculum' | 'learning' | 'counselling' | 'candidates' | 'ads' | 'support' | 'reports' | 'settings',
+            AdminTab,
             string,
             boolean,
             LucideIcon,
@@ -1547,16 +2259,20 @@ const AdminStaffConsole: React.FC<AdminWorkspaceProps> = ({
                 ['Pending Submissions', dash.stats.pendingReviewCount ?? 0, Upload, 'text-amber-700'],
                 ['Programmes', dash.stats.totalProgrammes, BookOpen, 'text-sky-700'],
                 ['Learning Resources', dash.stats.learningResourcesCount ?? 0, Library, 'text-indigo-700'],
-                ['Active Opportunities', dash.stats.opportunitiesActiveCount ?? 0, Award, 'text-amber-700'],
+                ['Opportunities (Active / Total)', `${dash.stats.opportunitiesActiveCount ?? 0} / ${dash.stats.totalOpportunitiesCount ?? dash.stats.opportunitiesActiveCount ?? 0}`, Award, 'text-amber-700'],
+                ['Announcements (Published)', `${dash.stats.announcementsPublishedCount ?? 0} / ${dash.stats.announcementsTotalCount ?? 0}`, Bell, 'text-[#2B40B6]'],
                 ['Active Ads', dash.stats.activeAds, Megaphone, 'text-[#2B40B6]'],
+                ['Ad Impressions', dash.stats.totalAdImpressions ?? 0, BarChart3, 'text-[#0B0B60]'],
+                ['Ad Clicks & CTR', `${dash.stats.totalAdClicks ?? 0} (${dash.stats.adCtrPercent ?? 0}%)`, ExternalLink, 'text-emerald-700'],
                 ...(canAccessCandidates
                   ? [['Candidates (Private)', dash.stats.totalCandidates, Users, 'text-teal-700']]
                   : []),
                 ...(isAdmin
                   ? [
+                      ['Registered Students', dash.stats.registeredStudents ?? 0, Users, 'text-[#2B40B6]'],
+                      ['All Accounts (Staff + Students)', dash.stats.registeredUsers, Users, 'text-[#0B0B60]'],
                       ['Approved Counsellors', dash.stats.approvedCounsellorsCount ?? 0, Users, 'text-teal-700'],
                       ['Counselling Bookings', dash.stats.totalBookingsCount ?? 0, Calendar, 'text-[#2B40B6]'],
-                      ['Registered Users', dash.stats.registeredUsers, Users, 'text-[#0B0B60]'],
                       ['Open Tickets', dash.stats.openSupportTickets, Headset, 'text-amber-700'],
                       ['Recorded Ad Rev (GHS)', Number(dash.stats.adRevenueGhs).toFixed(2), BarChart3, 'text-emerald-700'],
                     ]
@@ -1588,6 +2304,125 @@ const AdminStaffConsole: React.FC<AdminWorkspaceProps> = ({
               >
                 Open Verification Queue
               </button>
+            </div>
+          )}
+
+          {/* Website Activity & Engagement Statistics */}
+          <div className="rounded-xl border border-[#E0E0E1] bg-white p-5 space-y-3">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <h3 className="font-display text-sm font-semibold text-[#151515]">
+                  Website Activity &amp; Engagement Statistics
+                </h3>
+                <p className="text-[11px] text-[#5A5A62]">
+                  Live database activity, 7-day &amp; 30-day administrative actions, and aggregate public tool usage.
+                </p>
+              </div>
+              <span className="rounded bg-[#F2F2F2] px-2.5 py-1 font-mono text-[11px] font-semibold text-[#0B0B60]">
+                7d / 30d Live Telemetry
+              </span>
+            </div>
+            <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-6 text-xs">
+              <div className="rounded-lg border border-[#E0E0E1] bg-[#F2F2F2] p-3">
+                <div className="text-[11px] text-[#5A5A62]">Admin Actions (7d)</div>
+                <div className="mt-1 font-mono text-lg font-bold text-[#0B0B60] tabular-nums">
+                  {dash.stats.activityLast7Days ?? 0}
+                </div>
+              </div>
+              <div className="rounded-lg border border-[#E0E0E1] bg-[#F2F2F2] p-3">
+                <div className="text-[11px] text-[#5A5A62]">Admin Actions (30d)</div>
+                <div className="mt-1 font-mono text-lg font-bold text-[#0B0B60] tabular-nums">
+                  {dash.stats.activityLast30Days ?? 0}
+                </div>
+              </div>
+              <div className="rounded-lg border border-[#E0E0E1] bg-[#F2F2F2] p-3">
+                <div className="text-[11px] text-[#5A5A62]">Ad Impressions (7d)</div>
+                <div className="mt-1 font-mono text-lg font-bold text-[#2B40B6] tabular-nums">
+                  {dash.stats.adImpressionsLast7Days ?? 0}
+                </div>
+              </div>
+              <div className="rounded-lg border border-[#E0E0E1] bg-[#F2F2F2] p-3">
+                <div className="text-[11px] text-[#5A5A62]">Ad Clicks (7d)</div>
+                <div className="mt-1 font-mono text-lg font-bold text-[#2B40B6] tabular-nums">
+                  {dash.stats.adClicksLast7Days ?? 0}
+                </div>
+              </div>
+              <div className="rounded-lg border border-[#E0E0E1] bg-[#F2F2F2] p-3">
+                <div className="text-[11px] text-[#5A5A62]">Checklist Sessions</div>
+                <div className="mt-1 font-mono text-lg font-bold text-[#151515] tabular-nums">
+                  {dash.stats.checklistSessionsCount ?? 0}
+                </div>
+              </div>
+              <div className="rounded-lg border border-[#E0E0E1] bg-[#F2F2F2] p-3">
+                <div className="text-[11px] text-[#5A5A62]">Featured Institutions</div>
+                <div className="mt-1 font-mono text-lg font-bold text-[#059669] tabular-nums">
+                  {dash.stats.featuredSchoolsCount ?? 0}
+                </div>
+              </div>
+            </div>
+          </div>
+
+          {isAdmin && Array.isArray(dash.topAds) && (
+            <div className="overflow-x-auto rounded-xl border border-[#E0E0E1] bg-white">
+              <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#E0E0E1] bg-[#F2F2F2] px-5 py-3">
+                <div>
+                  <h3 className="font-display text-sm font-semibold text-[#151515]">
+                    Advertisement Performance Overview ({dash.stats.totalAdsCount ?? dash.topAds.length} campaigns)
+                  </h3>
+                  <p className="text-[11px] text-[#5A5A62]">
+                    Aggregate campaign impressions, clicks, and click-through rate (no private student data exposed).
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setTab('ads')}
+                  className="rounded-lg border border-[#2B40B6] bg-white px-3 py-1 text-xs font-semibold text-[#2B40B6] hover:bg-[#2B40B6] hover:text-white cursor-pointer"
+                >
+                  Open Ads Manager
+                </button>
+              </div>
+              {dash.topAds.length === 0 ? (
+                <p className="p-4 text-xs text-[#5A5A62]">No advertisement campaigns recorded yet.</p>
+              ) : (
+                <table className="w-full text-left text-xs">
+                  <thead className="border-b border-[#E0E0E1] text-[#5A5A62]">
+                    <tr>
+                      <th className="p-3">Campaign &amp; Advertiser</th>
+                      <th className="p-3">Placement</th>
+                      <th className="p-3">Window</th>
+                      <th className="p-3 text-right">Impressions</th>
+                      <th className="p-3 text-right">Clicks</th>
+                      <th className="p-3 text-right">CTR</th>
+                      <th className="p-3">Status</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-[#E0E0E1]">
+                    {dash.topAds.map((ad) => {
+                      const imp = Number(ad.impressions_count || 0);
+                      const clk = Number(ad.clicks_count || 0);
+                      const ctr = imp > 0 ? ((clk / imp) * 100).toFixed(2) : '0.00';
+                      return (
+                        <tr key={String(ad.id)} className="hover:bg-[#F2F2F2]/60">
+                          <td className="p-3">
+                            <div className="font-semibold text-[#151515]">{String(ad.title)}</div>
+                            <div className="text-[11px] text-[#5A5A62]">{String(ad.advertiser_name)} · {String(ad.format)}</div>
+                          </td>
+                          <td className="p-3 text-[#424248]">
+                            {extractAdPlacements(ad).map(formatPlacementLabel).join(', ')}
+                          </td>
+                          <td className="p-3 font-mono text-[11px] text-[#5A5A62]">
+                            {String(ad.start_date)} → {String(ad.end_date)}
+                          </td>
+                          <td className="p-3 text-right font-mono tabular-nums text-[#151515]">{imp}</td>
+                          <td className="p-3 text-right font-mono tabular-nums text-[#151515]">{clk}</td>
+                          <td className="p-3 text-right font-mono tabular-nums font-semibold text-[#2B40B6]">{ctr}%</td>
+                          <td className="p-3 font-semibold text-[#151515]">{String(ad.approval_status)}</td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              )}
             </div>
           )}
 
@@ -1842,6 +2677,14 @@ const AdminStaffConsole: React.FC<AdminWorkspaceProps> = ({
                     className="rounded-lg border border-[#E0E0E1] bg-white px-3 py-2 text-xs text-[#151515] focus:border-[#2B40B6] focus:outline-none"
                   />
                 </div>
+                <label className="inline-flex items-center gap-2 rounded-lg border border-[#E0E0E1] bg-[#F2F2F2] px-3 py-2 text-xs font-medium text-[#151515] cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={newSchool.is_featured}
+                    onChange={(e) => setNewSchool({...newSchool, is_featured: e.target.checked})}
+                  />
+                  <span>Feature institution on EduTrust directory &amp; homepage highlights</span>
+                </label>
                 <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-[#E0E0E1] bg-[#F2F2F2] px-3 py-2 text-xs">
                   <div className="flex items-center gap-2 min-w-0">
                     {sanitizeExternalUrl(newSchool.logo_url, false, true) ? (
@@ -1877,7 +2720,7 @@ const AdminStaffConsole: React.FC<AdminWorkspaceProps> = ({
                           const fd = new FormData();
                           fd.append('file', file);
                           fd.append('category', 'Institution Logo');
-                          const res = await fetch('/api/admin/upload', {method: 'POST', body: fd});
+                          const res = await authFetch('/api/admin/upload', {method: 'POST', body: fd});
                           const d = await res.json();
                           if (res.ok && d.url) {
                             setNewSchool((prev) => ({...prev, logo_url: d.url}));
@@ -1991,12 +2834,16 @@ const AdminStaffConsole: React.FC<AdminWorkspaceProps> = ({
                   >
                     <Upload className="h-3.5 w-3.5" /> Import CSV
                   </button>
-                  <a
-                    href="/api/admin/export/schools.csv"
-                    className="inline-flex items-center gap-1.5 rounded-lg border border-[#E0E0E1] bg-white px-3.5 py-2 text-xs font-medium text-[#151515] hover:bg-[#F2F2F2]"
+                  <button
+                    type="button"
+                    onClick={async () => {
+                      const dl = await authDownload('/api/admin/export/schools.csv', 'edutrust-ghana-institutions.csv');
+                      if (!dl.ok) flash(false, dl.error || 'Could not export CSV.');
+                    }}
+                    className="inline-flex items-center gap-1.5 rounded-lg border border-[#E0E0E1] bg-white px-3.5 py-2 text-xs font-medium text-[#151515] hover:bg-[#F2F2F2] cursor-pointer"
                   >
                     <Download className="h-3.5 w-3.5" /> Export All Institutions CSV
-                  </a>
+                  </button>
                 </div>
                 {csvReport && <p className="text-xs font-medium text-[#0B0B60]">{csvReport}</p>}
                 {csvSkippedList.length > 0 && (
@@ -2024,6 +2871,14 @@ const AdminStaffConsole: React.FC<AdminWorkspaceProps> = ({
               <div className="flex flex-wrap items-center gap-2">
                 <button
                   type="button"
+                  onClick={() => setShowRegionsOverview((v) => !v)}
+                  className="inline-flex items-center gap-1.5 rounded-lg border border-[#E0E0E1] bg-[#F2F2F2] px-3 py-1.5 text-xs font-semibold text-[#151515] hover:bg-white cursor-pointer"
+                >
+                  <Globe className="h-3.5 w-3.5 text-[#2B40B6]" />
+                  {showRegionsOverview ? 'Hide 16 Regions' : '16 Ghana Regions Coverage'}
+                </button>
+                <button
+                  type="button"
                   onClick={() => setShowCategoryManager((v) => !v)}
                   className="inline-flex items-center gap-1.5 rounded-lg border border-[#E0E0E1] bg-[#F2F2F2] px-3 py-1.5 text-xs font-semibold text-[#151515] hover:bg-white cursor-pointer"
                 >
@@ -2041,6 +2896,46 @@ const AdminStaffConsole: React.FC<AdminWorkspaceProps> = ({
                 </button>
               </div>
             </div>
+
+            {showRegionsOverview && (
+              <div className="border-t border-[#E0E0E1] pt-4 space-y-2.5 text-xs">
+                <div className="flex items-center justify-between">
+                  <strong className="text-[#151515]">Active Institutions Across All 16 Administrative Regions of Ghana</strong>
+                  {adminRegionFilter !== 'All' && (
+                    <button
+                      type="button"
+                      onClick={() => setAdminRegionFilter('All')}
+                      className="text-[#2B40B6] font-semibold hover:underline cursor-pointer"
+                    >
+                      Reset Region Filter ({adminRegionFilter})
+                    </button>
+                  )}
+                </div>
+                <div className="grid grid-cols-2 gap-2 sm:grid-cols-4 lg:grid-cols-8">
+                  {GHANA_16_REGIONS.map((reg) => {
+                    const cnt = schools.filter((s) => !s.is_archived && s.region === reg).length;
+                    const active = adminRegionFilter === reg;
+                    return (
+                      <button
+                        key={reg}
+                        type="button"
+                        onClick={() => setAdminRegionFilter(active ? 'All' : reg)}
+                        className={`rounded-lg border p-2 text-left transition-colors cursor-pointer ${
+                          active
+                            ? 'border-[#2B40B6] bg-[#2B40B6] text-white'
+                            : 'border-[#E0E0E1] bg-[#F8F9FC] text-[#151515] hover:border-[#2B40B6]'
+                        }`}
+                      >
+                        <div className="truncate font-semibold">{reg}</div>
+                        <div className={`font-mono text-[11px] tabular-nums ${active ? 'text-white/90' : 'text-[#5A5A62]'}`}>
+                          {cnt} active
+                        </div>
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+            )}
 
             {showCategoryManager && (
               <div className="border-t border-[#E0E0E1] pt-4 space-y-4">
@@ -2082,6 +2977,58 @@ const AdminStaffConsole: React.FC<AdminWorkspaceProps> = ({
                   </form>
                 )}
 
+                {isAdmin && editingCategory && (
+                  <form
+                    onSubmit={handleUpdateCategory}
+                    className="rounded-lg border border-[#2B40B6]/40 bg-[#F8F9FC] p-3 space-y-2 text-xs"
+                  >
+                    <div className="flex items-center justify-between">
+                      <strong className="text-[#0B0B60]">Editing Category: {editingCategory.name}</strong>
+                      <button
+                        type="button"
+                        onClick={() => setEditingCategory(null)}
+                        className="text-[#5A5A62] hover:text-[#151515] cursor-pointer"
+                      >
+                        Cancel
+                      </button>
+                    </div>
+                    <div className="grid grid-cols-1 gap-2 sm:grid-cols-4">
+                      <input
+                        required
+                        value={editingCategory.name}
+                        onChange={(e) => setEditingCategory({...editingCategory, name: e.target.value})}
+                        placeholder="Category Name"
+                        className="rounded-lg border border-[#E0E0E1] bg-white px-2.5 py-1.5"
+                      />
+                      <input
+                        value={editingCategory.regulator || ''}
+                        onChange={(e) => setEditingCategory({...editingCategory, regulator: e.target.value})}
+                        placeholder="Regulator"
+                        className="rounded-lg border border-[#E0E0E1] bg-white px-2.5 py-1.5"
+                      />
+                      <select
+                        value={editingCategory.default_section || 'Other Institutions'}
+                        onChange={(e) =>
+                          setEditingCategory({...editingCategory, default_section: e.target.value as DirectorySection})
+                        }
+                        className="rounded-lg border border-[#E0E0E1] bg-white px-2.5 py-1.5"
+                      >
+                        <option value="SHS">SHS</option>
+                        <option value="TVET">TVET</option>
+                        <option value="Technical University">Technical University</option>
+                        <option value="STEM">STEM</option>
+                        <option value="Other Institutions">Other Institutions</option>
+                      </select>
+                      <button
+                        type="submit"
+                        className="rounded-lg bg-[#2B40B6] px-3 py-1.5 font-semibold text-white hover:bg-[#0B0B60] cursor-pointer"
+                      >
+                        Save Category
+                      </button>
+                    </div>
+                  </form>
+                )}
+
                 <div className="overflow-x-auto rounded-lg border border-[#E0E0E1]">
                   <table className="w-full text-left text-xs">
                     <thead className="border-b border-[#E0E0E1] bg-[#F2F2F2] text-[#151515]">
@@ -2112,6 +3059,13 @@ const AdminStaffConsole: React.FC<AdminWorkspaceProps> = ({
                           <td className="p-2.5 text-right font-mono text-[#475569] tabular-nums">{cat.unverified_count || 0}</td>
                           {isAdmin && (
                             <td className="p-2.5 text-right space-x-2 whitespace-nowrap">
+                              <button
+                                type="button"
+                                onClick={() => setEditingCategory(cat)}
+                                className="text-[#0B0B60] hover:underline cursor-pointer"
+                              >
+                                Edit
+                              </button>
                               <button
                                 type="button"
                                 onClick={() => handleToggleCategoryActive(cat)}
@@ -2267,6 +3221,15 @@ const AdminStaffConsole: React.FC<AdminWorkspaceProps> = ({
                 >
                   Archived ({adminVerificationCounts.archived})
                 </button>
+                <button
+                  type="button"
+                  onClick={() => setAdminFeaturedOnly((prev) => !prev)}
+                  className={`inline-flex items-center gap-1 rounded-md px-2.5 py-1 font-medium cursor-pointer ${
+                    adminFeaturedOnly ? 'bg-[#D4AF37] text-[#151515]' : 'bg-[#F2F2F2] text-[#151515]'
+                  }`}
+                >
+                  <Star className="h-3 w-3" /> Featured Only
+                </button>
               </div>
 
               <div className="flex flex-wrap items-center gap-2">
@@ -2276,6 +3239,18 @@ const AdminStaffConsole: React.FC<AdminWorkspaceProps> = ({
                   onChange={(e) => setAdminSchoolSearch(e.target.value)}
                   className="rounded-lg border border-[#E0E0E1] bg-white px-3 py-1.5 text-xs text-[#151515] focus:border-[#2B40B6] focus:outline-none"
                 />
+                <select
+                  aria-label="Filter by region"
+                  value={adminRegionFilter}
+                  onChange={(e) => setAdminRegionFilter(e.target.value)}
+                  className="rounded-lg border border-[#E0E0E1] bg-white px-2.5 py-1.5 text-xs text-[#151515] focus:border-[#2B40B6] focus:outline-none"
+                >
+                  {regionOptions.map((r) => (
+                    <option key={r} value={r}>
+                      {r === 'All' ? 'All 16 Regions' : r}
+                    </option>
+                  ))}
+                </select>
                 <select
                   aria-label="Filter by directory section"
                   value={adminSectionFilter}
@@ -2313,7 +3288,14 @@ const AdminStaffConsole: React.FC<AdminWorkspaceProps> = ({
                     >
                       <td className="p-3 font-mono tabular-nums text-[#2B40B6] whitespace-nowrap">{s.code}</td>
                       <td className="p-3">
-                        <div className="font-medium text-[#151515]">{s.name}</div>
+                        <div className="flex flex-wrap items-center gap-1.5 font-medium text-[#151515]">
+                          <span>{s.name}</span>
+                          {Number(s.is_featured) === 1 && (
+                            <span className="inline-flex items-center gap-0.5 rounded bg-amber-100 px-1.5 py-0.5 text-[10px] font-semibold text-amber-900">
+                              <Star className="h-2.5 w-2.5" /> Featured
+                            </span>
+                          )}
+                        </div>
                         <div className="text-[11px] text-[#5A5A62]">
                           {s.town}, {s.district} · {s.region}
                         </div>
@@ -2389,6 +3371,18 @@ const AdminStaffConsole: React.FC<AdminWorkspaceProps> = ({
                           >
                             <Edit3 className="h-3.5 w-3.5" /> Edit
                           </button>
+                          {!s.is_archived && (
+                            <button
+                              type="button"
+                              onClick={() => handleToggleFeaturedSchool(s)}
+                              className={`inline-flex items-center gap-1 font-medium hover:underline cursor-pointer ${
+                                Number(s.is_featured) === 1 ? 'text-amber-700' : 'text-[#5A5A62] hover:text-[#0B0B60]'
+                              }`}
+                            >
+                              <Star className="h-3.5 w-3.5" />{' '}
+                              {Number(s.is_featured) === 1 ? 'Unfeature' : 'Feature'}
+                            </button>
+                          )}
                           {isAdmin &&
                             (!s.is_archived ? (
                               <button
@@ -2488,7 +3482,7 @@ const AdminStaffConsole: React.FC<AdminWorkspaceProps> = ({
                   type="button"
                   onClick={async () => {
                     try {
-                      const res = await fetch('/api/admin/programmes', {
+                      const res = await authFetch('/api/admin/programmes', {
                         method: 'POST',
                         headers: {'Content-Type': 'application/json'},
                         body: JSON.stringify(newProg),
@@ -2511,44 +3505,144 @@ const AdminStaffConsole: React.FC<AdminWorkspaceProps> = ({
               </div>
 
               <div className="border-t border-[#E0E0E1] pt-4 space-y-2">
-                <h4 className="font-display text-sm font-semibold text-[#151515]">Publish School-Specific Prospectus</h4>
+                <h4 className="font-display text-sm font-semibold text-[#151515]">
+                  Upload &amp; Publish Institution Prospectus / Admission Document
+                </h4>
+                <p className="text-[11px] text-[#5A5A62]">
+                  Attach official prospectuses or admission guides for SHS, TVET, Technical Universities, and Tertiary Institutions.
+                </p>
                 <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
                   <input
-                    placeholder="Academic Year (e.g. 2026/2027)"
+                    placeholder="Academic Year (e.g. 2026/2027) *"
                     value={newProsp.academic_year}
                     onChange={(e) => setNewProsp({...newProsp, academic_year: e.target.value})}
                     className="rounded-lg border border-[#E0E0E1] bg-white px-3 py-2 text-xs text-[#151515] focus:border-[#2B40B6] focus:outline-none"
                   />
                   <input
-                    placeholder="Version Label (e.g. v1.0)"
+                    placeholder="Version Label (e.g. v1.0) *"
                     value={newProsp.version_label}
                     onChange={(e) => setNewProsp({...newProsp, version_label: e.target.value})}
                     className="rounded-lg border border-[#E0E0E1] bg-white px-3 py-2 text-xs text-[#151515] focus:border-[#2B40B6] focus:outline-none"
                   />
                   <input
-                    placeholder="Prospectus Title"
+                    placeholder="Prospectus / Admission Resource Title *"
                     value={newProsp.title}
                     onChange={(e) => setNewProsp({...newProsp, title: e.target.value})}
                     className="rounded-lg border border-[#E0E0E1] bg-white px-3 py-2 text-xs text-[#151515] sm:col-span-2 focus:border-[#2B40B6] focus:outline-none"
                   />
                   <select
+                    aria-label="Target school for prospectus"
                     value={newProsp.school_id}
-                    onChange={(e) => setNewProsp({...newProsp, school_id: e.target.value})}
+                    onChange={(e) => {
+                      const sid = e.target.value;
+                      const matched = schools.find((s) => String(s.id) === sid);
+                      setNewProsp({
+                        ...newProsp,
+                        school_id: sid,
+                        region: matched ? matched.region : newProsp.region,
+                      });
+                    }}
                     className="rounded-lg border border-[#E0E0E1] bg-white px-3 py-2 text-xs text-[#151515] focus:border-[#2B40B6] focus:outline-none"
                   >
-                    <option value="">National Harmonised Guidance</option>
+                    <option value="">National / Tier-Wide Guidance</option>
                     {schools.map((s) => (
                       <option key={s.id} value={String(s.id)}>
-                        {s.name}
+                        {s.name} ({s.region})
+                      </option>
+                    ))}
+                  </select>
+                  <select
+                    aria-label="Educational level"
+                    value={newProsp.education_level}
+                    onChange={(e) => setNewProsp({...newProsp, education_level: e.target.value})}
+                    className="rounded-lg border border-[#E0E0E1] bg-white px-3 py-2 text-xs text-[#151515] focus:border-[#2B40B6] focus:outline-none"
+                  >
+                    {ADMISSION_EDUCATION_LEVELS.map((lvl) => (
+                      <option key={lvl} value={lvl}>
+                        {lvl}
+                      </option>
+                    ))}
+                  </select>
+                  <select
+                    aria-label="Institution category tier"
+                    value={newProsp.institution_tier}
+                    onChange={(e) => setNewProsp({...newProsp, institution_tier: e.target.value})}
+                    className="rounded-lg border border-[#E0E0E1] bg-white px-3 py-2 text-xs text-[#151515] focus:border-[#2B40B6] focus:outline-none"
+                  >
+                    {PROSPECTUS_TIERS.map((t) => (
+                      <option key={t} value={t}>
+                        {t}
+                      </option>
+                    ))}
+                  </select>
+                  <select
+                    aria-label="Requirement scope"
+                    value={newProsp.requirement_scope}
+                    onChange={(e) => setNewProsp({...newProsp, requirement_scope: e.target.value})}
+                    className="rounded-lg border border-[#E0E0E1] bg-white px-3 py-2 text-xs text-[#151515] focus:border-[#2B40B6] focus:outline-none"
+                  >
+                    {PROSPECTUS_REQUIREMENT_SCOPES.map((sc) => (
+                      <option key={sc} value={sc}>
+                        {sc}
                       </option>
                     ))}
                   </select>
                   <input
-                    placeholder="Reporting Date Info"
+                    placeholder="Region (e.g. Greater Accra or National (All Regions))"
+                    value={newProsp.region}
+                    onChange={(e) => setNewProsp({...newProsp, region: e.target.value})}
+                    className="rounded-lg border border-[#E0E0E1] bg-white px-3 py-2 text-xs text-[#151515] focus:border-[#2B40B6] focus:outline-none"
+                  />
+                  <input
+                    placeholder="Reporting Date / Window"
                     value={newProsp.reporting_date}
                     onChange={(e) => setNewProsp({...newProsp, reporting_date: e.target.value})}
                     className="rounded-lg border border-[#E0E0E1] bg-white px-3 py-2 text-xs text-[#151515] focus:border-[#2B40B6] focus:outline-none"
                   />
+                  <input
+                    placeholder="Application Deadline Info"
+                    value={newProsp.application_deadline}
+                    onChange={(e) => setNewProsp({...newProsp, application_deadline: e.target.value})}
+                    className="rounded-lg border border-[#E0E0E1] bg-white px-3 py-2 text-xs text-[#151515] focus:border-[#2B40B6] focus:outline-none"
+                  />
+                  <input
+                    placeholder="Official Admission Portal URL (https://...)"
+                    value={newProsp.official_portal_url}
+                    onChange={(e) => setNewProsp({...newProsp, official_portal_url: e.target.value})}
+                    className="rounded-lg border border-[#E0E0E1] bg-white px-3 py-2 text-xs text-[#151515] focus:border-[#2B40B6] focus:outline-none"
+                  />
+                  <input
+                    placeholder="Admissions Contact Info (phone, email, office)"
+                    value={newProsp.contact_info}
+                    onChange={(e) => setNewProsp({...newProsp, contact_info: e.target.value})}
+                    className="rounded-lg border border-[#E0E0E1] bg-white px-3 py-2 text-xs text-[#151515] focus:border-[#2B40B6] focus:outline-none"
+                  />
+                  <input
+                    placeholder="Official Source Attribution"
+                    value={newProsp.source_attribution}
+                    onChange={(e) => setNewProsp({...newProsp, source_attribution: e.target.value})}
+                    className="rounded-lg border border-[#E0E0E1] bg-white px-3 py-2 text-xs text-[#151515] focus:border-[#2B40B6] focus:outline-none"
+                  />
+                  <select
+                    aria-label="Document distribution permission"
+                    value={newProsp.distribution_permission}
+                    onChange={(e) =>
+                      setNewProsp({
+                        ...newProsp,
+                        distribution_permission: e.target.value as
+                          | 'Authorised Download'
+                          | 'Admin Verified Upload'
+                          | 'Official Link Only',
+                      })
+                    }
+                    className="rounded-lg border border-[#E0E0E1] bg-white px-3 py-2 text-xs text-[#151515] focus:border-[#2B40B6] focus:outline-none"
+                  >
+                    {PROSPECTUS_DISTRIBUTION_PERMISSIONS.map((perm) => (
+                      <option key={perm} value={perm}>
+                        Permission: {perm}
+                      </option>
+                    ))}
+                  </select>
                   <input
                     placeholder="Fees Summary (only if officially published)"
                     value={newProsp.fees_summary}
@@ -2557,7 +3651,7 @@ const AdminStaffConsole: React.FC<AdminWorkspaceProps> = ({
                   />
                   <div className="sm:col-span-2 flex flex-wrap items-center gap-2">
                     <input
-                      placeholder="Prospectus PDF URL (/uploads/... or https://...)"
+                      placeholder="Prospectus / Admission PDF URL (/uploads/... or https://...)"
                       value={newProsp.pdf_url}
                       onChange={(e) => setNewProsp({...newProsp, pdf_url: e.target.value})}
                       className="flex-1 min-w-[200px] rounded-lg border border-[#E0E0E1] bg-white px-3 py-2 text-xs text-[#151515] focus:border-[#2B40B6] focus:outline-none"
@@ -2574,7 +3668,8 @@ const AdminStaffConsole: React.FC<AdminWorkspaceProps> = ({
                           const fd = new FormData();
                           fd.append('file', file);
                           fd.append('category', 'Prospectus PDF');
-                          const res = await fetch('/api/admin/upload', {method: 'POST', body: fd});
+                          if (newProsp.school_id) fd.append('school_id', newProsp.school_id);
+                          const res = await authFetch('/api/admin/upload', {method: 'POST', body: fd});
                           const d = await res.json();
                           if (res.ok && d.url) {
                             setNewProsp((prev) => ({...prev, pdf_url: d.url}));
@@ -2589,33 +3684,140 @@ const AdminStaffConsole: React.FC<AdminWorkspaceProps> = ({
                 </div>
                 <textarea
                   rows={2}
+                  placeholder="Official Admission Requirements (general entry criteria & notes)"
+                  value={newProsp.admission_requirements}
+                  onChange={(e) => setNewProsp({...newProsp, admission_requirements: e.target.value})}
+                  className="w-full rounded-lg border border-[#E0E0E1] bg-white px-3 py-2 text-xs text-[#151515] focus:border-[#2B40B6] focus:outline-none"
+                />
+                <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+                  <textarea
+                    rows={2}
+                    placeholder="Minimum Entry Qualifications (e.g., WASSCE A1–C6 / BECE pass)"
+                    value={newProsp.minimum_qualifications}
+                    onChange={(e) => setNewProsp({...newProsp, minimum_qualifications: e.target.value})}
+                    className="w-full rounded-lg border border-[#E0E0E1] bg-white px-3 py-2 text-xs text-[#151515] focus:border-[#2B40B6] focus:outline-none"
+                  />
+                  <textarea
+                    rows={2}
+                    placeholder="Required Subjects (Core & Electives)"
+                    value={newProsp.required_subjects}
+                    onChange={(e) => setNewProsp({...newProsp, required_subjects: e.target.value})}
+                    className="w-full rounded-lg border border-[#E0E0E1] bg-white px-3 py-2 text-xs text-[#151515] focus:border-[#2B40B6] focus:outline-none"
+                  />
+                </div>
+                <textarea
+                  rows={2}
+                  placeholder="Application & Enrolment Procedure"
+                  value={newProsp.application_procedure}
+                  onChange={(e) => setNewProsp({...newProsp, application_procedure: e.target.value})}
+                  className="w-full rounded-lg border border-[#E0E0E1] bg-white px-3 py-2 text-xs text-[#151515] focus:border-[#2B40B6] focus:outline-none"
+                />
+                <textarea
+                  rows={2}
+                  placeholder="Required Admission Documents (one per line)"
+                  value={newProsp.documents_text}
+                  onChange={(e) => setNewProsp({...newProsp, documents_text: e.target.value})}
+                  className="w-full rounded-lg border border-[#E0E0E1] bg-white px-3 py-2 text-xs text-[#151515] focus:border-[#2B40B6] focus:outline-none"
+                />
+                <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+                  <textarea
+                    rows={2}
+                    placeholder="Boarding / Hostel Items (one per line, optional)"
+                    value={newProsp.boarding_items_text}
+                    onChange={(e) => setNewProsp({...newProsp, boarding_items_text: e.target.value})}
+                    className="w-full rounded-lg border border-[#E0E0E1] bg-white px-3 py-2 text-xs text-[#151515] focus:border-[#2B40B6] focus:outline-none"
+                  />
+                  <textarea
+                    rows={2}
+                    placeholder="Day / Non-Residential Items (one per line, optional)"
+                    value={newProsp.day_items_text}
+                    onChange={(e) => setNewProsp({...newProsp, day_items_text: e.target.value})}
+                    className="w-full rounded-lg border border-[#E0E0E1] bg-white px-3 py-2 text-xs text-[#151515] focus:border-[#2B40B6] focus:outline-none"
+                  />
+                </div>
+                <textarea
+                  rows={2}
                   placeholder="Uniform & reporting notes (optional)"
                   value={newProsp.uniform_notes}
                   onChange={(e) => setNewProsp({...newProsp, uniform_notes: e.target.value})}
                   className="w-full rounded-lg border border-[#E0E0E1] bg-white px-3 py-2 text-xs text-[#151515] focus:border-[#2B40B6] focus:outline-none"
                 />
+                <div className="flex flex-wrap items-center gap-4 text-xs text-[#424248]">
+                  <label className="inline-flex items-center gap-2 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={newProsp.copyright_confirmed}
+                      onChange={(e) => setNewProsp({...newProsp, copyright_confirmed: e.target.checked})}
+                      className="rounded border-[#E0E0E1]"
+                    />
+                    <span>Copyright &amp; distribution permission verified (Ghana Act 690)</span>
+                  </label>
+                  <label className="inline-flex items-center gap-2 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={newProsp.is_featured}
+                      onChange={(e) => setNewProsp({...newProsp, is_featured: e.target.checked})}
+                      className="rounded border-[#E0E0E1]"
+                    />
+                    <span>Highlight as Featured Admission Guide</span>
+                  </label>
+                </div>
                 <button
                   type="button"
                   onClick={async () => {
                     try {
-                      const res = await fetch('/api/admin/prospectuses', {
+                      const boardingArr = newProsp.boarding_items_text
+                        .split(/\r?\n/)
+                        .map((s) => s.trim())
+                        .filter(Boolean);
+                      const dayArr = newProsp.day_items_text
+                        .split(/\r?\n/)
+                        .map((s) => s.trim())
+                        .filter(Boolean);
+                      const payload = {
+                        ...newProsp,
+                        items: {
+                          ...(boardingArr.length > 0 ? {boarding: boardingArr} : {}),
+                          ...(dayArr.length > 0 ? {day: dayArr} : {}),
+                        },
+                      };
+                      const res = await authFetch('/api/admin/prospectuses', {
                         method: 'POST',
                         headers: {'Content-Type': 'application/json'},
-                        body: JSON.stringify(newProsp),
+                        body: JSON.stringify(payload),
                       });
                       const d = await res.json();
                       if (!res.ok) return flash(false, d.error || 'Could not publish prospectus.');
-                      flash(true, 'Prospectus version published.');
+                      flash(true, 'Prospectus & admission guide published.');
                       setNewProsp({
                         academic_year: '2026/2027',
                         title: '',
                         version_label: 'v1.0',
                         school_id: '',
+                        institution_tier: PROSPECTUS_TIERS[0],
+                        education_level: ADMISSION_EDUCATION_LEVELS[0],
+                        requirement_scope: PROSPECTUS_REQUIREMENT_SCOPES[0],
+                        region: 'National (All Regions)',
                         reporting_date: '',
+                        orientation_info: '',
                         uniform_notes: '',
                         rules_notes: '',
+                        admission_requirements: '',
+                        minimum_qualifications: '',
+                        required_subjects: '',
+                        application_procedure: '',
+                        application_deadline: '',
+                        official_portal_url: '',
+                        contact_info: '',
+                        source_attribution: '',
                         pdf_url: '',
+                        distribution_permission: PROSPECTUS_DISTRIBUTION_PERMISSIONS[0],
+                        copyright_confirmed: true,
+                        is_featured: false,
                         fees_summary: '',
+                        documents_text: '',
+                        boarding_items_text: '',
+                        day_items_text: '',
                       });
                       loadCurriculum();
                       loadDashboard();
@@ -2656,7 +3858,7 @@ const AdminStaffConsole: React.FC<AdminWorkspaceProps> = ({
                           type="button"
                           onClick={async () => {
                             try {
-                              const res = await fetch(`/api/admin/eligibility-rules/${rid}`, {
+                              const res = await authFetch(`/api/admin/eligibility-rules/${rid}`, {
                                 method: 'PUT',
                                 headers: {'Content-Type': 'application/json'},
                                 body: JSON.stringify({max_aggregate_guidance: Number(ruleDrafts[rid])}),
@@ -2706,7 +3908,7 @@ const AdminStaffConsole: React.FC<AdminWorkspaceProps> = ({
                     type="button"
                     onClick={async () => {
                       try {
-                        const res = await fetch('/api/admin/subjects', {
+                        const res = await authFetch('/api/admin/subjects', {
                           method: 'POST',
                           headers: {'Content-Type': 'application/json'},
                           body: JSON.stringify(newSubj),
@@ -2731,40 +3933,540 @@ const AdminStaffConsole: React.FC<AdminWorkspaceProps> = ({
             </div>
           </div>
 
+          {/* Edit Prospectus Modal */}
+          {editingProsp && (
+            <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4 overflow-y-auto">
+              <form
+                onSubmit={async (e) => {
+                  e.preventDefault();
+                  try {
+                    const docsArr = editingProsp.documents_text
+                      .split(/\r?\n/)
+                      .map((s) => s.trim())
+                      .filter(Boolean);
+                    const boardingArr = editingProsp.boarding_items_text
+                      .split(/\r?\n/)
+                      .map((s) => s.trim())
+                      .filter(Boolean);
+                    const dayArr = editingProsp.day_items_text
+                      .split(/\r?\n/)
+                      .map((s) => s.trim())
+                      .filter(Boolean);
+                    const restItems = {...(editingProsp.items || {})};
+                    delete (restItems as Record<string, unknown>).categorized;
+                    const res = await authFetch(`/api/admin/prospectuses/${editingProsp.id}`, {
+                      method: 'PUT',
+                      headers: {'Content-Type': 'application/json'},
+                      body: JSON.stringify({
+                        school_id: editingProsp.school_id ? Number(editingProsp.school_id) : null,
+                        institution_tier: editingProsp.institution_tier,
+                        education_level: editingProsp.education_level,
+                        requirement_scope: editingProsp.requirement_scope,
+                        region: editingProsp.region,
+                        academic_year: editingProsp.academic_year,
+                        title: editingProsp.title,
+                        version_label: editingProsp.version_label,
+                        status: editingProsp.status,
+                        reporting_date: editingProsp.reporting_date,
+                        orientation_info: editingProsp.orientation_info,
+                        uniform_notes: editingProsp.uniform_notes,
+                        rules_notes: editingProsp.rules_notes,
+                        admission_requirements: editingProsp.admission_requirements,
+                        minimum_qualifications: editingProsp.minimum_qualifications,
+                        required_subjects: editingProsp.required_subjects,
+                        application_procedure: editingProsp.application_procedure,
+                        application_deadline: editingProsp.application_deadline,
+                        official_portal_url: editingProsp.official_portal_url,
+                        contact_info: editingProsp.contact_info,
+                        source_attribution: editingProsp.source_attribution,
+                        pdf_url: editingProsp.pdf_url,
+                        distribution_permission: editingProsp.distribution_permission,
+                        copyright_confirmed: editingProsp.copyright_confirmed,
+                        is_featured: editingProsp.is_featured,
+                        fees_summary: editingProsp.fees_summary,
+                        documents: docsArr,
+                        items: {
+                          ...restItems,
+                          boarding: boardingArr,
+                          day: dayArr,
+                        },
+                      }),
+                    });
+                    const d = await res.json();
+                    if (!res.ok) return flash(false, d.error || 'Could not update prospectus.');
+                    flash(true, `Updated "${editingProsp.title}".`);
+                    setEditingProsp(null);
+                    loadCurriculum();
+                    loadDashboard();
+                    onRefreshPublicData();
+                  } catch {
+                    flash(false, 'Network error updating prospectus.');
+                  }
+                }}
+                className="w-full max-w-2xl max-h-[90vh] overflow-y-auto rounded-xl border border-[#E0E0E1] bg-white p-6 space-y-3 shadow-xl"
+              >
+                <div className="flex items-center justify-between border-b border-[#E0E0E1] pb-3">
+                  <div>
+                    <h4 className="font-display text-base font-bold text-[#151515]">
+                      Edit Prospectus &amp; Admission Resource
+                    </h4>
+                    <p className="text-[11px] text-[#5A5A62]">
+                      Update admission requirements, official document PDFs, deadlines, permissions, and checklists.
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setEditingProsp(null)}
+                    aria-label="Close modal"
+                    className="rounded-lg p-1.5 text-[#5A5A62] hover:bg-[#F2F2F2] hover:text-[#151515] cursor-pointer"
+                  >
+                    <X className="h-4 w-4" />
+                  </button>
+                </div>
+
+                <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2 text-xs">
+                  <input
+                    required
+                    placeholder="Title *"
+                    value={editingProsp.title}
+                    onChange={(e) => setEditingProsp({...editingProsp, title: e.target.value})}
+                    className="sm:col-span-2 rounded-lg border border-[#E0E0E1] px-3 py-2 text-[#151515]"
+                  />
+                  <input
+                    required
+                    placeholder="Academic Year *"
+                    value={editingProsp.academic_year}
+                    onChange={(e) => setEditingProsp({...editingProsp, academic_year: e.target.value})}
+                    className="rounded-lg border border-[#E0E0E1] px-3 py-2 text-[#151515]"
+                  />
+                  <input
+                    required
+                    placeholder="Version Label *"
+                    value={editingProsp.version_label}
+                    onChange={(e) => setEditingProsp({...editingProsp, version_label: e.target.value})}
+                    className="rounded-lg border border-[#E0E0E1] px-3 py-2 text-[#151515]"
+                  />
+                  <select
+                    aria-label="Edit target school"
+                    value={editingProsp.school_id}
+                    onChange={(e) => setEditingProsp({...editingProsp, school_id: e.target.value})}
+                    className="rounded-lg border border-[#E0E0E1] px-3 py-2 text-[#151515]"
+                  >
+                    <option value="">National / Tier-Wide Guidance</option>
+                    {schools.map((s) => (
+                      <option key={s.id} value={String(s.id)}>
+                        {s.name} ({s.region})
+                      </option>
+                    ))}
+                  </select>
+                  <select
+                    aria-label="Edit educational level"
+                    value={editingProsp.education_level}
+                    onChange={(e) => setEditingProsp({...editingProsp, education_level: e.target.value})}
+                    className="rounded-lg border border-[#E0E0E1] px-3 py-2 text-[#151515]"
+                  >
+                    {ADMISSION_EDUCATION_LEVELS.map((lvl) => (
+                      <option key={lvl} value={lvl}>
+                        {lvl}
+                      </option>
+                    ))}
+                  </select>
+                  <select
+                    aria-label="Edit institution tier"
+                    value={editingProsp.institution_tier}
+                    onChange={(e) => setEditingProsp({...editingProsp, institution_tier: e.target.value})}
+                    className="rounded-lg border border-[#E0E0E1] px-3 py-2 text-[#151515]"
+                  >
+                    {PROSPECTUS_TIERS.map((t) => (
+                      <option key={t} value={t}>
+                        {t}
+                      </option>
+                    ))}
+                  </select>
+                  <select
+                    aria-label="Edit requirement scope"
+                    value={editingProsp.requirement_scope}
+                    onChange={(e) => setEditingProsp({...editingProsp, requirement_scope: e.target.value})}
+                    className="rounded-lg border border-[#E0E0E1] px-3 py-2 text-[#151515]"
+                  >
+                    {PROSPECTUS_REQUIREMENT_SCOPES.map((sc) => (
+                      <option key={sc} value={sc}>
+                        {sc}
+                      </option>
+                    ))}
+                  </select>
+                  <input
+                    placeholder="Region"
+                    value={editingProsp.region}
+                    onChange={(e) => setEditingProsp({...editingProsp, region: e.target.value})}
+                    className="rounded-lg border border-[#E0E0E1] px-3 py-2 text-[#151515]"
+                  />
+                  <select
+                    aria-label="Edit distribution permission"
+                    value={editingProsp.distribution_permission}
+                    onChange={(e) =>
+                      setEditingProsp({
+                        ...editingProsp,
+                        distribution_permission: e.target.value as
+                          | 'Authorised Download'
+                          | 'Admin Verified Upload'
+                          | 'Official Link Only',
+                      })
+                    }
+                    className="rounded-lg border border-[#E0E0E1] px-3 py-2 text-[#151515]"
+                  >
+                    {PROSPECTUS_DISTRIBUTION_PERMISSIONS.map((perm) => (
+                      <option key={perm} value={perm}>
+                        Permission: {perm}
+                      </option>
+                    ))}
+                  </select>
+                  <input
+                    placeholder="Official Portal URL (https://...)"
+                    value={editingProsp.official_portal_url}
+                    onChange={(e) => setEditingProsp({...editingProsp, official_portal_url: e.target.value})}
+                    className="rounded-lg border border-[#E0E0E1] px-3 py-2 text-[#151515]"
+                  />
+                  <input
+                    placeholder="Admissions Contact Info"
+                    value={editingProsp.contact_info}
+                    onChange={(e) => setEditingProsp({...editingProsp, contact_info: e.target.value})}
+                    className="rounded-lg border border-[#E0E0E1] px-3 py-2 text-[#151515]"
+                  />
+                  <input
+                    placeholder="Verified Source Attribution"
+                    value={editingProsp.source_attribution}
+                    onChange={(e) => setEditingProsp({...editingProsp, source_attribution: e.target.value})}
+                    className="rounded-lg border border-[#E0E0E1] px-3 py-2 text-[#151515]"
+                  />
+                  <input
+                    placeholder="Application Deadline Info"
+                    value={editingProsp.application_deadline}
+                    onChange={(e) => setEditingProsp({...editingProsp, application_deadline: e.target.value})}
+                    className="rounded-lg border border-[#E0E0E1] px-3 py-2 text-[#151515]"
+                  />
+                  <input
+                    placeholder="Reporting Date Window"
+                    value={editingProsp.reporting_date}
+                    onChange={(e) => setEditingProsp({...editingProsp, reporting_date: e.target.value})}
+                    className="rounded-lg border border-[#E0E0E1] px-3 py-2 text-[#151515] sm:col-span-2"
+                  />
+                  <div className="sm:col-span-2 flex flex-wrap items-center gap-2">
+                    <input
+                      placeholder="Official Prospectus PDF URL (/uploads/... or https://...)"
+                      value={editingProsp.pdf_url}
+                      onChange={(e) => setEditingProsp({...editingProsp, pdf_url: e.target.value})}
+                      className="flex-1 min-w-[180px] rounded-lg border border-[#E0E0E1] px-3 py-2 text-[#151515]"
+                    />
+                    <label className="inline-flex items-center gap-1 rounded-lg border border-[#E0E0E1] bg-[#F2F2F2] px-2.5 py-2 font-medium text-[#151515] hover:bg-[#E0E0E1] cursor-pointer">
+                      <Upload className="h-3.5 w-3.5" /> Upload PDF
+                      <input
+                        type="file"
+                        accept=".pdf"
+                        className="sr-only"
+                        onChange={async (e) => {
+                          const file = e.target.files?.[0];
+                          if (!file) return;
+                          const fd = new FormData();
+                          fd.append('file', file);
+                          fd.append('category', 'Prospectus PDF');
+                          if (editingProsp.school_id) fd.append('school_id', editingProsp.school_id);
+                          const res = await authFetch('/api/admin/upload', {method: 'POST', body: fd});
+                          const d = await res.json();
+                          if (res.ok && d.url) {
+                            setEditingProsp((prev) => (prev ? {...prev, pdf_url: d.url} : prev));
+                            flash(true, `Uploaded Prospectus PDF: ${d.original_name}`);
+                          } else {
+                            flash(false, d.error || 'PDF upload failed.');
+                          }
+                        }}
+                      />
+                    </label>
+                  </div>
+                </div>
+
+                <textarea
+                  rows={2}
+                  placeholder="Official Admission Requirements"
+                  value={editingProsp.admission_requirements}
+                  onChange={(e) => setEditingProsp({...editingProsp, admission_requirements: e.target.value})}
+                  className="w-full rounded-lg border border-[#E0E0E1] px-3 py-2 text-xs text-[#151515]"
+                />
+                <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
+                  <textarea
+                    rows={2}
+                    placeholder="Minimum Entry Qualifications"
+                    value={editingProsp.minimum_qualifications}
+                    onChange={(e) => setEditingProsp({...editingProsp, minimum_qualifications: e.target.value})}
+                    className="w-full rounded-lg border border-[#E0E0E1] px-3 py-2 text-xs text-[#151515]"
+                  />
+                  <textarea
+                    rows={2}
+                    placeholder="Required Subjects"
+                    value={editingProsp.required_subjects}
+                    onChange={(e) => setEditingProsp({...editingProsp, required_subjects: e.target.value})}
+                    className="w-full rounded-lg border border-[#E0E0E1] px-3 py-2 text-xs text-[#151515]"
+                  />
+                </div>
+                <textarea
+                  rows={2}
+                  placeholder="Application Procedure"
+                  value={editingProsp.application_procedure}
+                  onChange={(e) => setEditingProsp({...editingProsp, application_procedure: e.target.value})}
+                  className="w-full rounded-lg border border-[#E0E0E1] px-3 py-2 text-xs text-[#151515]"
+                />
+                <textarea
+                  rows={3}
+                  placeholder="Required Admission Documents (one per line)"
+                  value={editingProsp.documents_text}
+                  onChange={(e) => setEditingProsp({...editingProsp, documents_text: e.target.value})}
+                  className="w-full rounded-lg border border-[#E0E0E1] px-3 py-2 text-xs text-[#151515]"
+                />
+                <input
+                  placeholder="Fees Summary (verified only)"
+                  value={editingProsp.fees_summary}
+                  onChange={(e) => setEditingProsp({...editingProsp, fees_summary: e.target.value})}
+                  className="w-full rounded-lg border border-[#E0E0E1] px-3 py-2 text-xs text-[#151515]"
+                />
+                <textarea
+                  rows={2}
+                  placeholder="Uniform / Dress & Preparation Rules Notes"
+                  value={editingProsp.uniform_notes}
+                  onChange={(e) => setEditingProsp({...editingProsp, uniform_notes: e.target.value})}
+                  className="w-full rounded-lg border border-[#E0E0E1] px-3 py-2 text-xs text-[#151515]"
+                />
+                <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
+                  <div>
+                    <label className="mb-1 block text-[11px] font-semibold text-[#151515]">
+                      Boarding / Hostel Checklist Items (one per line)
+                    </label>
+                    <textarea
+                      rows={4}
+                      placeholder="Trunk or travelling bag&#10;Mattress (standard size)&#10;Bed sheets and pillowcases"
+                      value={editingProsp.boarding_items_text}
+                      onChange={(e) => setEditingProsp({...editingProsp, boarding_items_text: e.target.value})}
+                      className="w-full rounded-lg border border-[#E0E0E1] px-3 py-2 text-xs text-[#151515]"
+                    />
+                  </div>
+                  <div>
+                    <label className="mb-1 block text-[11px] font-semibold text-[#151515]">
+                      Day / Non-Residential Checklist Items (one per line)
+                    </label>
+                    <textarea
+                      rows={4}
+                      placeholder="School uniform & shoes&#10;Exercise books & stationery kit&#10;Water bottle"
+                      value={editingProsp.day_items_text}
+                      onChange={(e) => setEditingProsp({...editingProsp, day_items_text: e.target.value})}
+                      className="w-full rounded-lg border border-[#E0E0E1] px-3 py-2 text-xs text-[#151515]"
+                    />
+                  </div>
+                </div>
+                <div className="flex flex-wrap items-center gap-4 text-xs text-[#424248]">
+                  <label className="inline-flex items-center gap-2 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={editingProsp.copyright_confirmed}
+                      onChange={(e) => setEditingProsp({...editingProsp, copyright_confirmed: e.target.checked})}
+                      className="rounded border-[#E0E0E1]"
+                    />
+                    <span>Copyright &amp; distribution permission verified</span>
+                  </label>
+                  <label className="inline-flex items-center gap-2 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={editingProsp.is_featured}
+                      onChange={(e) => setEditingProsp({...editingProsp, is_featured: e.target.checked})}
+                      className="rounded border-[#E0E0E1]"
+                    />
+                    <span>Featured in Admission Centre</span>
+                  </label>
+                </div>
+
+                <div className="flex flex-wrap items-center justify-end gap-2 border-t border-[#E0E0E1] pt-3">
+                  <button
+                    type="button"
+                    onClick={() => setEditingProsp(null)}
+                    className="rounded-lg border border-[#E0E0E1] px-3.5 py-2 text-xs font-semibold text-[#424248] hover:bg-[#F2F2F2] cursor-pointer"
+                  >
+                    Cancel
+                  </button>
+                  <button
+                    type="submit"
+                    className="rounded-lg bg-[#2B40B6] px-4 py-2 text-xs font-semibold text-white hover:bg-[#0B0B60] cursor-pointer"
+                  >
+                    Save Prospectus Changes
+                  </button>
+                </div>
+              </form>
+            </div>
+          )}
+
           {/* Prospectuses Versions Management */}
           {currData.prospectuses && currData.prospectuses.length > 0 && (
             <div className="overflow-x-auto rounded-xl border border-[#E0E0E1] bg-white">
-              <div className="border-b border-[#E0E0E1] bg-[#F2F2F2] px-4 py-3">
-                <h4 className="font-display text-sm font-semibold text-[#151515]">Published & Archived Prospectuses</h4>
+              <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#E0E0E1] bg-[#F2F2F2] px-4 py-3">
+                <h4 className="font-display text-sm font-semibold text-[#151515]">
+                  Published &amp; Archived Prospectuses ({currData.prospectuses.length})
+                </h4>
+                <div className="flex flex-wrap items-center gap-2">
+                  <input
+                    type="search"
+                    placeholder="Filter prospectuses..."
+                    value={prospAdminSearch}
+                    onChange={(e) => setProspAdminSearch(e.target.value)}
+                    className="rounded-lg border border-[#E0E0E1] bg-white px-2.5 py-1.5 text-xs text-[#151515] focus:border-[#2B40B6] focus:outline-none"
+                  />
+                  <select
+                    aria-label="Filter admin prospectuses by level"
+                    value={prospAdminLevelFilter}
+                    onChange={(e) => setProspAdminLevelFilter(e.target.value)}
+                    className="rounded-lg border border-[#E0E0E1] bg-white px-2.5 py-1.5 text-xs text-[#151515] focus:border-[#2B40B6] focus:outline-none"
+                  >
+                    <option value="All">All Levels</option>
+                    {ADMISSION_EDUCATION_LEVELS.map((lvl) => (
+                      <option key={lvl} value={lvl}>
+                        {lvl}
+                      </option>
+                    ))}
+                  </select>
+                </div>
               </div>
               <table className="w-full text-left text-xs">
                 <thead className="border-b border-[#E0E0E1] text-[#5A5A62]">
                   <tr>
-                    <th className="p-3">Academic Year</th>
-                    <th className="p-3">Title & Version</th>
-                    <th className="p-3">Scope / School</th>
-                    <th className="p-3">Status</th>
-                    <th className="p-3 text-right">Action</th>
+                    <th className="p-3">Year &amp; Level</th>
+                    <th className="p-3">Title &amp; Version</th>
+                    <th className="p-3">Institution / Region</th>
+                    <th className="p-3">Document &amp; Status</th>
+                    <th className="p-3 text-right">Actions</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-[#E0E0E1]">
-                  {currData.prospectuses.map((p) => {
-                    const isPublished = String(p.status) === 'Published';
+                  {currData.prospectuses
+                    .filter((raw) => {
+                      const p = raw as unknown as ProspectusRecord;
+                      if (
+                        prospAdminLevelFilter !== 'All' &&
+                        (p.education_level || '') !== prospAdminLevelFilter
+                      ) {
+                        return false;
+                      }
+                      if (prospAdminSearch.trim()) {
+                        const q = prospAdminSearch.trim().toLowerCase();
+                        return `${p.title} ${p.school_name || ''} ${p.institution_tier || ''} ${p.region || ''}`
+                          .toLowerCase()
+                          .includes(q);
+                      }
+                      return true;
+                    })
+                    .map((raw) => {
+                    const p = raw as unknown as ProspectusRecord;
+                    const isPublished = p.status === 'Published';
+                    const safePdf = sanitizeExternalUrl(p.pdf_url, false, true);
                     return (
-                      <tr key={String(p.id)} className="hover:bg-[#F2F2F2]/60">
-                        <td className="p-3 font-mono text-[#2B40B6]">{String(p.academic_year)}</td>
-                        <td className="p-3 font-medium text-[#151515]">
-                          {String(p.title)} <span className="text-[#5A5A62]">({String(p.version_label)})</span>
+                      <tr key={p.id} className="hover:bg-[#F2F2F2]/60">
+                        <td className="p-3">
+                          <div className="font-mono text-[#2B40B6] tabular-nums">{p.academic_year}</div>
+                          <div className="text-[11px] text-[#5A5A62]">
+                            {p.education_level || p.institution_tier || 'SHS'}
+                          </div>
                         </td>
-                        <td className="p-3 text-[#424248]">{String(p.school_name || 'National Harmonised')}</td>
-                        <td className="p-3 font-semibold text-[#151515]">{String(p.status)}</td>
-                        <td className="p-3 text-right">
+                        <td className="p-3 font-medium text-[#151515]">
+                          <div>
+                            {p.title} <span className="text-[#5A5A62]">({p.version_label})</span>
+                          </div>
+                          <div className="text-[11px] text-[#5A5A62]">
+                            {p.requirement_scope || 'General Recommended Guidance'}
+                            {p.is_featured ? ' · Featured' : ''}
+                          </div>
+                        </td>
+                        <td className="p-3 text-[#424248]">
+                          <div>{p.school_name || 'National / Tier Guidance'}</div>
+                          <div className="text-[11px] text-[#5A5A62]">{p.school_region || p.region || 'National (All Regions)'}</div>
+                        </td>
+                        <td className="p-3">
+                          <div className="font-semibold text-[#151515]">{p.status}</div>
+                          {safePdf ? (
+                            <a
+                              href={safePdf.startsWith('/uploads/') ? `/api/public/prospectuses/${p.id}/file?disposition=inline` : safePdf}
+                              target="_blank"
+                              rel="noopener noreferrer"
+                              className="text-[11px] text-[#2B40B6] hover:underline"
+                            >
+                              PDF Attached ({p.distribution_permission || 'Authorised Download'})
+                            </a>
+                          ) : (
+                            <span className="text-[11px] text-[#5A5A62]">No PDF uploaded</span>
+                          )}
+                        </td>
+                        <td className="p-3 text-right space-x-2.5 whitespace-nowrap">
+                          <button
+                            type="button"
+                            onClick={() => {
+                              const rawItems = (p.items as Record<string, unknown>) || {};
+                              let boardingList = Array.isArray(rawItems.boarding)
+                                ? rawItems.boarding.map((x) => String(x))
+                                : [];
+                              let dayList = Array.isArray(rawItems.day)
+                                ? rawItems.day.map((x) => String(x))
+                                : [];
+                              if (
+                                boardingList.length === 0 &&
+                                dayList.length === 0 &&
+                                Array.isArray((rawItems as {categorized?: Array<{mode?: string; items?: unknown[]}>}).categorized)
+                              ) {
+                                const cats = (rawItems as {categorized: Array<{mode?: string; items?: unknown[]}>}).categorized;
+                                boardingList = cats
+                                  .filter((g) => g.mode === 'Boarding' || g.mode === 'Both')
+                                  .flatMap((g) => (Array.isArray(g.items) ? g.items.map((i) => String(i)) : []));
+                                dayList = cats
+                                  .filter((g) => g.mode === 'Day' || g.mode === 'Both')
+                                  .flatMap((g) => (Array.isArray(g.items) ? g.items.map((i) => String(i)) : []));
+                              }
+                              setEditingProsp({
+                                id: p.id,
+                                school_id: p.school_id ? String(p.school_id) : '',
+                                institution_tier: p.institution_tier || 'SHS',
+                                education_level: p.education_level || ADMISSION_EDUCATION_LEVELS[0],
+                                requirement_scope: p.requirement_scope || 'General Recommended Guidance',
+                                region: p.region || 'National (All Regions)',
+                                academic_year: p.academic_year,
+                                title: p.title,
+                                version_label: p.version_label,
+                                status: p.status,
+                                reporting_date: p.reporting_date || '',
+                                orientation_info: p.orientation_info || '',
+                                uniform_notes: p.uniform_notes || '',
+                                rules_notes: p.rules_notes || '',
+                                admission_requirements: p.admission_requirements || '',
+                                minimum_qualifications: p.minimum_qualifications || '',
+                                required_subjects: p.required_subjects || '',
+                                application_procedure: p.application_procedure || '',
+                                application_deadline: p.application_deadline || '',
+                                official_portal_url: p.official_portal_url || '',
+                                contact_info: p.contact_info || '',
+                                source_attribution: p.source_attribution || '',
+                                pdf_url: p.pdf_url || '',
+                                distribution_permission: p.distribution_permission || 'Authorised Download',
+                                copyright_confirmed: p.copyright_confirmed !== 0,
+                                is_featured: Boolean(p.is_featured),
+                                fees_summary: p.fees_summary || '',
+                                documents_text: Array.isArray(p.documents) ? p.documents.join('\n') : '',
+                                boarding_items_text: boardingList.join('\n'),
+                                day_items_text: dayList.join('\n'),
+                                items: rawItems,
+                              });
+                            }}
+                            className="inline-flex items-center gap-1 font-medium text-[#0B0B60] hover:underline cursor-pointer"
+                          >
+                            <Edit3 className="h-3.5 w-3.5" /> Edit
+                          </button>
                           <button
                             type="button"
                             onClick={async () => {
                               try {
                                 const nextStatus = isPublished ? 'Archived' : 'Published';
-                                const res = await fetch(`/api/admin/prospectuses/${p.id}/status`, {
+                                const res = await authFetch(`/api/admin/prospectuses/${p.id}/status`, {
                                   method: 'PATCH',
                                   headers: {'Content-Type': 'application/json'},
                                   body: JSON.stringify({status: nextStatus}),
@@ -2782,6 +4484,24 @@ const AdminStaffConsole: React.FC<AdminWorkspaceProps> = ({
                           >
                             {isPublished ? 'Archive' : 'Publish'}
                           </button>
+                          <button
+                            type="button"
+                            onClick={async () => {
+                              try {
+                                const res = await authFetch(`/api/admin/prospectuses/${p.id}`, {method: 'DELETE'});
+                                if (!res.ok) return flash(false, 'Failed to delete prospectus.');
+                                flash(true, 'Prospectus deleted.');
+                                loadCurriculum();
+                                loadDashboard();
+                                onRefreshPublicData();
+                              } catch {
+                                flash(false, 'Network error deleting prospectus.');
+                              }
+                            }}
+                            className="text-red-700 hover:underline cursor-pointer"
+                          >
+                            Delete
+                          </button>
                         </td>
                       </tr>
                     );
@@ -2790,6 +4510,398 @@ const AdminStaffConsole: React.FC<AdminWorkspaceProps> = ({
               </table>
             </div>
           )}
+
+          {/* BECE & WASSCE Official Timetables & Verified Sitting Dates */}
+          <div className="rounded-xl border border-[#E0E0E1] bg-white p-6 space-y-4">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <h4 className="font-display text-base font-semibold text-[#151515]">
+                  BECE &amp; WASSCE Exam Timetables &amp; Verified Countdown Dates ({examSchedules.length})
+                </h4>
+                <p className="mt-0.5 text-xs text-[#5A5A62]">
+                  Publish official WAEC dates, timetable PDFs, and paper schedules once confirmed on www.waecgh.org. Verified start dates automatically activate the candidate countdown.
+                </p>
+              </div>
+            </div>
+
+            <div className="overflow-x-auto rounded-lg border border-[#E0E0E1]">
+              <table className="w-full text-left text-xs">
+                <thead className="border-b border-[#E0E0E1] bg-[#F2F2F2] text-[#5A5A62]">
+                  <tr>
+                    <th className="p-3">Exam &amp; Track</th>
+                    <th className="p-3">Sitting &amp; Year</th>
+                    <th className="p-3">Status &amp; Verified Dates</th>
+                    <th className="p-3 text-right">Actions</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-[#E0E0E1]">
+                  {examSchedules.map((es) => (
+                    <tr key={es.id} className="hover:bg-[#F2F2F2]/60">
+                      <td className="p-3 font-semibold text-[#0B0B60]">
+                        {es.exam_type} · {es.candidate_category}
+                      </td>
+                      <td className="p-3">
+                        <div className="font-medium text-[#151515]">{es.sitting_label}</div>
+                        <div className="text-[11px] text-[#5A5A62]">{es.academic_year}</div>
+                      </td>
+                      <td className="p-3">
+                        <div className="font-medium text-[#151515]">{es.timetable_status}</div>
+                        <div className="text-[11px] text-[#5A5A62]">
+                          {es.is_date_verified === 1 && es.start_date
+                            ? `Verified: ${es.start_date}${es.end_date ? ` → ${es.end_date}` : ''} (${es.papers?.length || 0} papers)`
+                            : 'Awaiting verified WAEC date'}
+                        </div>
+                      </td>
+                      <td className="p-3 text-right whitespace-nowrap space-x-2">
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setEditingExamSched({
+                              id: es.id,
+                              exam_type: es.exam_type,
+                              candidate_category: es.candidate_category,
+                              sitting_label: es.sitting_label,
+                              academic_year: es.academic_year,
+                              start_date: es.start_date || '',
+                              end_date: es.end_date || '',
+                              is_date_verified: es.is_date_verified === 1,
+                              timetable_status: es.timetable_status || 'Awaiting Official WAEC Release',
+                              timetable_pdf_url: es.timetable_pdf_url || '',
+                              official_source_url: es.official_source_url || 'https://www.waecgh.org',
+                              registration_window: es.registration_window || '',
+                              registration_guidance: es.registration_guidance || '',
+                              source_attribution: es.source_attribution || 'WAEC Ghana (Official Portal)',
+                              papers_text: (es.papers || [])
+                                .map(
+                                  (p) =>
+                                    `${p.date || ''} | ${p.time || ''} | ${p.paper_code || ''} | ${p.subject || ''} | ${p.duration || ''}`
+                                )
+                                .join('\n'),
+                            })
+                          }
+                          className="font-medium text-[#2B40B6] hover:underline cursor-pointer"
+                        >
+                          Edit Schedule
+                        </button>
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+
+            {editingExamSched && (
+              <form
+                onSubmit={async (e) => {
+                  e.preventDefault();
+                  try {
+                    const parsedPapers = editingExamSched.papers_text
+                      .split(/\r?\n/)
+                      .map((line) => line.trim())
+                      .filter(Boolean)
+                      .map((line) => {
+                        const [date = '', time = '', paper_code = '', subject = '', duration = ''] = line
+                          .split('|')
+                          .map((part) => part.trim());
+                        return {date, time, paper_code, subject, duration};
+                      })
+                      .filter((p) => p.subject);
+
+                    const res = await authFetch(`/api/admin/exam-schedules/${editingExamSched.id}`, {
+                      method: 'PUT',
+                      headers: {'Content-Type': 'application/json'},
+                      body: JSON.stringify({
+                        sitting_label: editingExamSched.sitting_label,
+                        academic_year: editingExamSched.academic_year,
+                        start_date: editingExamSched.start_date,
+                        end_date: editingExamSched.end_date,
+                        is_date_verified: editingExamSched.is_date_verified,
+                        timetable_status: editingExamSched.timetable_status,
+                        timetable_pdf_url: editingExamSched.timetable_pdf_url,
+                        official_source_url: editingExamSched.official_source_url,
+                        registration_window: editingExamSched.registration_window,
+                        registration_guidance: editingExamSched.registration_guidance,
+                        source_attribution: editingExamSched.source_attribution,
+                        papers: parsedPapers,
+                      }),
+                    });
+                    const d = await res.json();
+                    if (!res.ok) return flash(false, d.error || 'Could not update exam schedule.');
+                    flash(true, `Updated ${editingExamSched.sitting_label}.`);
+                    setEditingExamSched(null);
+                    loadCurriculum();
+                    onRefreshPublicData();
+                  } catch {
+                    flash(false, 'Network error updating exam schedule.');
+                  }
+                }}
+                className="rounded-xl border border-[#2B40B6]/30 bg-[#F2F2F2] p-4 space-y-3 text-xs"
+              >
+                <div className="flex items-center justify-between">
+                  <h5 className="font-display text-sm font-bold text-[#0B0B60]">
+                    Edit {editingExamSched.exam_type} ({editingExamSched.candidate_category}) Schedule
+                  </h5>
+                  <button
+                    type="button"
+                    onClick={() => setEditingExamSched(null)}
+                    className="rounded px-2 py-1 text-[#5A5A62] hover:bg-white cursor-pointer"
+                  >
+                    Close
+                  </button>
+                </div>
+
+                <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
+                  <input
+                    required
+                    placeholder="Sitting Label"
+                    value={editingExamSched.sitting_label}
+                    onChange={(e) =>
+                      setEditingExamSched({...editingExamSched, sitting_label: e.target.value})
+                    }
+                    className="sm:col-span-2 rounded-lg border border-[#E0E0E1] bg-white px-3 py-2 text-[#151515]"
+                  />
+                  <input
+                    required
+                    placeholder="Academic Year"
+                    value={editingExamSched.academic_year}
+                    onChange={(e) =>
+                      setEditingExamSched({...editingExamSched, academic_year: e.target.value})
+                    }
+                    className="rounded-lg border border-[#E0E0E1] bg-white px-3 py-2 text-[#151515]"
+                  />
+                  <input
+                    type="date"
+                    aria-label="Verified start date"
+                    value={editingExamSched.start_date}
+                    onChange={(e) =>
+                      setEditingExamSched({...editingExamSched, start_date: e.target.value})
+                    }
+                    className="rounded-lg border border-[#E0E0E1] bg-white px-3 py-2 text-[#151515]"
+                  />
+                  <input
+                    type="date"
+                    aria-label="Verified end date"
+                    value={editingExamSched.end_date}
+                    onChange={(e) =>
+                      setEditingExamSched({...editingExamSched, end_date: e.target.value})
+                    }
+                    className="rounded-lg border border-[#E0E0E1] bg-white px-3 py-2 text-[#151515]"
+                  />
+                  <label className="flex items-center gap-2 rounded-lg border border-[#E0E0E1] bg-white px-3 py-2 text-[#151515] cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={editingExamSched.is_date_verified}
+                      onChange={(e) =>
+                        setEditingExamSched({
+                          ...editingExamSched,
+                          is_date_verified: e.target.checked,
+                        })
+                      }
+                    />
+                    <span>Official WAEC Date Verified (Show Countdown)</span>
+                  </label>
+                  <input
+                    placeholder="Timetable Status (e.g., Official WAEC Timetable Published)"
+                    value={editingExamSched.timetable_status}
+                    onChange={(e) =>
+                      setEditingExamSched({...editingExamSched, timetable_status: e.target.value})
+                    }
+                    className="rounded-lg border border-[#E0E0E1] bg-white px-3 py-2 text-[#151515]"
+                  />
+                  <div className="flex flex-wrap items-center gap-2 sm:col-span-2">
+                    <input
+                      placeholder="Timetable PDF URL (/uploads/... or https://...)"
+                      value={editingExamSched.timetable_pdf_url}
+                      onChange={(e) =>
+                        setEditingExamSched({...editingExamSched, timetable_pdf_url: e.target.value})
+                      }
+                      className="flex-1 min-w-[160px] rounded-lg border border-[#E0E0E1] bg-white px-3 py-2 text-[#151515]"
+                    />
+                    <label className="inline-flex items-center gap-1 rounded-lg border border-[#E0E0E1] bg-white px-2.5 py-2 font-medium text-[#151515] hover:bg-[#E0E0E1] cursor-pointer">
+                      <Upload className="h-3.5 w-3.5" /> Upload PDF
+                      <input
+                        type="file"
+                        accept=".pdf"
+                        className="sr-only"
+                        onChange={async (e) => {
+                          const file = e.target.files?.[0];
+                          if (!file) return;
+                          const fd = new FormData();
+                          fd.append('file', file);
+                          fd.append('category', 'Exam Timetable PDF');
+                          const res = await authFetch('/api/admin/upload', {method: 'POST', body: fd});
+                          const d = await res.json();
+                          if (res.ok && d.url) {
+                            setEditingExamSched((prev) => (prev ? {...prev, timetable_pdf_url: d.url} : prev));
+                            flash(true, `Uploaded Exam Timetable PDF: ${d.original_name}`);
+                          } else {
+                            flash(false, d.error || 'Timetable PDF upload failed.');
+                          }
+                        }}
+                      />
+                    </label>
+                  </div>
+                  <input
+                    placeholder="Official WAEC Portal URL"
+                    value={editingExamSched.official_source_url}
+                    onChange={(e) =>
+                      setEditingExamSched({...editingExamSched, official_source_url: e.target.value})
+                    }
+                    className="rounded-lg border border-[#E0E0E1] bg-white px-3 py-2 text-[#151515]"
+                  />
+                  <input
+                    placeholder="Registration Window Note"
+                    value={editingExamSched.registration_window}
+                    onChange={(e) =>
+                      setEditingExamSched({...editingExamSched, registration_window: e.target.value})
+                    }
+                    className="sm:col-span-3 rounded-lg border border-[#E0E0E1] bg-white px-3 py-2 text-[#151515]"
+                  />
+                  <textarea
+                    rows={3}
+                    placeholder="Timetable Papers (one per line: YYYY-MM-DD | Time | Paper Code | Subject | Duration)"
+                    value={editingExamSched.papers_text}
+                    onChange={(e) =>
+                      setEditingExamSched({...editingExamSched, papers_text: e.target.value})
+                    }
+                    className="sm:col-span-3 rounded-lg border border-[#E0E0E1] bg-white px-3 py-2 font-mono text-[11px] text-[#151515]"
+                  />
+                </div>
+                <div className="flex justify-end gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setEditingExamSched(null)}
+                    className="rounded-lg border border-[#E0E0E1] bg-white px-3 py-1.5 font-semibold text-[#151515] cursor-pointer"
+                  >
+                    Cancel
+                  </button>
+                  <button
+                    type="submit"
+                    className="rounded-lg bg-[#2B40B6] px-4 py-1.5 font-semibold text-white hover:bg-[#0B0B60] cursor-pointer"
+                  >
+                    Save Exam Schedule
+                  </button>
+                </div>
+              </form>
+            )}
+
+            {/* BECE & WASSCE Official Links & Guidance Management */}
+            <div className="rounded-xl border border-[#E0E0E1] bg-[#F2F2F2] p-4 space-y-3 text-xs">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <h5 className="font-display text-sm font-bold text-[#0B0B60]">
+                    BECE &amp; WASSCE Official Portal Links &amp; Guidance Notes
+                  </h5>
+                  <p className="text-[11px] text-[#5A5A62]">
+                    Manage official WAEC/CSSPS URLs and candidate notices displayed in the BECE &amp; WASSCE Exam Support Centre. EduTrust never requests or stores WAEC PINs.
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  disabled={savingExamSettings}
+                  onClick={async () => {
+                    setSavingExamSettings(true);
+                    try {
+                      const res = await authFetch('/api/admin/exam-settings', {
+                        method: 'PUT',
+                        headers: {'Content-Type': 'application/json'},
+                        body: JSON.stringify({
+                          waec_direct_url: supportInfoDraft.waec_direct_url,
+                          waec_eresults_url: supportInfoDraft.waec_eresults_url,
+                          waec_portal_url: supportInfoDraft.waec_portal_url,
+                          cssps_portal_url: supportInfoDraft.cssps_portal_url,
+                          exam_guidance_notice: supportInfoDraft.exam_guidance_notice,
+                          bece_guidance_note: supportInfoDraft.bece_guidance_note,
+                          wassce_guidance_note: supportInfoDraft.wassce_guidance_note,
+                        }),
+                      });
+                      const d = await res.json();
+                      if (!res.ok) return flash(false, d.error || 'Could not update exam guidance settings.');
+                      if (d.examSettings) {
+                        setSupportInfoDraft((prev) => ({...prev, ...d.examSettings}));
+                      }
+                      flash(true, 'BECE & WASSCE guidance notes and official WAEC/CSSPS links updated.');
+                      onRefreshPublicData();
+                    } catch {
+                      flash(false, 'Network error updating exam guidance settings.');
+                    } finally {
+                      setSavingExamSettings(false);
+                    }
+                  }}
+                  className="rounded-lg bg-[#2B40B6] px-4 py-2 font-semibold text-white hover:bg-[#0B0B60] cursor-pointer disabled:opacity-50"
+                >
+                  Save Exam Guidance &amp; Links
+                </button>
+              </div>
+              <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
+                <div>
+                  <label className="mb-1 block font-medium text-[#151515]">WAECDIRECT Results URL</label>
+                  <input
+                    value={supportInfoDraft.waec_direct_url || ''}
+                    onChange={(e) => setSupportInfoDraft({...supportInfoDraft, waec_direct_url: e.target.value})}
+                    placeholder="https://ghana.waecdirect.org"
+                    className="w-full rounded-lg border border-[#E0E0E1] bg-white px-3 py-2 text-[#151515]"
+                  />
+                </div>
+                <div>
+                  <label className="mb-1 block font-medium text-[#151515]">WAEC Ghana e-Results URL</label>
+                  <input
+                    value={supportInfoDraft.waec_eresults_url || ''}
+                    onChange={(e) => setSupportInfoDraft({...supportInfoDraft, waec_eresults_url: e.target.value})}
+                    placeholder="https://eresults.waecgh.org"
+                    className="w-full rounded-lg border border-[#E0E0E1] bg-white px-3 py-2 text-[#151515]"
+                  />
+                </div>
+                <div>
+                  <label className="mb-1 block font-medium text-[#151515]">WAEC Ghana Official Portal URL</label>
+                  <input
+                    value={supportInfoDraft.waec_portal_url || ''}
+                    onChange={(e) => setSupportInfoDraft({...supportInfoDraft, waec_portal_url: e.target.value})}
+                    placeholder="https://www.waecgh.org"
+                    className="w-full rounded-lg border border-[#E0E0E1] bg-white px-3 py-2 text-[#151515]"
+                  />
+                </div>
+                <div>
+                  <label className="mb-1 block font-medium text-[#151515]">CSSPS Placement Portal URL</label>
+                  <input
+                    value={supportInfoDraft.cssps_portal_url || ''}
+                    onChange={(e) => setSupportInfoDraft({...supportInfoDraft, cssps_portal_url: e.target.value})}
+                    placeholder="https://www.cssps.gov.gh"
+                    className="w-full rounded-lg border border-[#E0E0E1] bg-white px-3 py-2 text-[#151515]"
+                  />
+                </div>
+                <div className="sm:col-span-2">
+                  <label className="mb-1 block font-medium text-[#151515]">General WAEC Independence &amp; PIN Safety Notice</label>
+                  <textarea
+                    rows={2}
+                    value={supportInfoDraft.exam_guidance_notice || ''}
+                    onChange={(e) => setSupportInfoDraft({...supportInfoDraft, exam_guidance_notice: e.target.value})}
+                    className="w-full rounded-lg border border-[#E0E0E1] bg-white px-3 py-2 text-[#151515]"
+                  />
+                </div>
+                <div>
+                  <label className="mb-1 block font-medium text-[#151515]">BECE Candidate Guidance Update</label>
+                  <textarea
+                    rows={2}
+                    value={supportInfoDraft.bece_guidance_note || ''}
+                    onChange={(e) => setSupportInfoDraft({...supportInfoDraft, bece_guidance_note: e.target.value})}
+                    placeholder="Optional BECE preparation / CSSPS notice..."
+                    className="w-full rounded-lg border border-[#E0E0E1] bg-white px-3 py-2 text-[#151515]"
+                  />
+                </div>
+                <div>
+                  <label className="mb-1 block font-medium text-[#151515]">WASSCE Candidate Guidance Update</label>
+                  <textarea
+                    rows={2}
+                    value={supportInfoDraft.wassce_guidance_note || ''}
+                    onChange={(e) => setSupportInfoDraft({...supportInfoDraft, wassce_guidance_note: e.target.value})}
+                    placeholder="Optional WASSCE tertiary readiness / private sitting notice..."
+                    className="w-full rounded-lg border border-[#E0E0E1] bg-white px-3 py-2 text-[#151515]"
+                  />
+                </div>
+              </div>
+            </div>
+          </div>
 
           {/* Educational Content Management (STEM Topics, TVET Fields & Career Pathways) */}
           {contentData && (
@@ -2849,7 +4961,7 @@ const AdminStaffConsole: React.FC<AdminWorkspaceProps> = ({
                           ? {title: newContent.title, category: newContent.subtitle || 'Engineering & Trades', overview: newContent.body}
                           : {title: newContent.title, description: newContent.body};
                     try {
-                      const res = await fetch(`/api/admin/content/${newContent.kind}`, {
+                      const res = await authFetch(`/api/admin/content/${newContent.kind}`, {
                         method: 'POST',
                         headers: {'Content-Type': 'application/json'},
                         body: JSON.stringify(payload),
@@ -2888,29 +5000,79 @@ const AdminStaffConsole: React.FC<AdminWorkspaceProps> = ({
                         return (
                           <div key={String(item.id)} className="flex items-center justify-between gap-2 py-2">
                             <span className="truncate font-medium text-[#151515]">{String(item.title)}</span>
-                            <button
-                              type="button"
-                              onClick={async () => {
-                                try {
-                                  const res = await fetch(`/api/admin/content/${kind}/${item.id}`, {
-                                    method: 'PATCH',
-                                    headers: {'Content-Type': 'application/json'},
-                                    body: JSON.stringify({is_published: !isPub}),
-                                  });
-                                  if (!res.ok) return flash(false, 'Unable to update visibility.');
-                                  flash(true, `${String(item.title)} ${!isPub ? 'published' : 'hidden'}.`);
-                                  loadCurriculum();
-                                  onRefreshPublicData();
-                                } catch {
-                                  flash(false, 'Network error updating content.');
+                            <div className="flex shrink-0 items-center gap-2">
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  setEditingContent({
+                                    kind,
+                                    id: Number(item.id),
+                                    title: String(item.title || ''),
+                                    subtitle:
+                                      kind === 'stem'
+                                        ? String(item.domain || '')
+                                        : kind === 'tvet'
+                                          ? String(item.category || '')
+                                          : '',
+                                    body:
+                                      kind === 'stem'
+                                        ? String(item.explanation || '')
+                                        : kind === 'tvet'
+                                          ? String(item.overview || '')
+                                          : String(item.description || ''),
+                                    certification_info: String(item.certification_info || ''),
+                                    is_published: isPub ? 1 : 0,
+                                  })
                                 }
-                              }}
-                              className={`shrink-0 font-semibold hover:underline cursor-pointer ${
-                                isPub ? 'text-emerald-700' : 'text-amber-700'
-                              }`}
-                            >
-                              {isPub ? 'Published' : 'Hidden'}
-                            </button>
+                                className="font-medium text-[#2B40B6] hover:underline cursor-pointer"
+                              >
+                                Edit
+                              </button>
+                              <button
+                                type="button"
+                                onClick={async () => {
+                                  try {
+                                    const res = await authFetch(`/api/admin/content/${kind}/${item.id}`, {
+                                      method: 'PATCH',
+                                      headers: {'Content-Type': 'application/json'},
+                                      body: JSON.stringify({is_published: !isPub}),
+                                    });
+                                    if (!res.ok) return flash(false, 'Unable to update visibility.');
+                                    flash(true, `${String(item.title)} ${!isPub ? 'published' : 'hidden'}.`);
+                                    loadCurriculum();
+                                    onRefreshPublicData();
+                                  } catch {
+                                    flash(false, 'Network error updating content.');
+                                  }
+                                }}
+                                className={`font-semibold hover:underline cursor-pointer ${
+                                  isPub ? 'text-emerald-700' : 'text-amber-700'
+                                }`}
+                              >
+                                {isPub ? 'Published' : 'Hidden'}
+                              </button>
+                              <button
+                                type="button"
+                                onClick={async () => {
+                                  try {
+                                    const res = await authFetch(`/api/admin/content/${kind}/${item.id}`, {
+                                      method: 'DELETE',
+                                    });
+                                    const d = await res.json();
+                                    if (!res.ok) return flash(false, d.error || 'Could not remove entry.');
+                                    flash(true, `Removed "${String(item.title)}".`);
+                                    loadCurriculum();
+                                    onRefreshPublicData();
+                                  } catch {
+                                    flash(false, 'Network error removing content.');
+                                  }
+                                }}
+                                aria-label={`Delete ${String(item.title)}`}
+                                className="text-red-700 hover:underline cursor-pointer"
+                              >
+                                Delete
+                              </button>
+                            </div>
                           </div>
                         );
                       })}
@@ -2918,6 +5080,126 @@ const AdminStaffConsole: React.FC<AdminWorkspaceProps> = ({
                   </div>
                 ))}
               </div>
+
+              {editingContent && (
+                <form
+                  onSubmit={async (e) => {
+                    e.preventDefault();
+                    const payload =
+                      editingContent.kind === 'stem'
+                        ? {
+                            title: editingContent.title,
+                            domain: editingContent.subtitle || 'STEM & Applied Science',
+                            explanation: editingContent.body,
+                            is_published: editingContent.is_published === 1,
+                          }
+                        : editingContent.kind === 'tvet'
+                          ? {
+                              title: editingContent.title,
+                              category: editingContent.subtitle || 'Engineering & Trades',
+                              overview: editingContent.body,
+                              certification_info: editingContent.certification_info,
+                              is_published: editingContent.is_published === 1,
+                            }
+                          : {
+                              title: editingContent.title,
+                              description: editingContent.body,
+                              is_published: editingContent.is_published === 1,
+                            };
+                    try {
+                      const res = await authFetch(`/api/admin/content/${editingContent.kind}/${editingContent.id}`, {
+                        method: 'PUT',
+                        headers: {'Content-Type': 'application/json'},
+                        body: JSON.stringify(payload),
+                      });
+                      const d = await res.json();
+                      if (!res.ok) return flash(false, d.error || 'Could not update educational entry.');
+                      flash(true, `Updated "${editingContent.title}".`);
+                      setEditingContent(null);
+                      loadCurriculum();
+                      onRefreshPublicData();
+                    } catch {
+                      flash(false, 'Network error updating educational entry.');
+                    }
+                  }}
+                  className="rounded-xl border border-[#2B40B6]/40 bg-[#F2F2F2] p-4 space-y-2.5 text-xs"
+                >
+                  <div className="flex items-center justify-between">
+                    <h5 className="font-display text-sm font-bold text-[#0B0B60]">
+                      Edit Educational Entry ({editingContent.kind.toUpperCase()})
+                    </h5>
+                    <button
+                      type="button"
+                      onClick={() => setEditingContent(null)}
+                      className="rounded px-2 py-1 text-[#5A5A62] hover:bg-white cursor-pointer"
+                    >
+                      Close
+                    </button>
+                  </div>
+                  <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+                    <input
+                      required
+                      value={editingContent.title}
+                      onChange={(e) => setEditingContent({...editingContent, title: e.target.value})}
+                      placeholder="Title *"
+                      className="rounded-lg border border-[#E0E0E1] bg-white px-3 py-2 text-[#151515]"
+                    />
+                    {editingContent.kind !== 'career' && (
+                      <input
+                        value={editingContent.subtitle}
+                        onChange={(e) => setEditingContent({...editingContent, subtitle: e.target.value})}
+                        placeholder={editingContent.kind === 'stem' ? 'Domain' : 'Category'}
+                        className="rounded-lg border border-[#E0E0E1] bg-white px-3 py-2 text-[#151515]"
+                      />
+                    )}
+                    {editingContent.kind === 'tvet' && (
+                      <input
+                        value={editingContent.certification_info}
+                        onChange={(e) =>
+                          setEditingContent({...editingContent, certification_info: e.target.value})
+                        }
+                        placeholder="CTVET Certification Info"
+                        className="sm:col-span-2 rounded-lg border border-[#E0E0E1] bg-white px-3 py-2 text-[#151515]"
+                      />
+                    )}
+                  </div>
+                  <textarea
+                    required
+                    rows={3}
+                    value={editingContent.body}
+                    onChange={(e) => setEditingContent({...editingContent, body: e.target.value})}
+                    placeholder="Explanation / Overview *"
+                    className="w-full rounded-lg border border-[#E0E0E1] bg-white px-3 py-2 text-[#151515]"
+                  />
+                  <div className="flex items-center justify-between gap-2">
+                    <label className="inline-flex items-center gap-2 font-medium text-[#151515] cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={editingContent.is_published === 1}
+                        onChange={(e) =>
+                          setEditingContent({...editingContent, is_published: e.target.checked ? 1 : 0})
+                        }
+                      />
+                      <span>Published Publicly</span>
+                    </label>
+                    <div className="flex gap-2">
+                      <button
+                        type="button"
+                        onClick={() => setEditingContent(null)}
+                        className="rounded-lg border border-[#E0E0E1] bg-white px-3 py-1.5 font-semibold text-[#151515] cursor-pointer"
+                      >
+                        Cancel
+                      </button>
+                      <button
+                        type="submit"
+                        className="rounded-lg bg-[#2B40B6] px-4 py-1.5 font-semibold text-white hover:bg-[#0B0B60] cursor-pointer"
+                      >
+                        Save Entry Changes
+                      </button>
+                    </div>
+                  </div>
+                </form>
+              )}
             </div>
           )}
 
@@ -2980,7 +5262,7 @@ const AdminStaffConsole: React.FC<AdminWorkspaceProps> = ({
                 type="button"
                 onClick={async () => {
                   try {
-                    const res = await fetch('/api/admin/career-assessment', {
+                    const res = await authFetch('/api/admin/career-assessment', {
                       method: 'POST',
                       headers: {'Content-Type': 'application/json'},
                       body: JSON.stringify(newTrack),
@@ -3026,7 +5308,7 @@ const AdminStaffConsole: React.FC<AdminWorkspaceProps> = ({
                       <button
                         type="button"
                         onClick={async () => {
-                          const res = await fetch(`/api/admin/career-assessment/${tr.id}`, {
+                          const res = await authFetch(`/api/admin/career-assessment/${tr.id}`, {
                             method: 'PUT',
                             headers: {'Content-Type': 'application/json'},
                             body: JSON.stringify({is_published: isPub ? 0 : 1}),
@@ -3060,7 +5342,7 @@ const AdminStaffConsole: React.FC<AdminWorkspaceProps> = ({
               onSubmit={async (e) => {
                 e.preventDefault();
                 try {
-                  const res = await fetch('/api/admin/learning-resources', {
+                  const res = await authFetch('/api/admin/learning-resources', {
                     method: 'POST',
                     headers: {'Content-Type': 'application/json'},
                     body: JSON.stringify(newResource),
@@ -3072,15 +5354,21 @@ const AdminStaffConsole: React.FC<AdminWorkspaceProps> = ({
                     title: '',
                     category: LEARNING_CATEGORIES[0],
                     subject: '',
-                    level_tag: 'JHS / SHS',
+                    level_tag: 'JHS & SHS',
+                    education_level: 'JHS & SHS',
+                    exam_type: 'General',
                     summary: '',
                     content_body: '',
                     resource_type: 'Article',
                     file_url: '',
+                    answer_guide_url: '',
+                    answer_guide_body: '',
                     external_url: '',
                     copyright_owner: '',
                     copyright_confirmed: false,
                     source_attribution: '',
+                    license_type: 'EduTrust Original Open Resource',
+                    is_featured: false,
                   });
                   loadLearningAndOpps();
                   loadDashboard();
@@ -3089,14 +5377,14 @@ const AdminStaffConsole: React.FC<AdminWorkspaceProps> = ({
                   flash(false, 'Network error saving learning resource.');
                 }
               }}
-              className="rounded-xl border border-[#E0E0E1] bg-white p-6 space-y-3"
+              className="rounded-xl border border-[#E0E0E1] bg-white p-5 sm:p-6 space-y-3"
             >
               <div className="flex items-center gap-2">
                 <BookOpen className="h-5 w-5 text-[#2B40B6]" />
-                <h3 className="font-display text-lg font-semibold text-[#151515]">Add Learning Centre Resource</h3>
+                <h3 className="font-display text-lg font-semibold text-[#151515]">Upload / Add Learning Centre Resource</h3>
               </div>
               <p className="text-xs text-[#5A5A62]">
-                Only publish study notes, past questions, or external educational materials owned or explicitly authorised under Ghana Copyright Act, 2005 (Act 690).
+                Only publish original, openly licensed, or explicitly authorised study notes, practice papers, marking schemes, or external educational materials under Ghana Copyright Act, 2005 (Act 690).
               </p>
               <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2 text-xs">
                 <input
@@ -3132,17 +5420,49 @@ const AdminStaffConsole: React.FC<AdminWorkspaceProps> = ({
                   <option value="External Resource">Official External Link</option>
                 </select>
                 <input
-                  placeholder="Subject (e.g. Core Mathematics)"
+                  list="edutrust-learning-subjects"
+                  placeholder="Subject (e.g. Core Mathematics, English Language)"
                   value={newResource.subject}
                   onChange={(e) => setNewResource({...newResource, subject: e.target.value})}
                   className="rounded-lg border border-[#E0E0E1] px-3 py-2 text-[#151515]"
                 />
+                <datalist id="edutrust-learning-subjects">
+                  {LEARNING_SUBJECTS.map((subj) => (
+                    <option key={subj} value={subj} />
+                  ))}
+                </datalist>
+                <select
+                  aria-label="Educational level filter tag"
+                  value={newResource.education_level}
+                  onChange={(e) =>
+                    setNewResource({...newResource, education_level: e.target.value, level_tag: e.target.value})
+                  }
+                  className="rounded-lg border border-[#E0E0E1] px-3 py-2 text-[#151515]"
+                >
+                  {LEARNING_LEVELS.map((lvl) => (
+                    <option key={lvl} value={lvl}>
+                      {lvl}
+                    </option>
+                  ))}
+                </select>
                 <input
-                  placeholder="Target Level (e.g. JHS 3 / BECE, SHS 1-3)"
+                  placeholder="Display Level Tag (e.g. JHS 3 / BECE, SHS 1-3)"
                   value={newResource.level_tag}
                   onChange={(e) => setNewResource({...newResource, level_tag: e.target.value})}
                   className="rounded-lg border border-[#E0E0E1] px-3 py-2 text-[#151515]"
                 />
+                <select
+                  aria-label="Exam focus"
+                  value={newResource.exam_type}
+                  onChange={(e) => setNewResource({...newResource, exam_type: e.target.value})}
+                  className="rounded-lg border border-[#E0E0E1] px-3 py-2 text-[#151515]"
+                >
+                  <option value="General">General Study</option>
+                  <option value="BECE">BECE</option>
+                  <option value="WASSCE">WASSCE</option>
+                  <option value="BECE & WASSCE">BECE &amp; WASSCE</option>
+                  <option value="STEM / TVET">STEM / TVET</option>
+                </select>
                 <input
                   required
                   placeholder="Copyright Owner / Rightsholder *"
@@ -3151,14 +5471,20 @@ const AdminStaffConsole: React.FC<AdminWorkspaceProps> = ({
                   className="rounded-lg border border-[#E0E0E1] px-3 py-2 text-[#151515]"
                 />
                 <input
+                  placeholder="License Type (e.g. CC BY-NC-SA 4.0)"
+                  value={newResource.license_type}
+                  onChange={(e) => setNewResource({...newResource, license_type: e.target.value})}
+                  className="rounded-lg border border-[#E0E0E1] px-3 py-2 text-[#151515]"
+                />
+                <input
                   placeholder="Source / Attribution Note"
                   value={newResource.source_attribution}
                   onChange={(e) => setNewResource({...newResource, source_attribution: e.target.value})}
-                  className="rounded-lg border border-[#E0E0E1] px-3 py-2 text-[#151515]"
+                  className="sm:col-span-2 rounded-lg border border-[#E0E0E1] px-3 py-2 text-[#151515]"
                 />
                 <div className="sm:col-span-2 flex flex-wrap gap-2">
                   <input
-                    placeholder="PDF / File URL (/uploads/... or https://...)"
+                    placeholder="Main PDF / File URL (/uploads/... or /learning-materials/...)"
                     value={newResource.file_url}
                     onChange={(e) => setNewResource({...newResource, file_url: e.target.value})}
                     className="flex-1 min-w-[180px] rounded-lg border border-[#E0E0E1] px-3 py-2 text-[#151515]"
@@ -3170,18 +5496,53 @@ const AdminStaffConsole: React.FC<AdminWorkspaceProps> = ({
                       accept=".pdf"
                       className="sr-only"
                       onChange={async (e) => {
-                        const file = e.target.files?.[0];
+                        const inputEl = e.target;
+                        const file = inputEl.files?.[0];
                         if (!file) return;
                         const fd = new FormData();
                         fd.append('file', file);
                         fd.append('category', 'Learning Resource PDF');
-                        const res = await fetch('/api/admin/upload', {method: 'POST', body: fd});
+                        const res = await authFetch('/api/admin/upload', {method: 'POST', body: fd});
                         const d = await res.json();
+                        inputEl.value = '';
                         if (res.ok && d.url) {
                           setNewResource((prev) => ({...prev, file_url: d.url, resource_type: 'PDF'}));
                           flash(true, `Uploaded PDF: ${d.original_name}`);
                         } else {
                           flash(false, d.error || 'PDF upload rejected.');
+                        }
+                      }}
+                    />
+                  </label>
+                </div>
+                <div className="sm:col-span-2 flex flex-wrap gap-2">
+                  <input
+                    placeholder="Answer Guide / Marking Scheme PDF URL (optional)"
+                    value={newResource.answer_guide_url}
+                    onChange={(e) => setNewResource({...newResource, answer_guide_url: e.target.value})}
+                    className="flex-1 min-w-[180px] rounded-lg border border-[#E0E0E1] px-3 py-2 text-[#151515]"
+                  />
+                  <label className="inline-flex items-center gap-1 rounded-lg border border-[#E0E0E1] bg-[#F2F2F2] px-2.5 py-2 font-medium text-[#151515] hover:bg-[#E0E0E1] cursor-pointer">
+                    <Upload className="h-3.5 w-3.5" /> Upload Answer PDF
+                    <input
+                      type="file"
+                      accept=".pdf"
+                      className="sr-only"
+                      onChange={async (e) => {
+                        const inputEl = e.target;
+                        const file = inputEl.files?.[0];
+                        if (!file) return;
+                        const fd = new FormData();
+                        fd.append('file', file);
+                        fd.append('category', 'Learning Answer Guide PDF');
+                        const res = await authFetch('/api/admin/upload', {method: 'POST', body: fd});
+                        const d = await res.json();
+                        inputEl.value = '';
+                        if (res.ok && d.url) {
+                          setNewResource((prev) => ({...prev, answer_guide_url: d.url}));
+                          flash(true, `Uploaded Answer Guide PDF: ${d.original_name}`);
+                        } else {
+                          flash(false, d.error || 'Answer guide PDF upload rejected.');
                         }
                       }}
                     />
@@ -3204,9 +5565,16 @@ const AdminStaffConsole: React.FC<AdminWorkspaceProps> = ({
               />
               <textarea
                 rows={3}
-                placeholder="Full Study Article / Revision Notes (optional if PDF or External Link)..."
+                placeholder="Full Study Notes / Practice Questions Text (also powers mobile reader view & auto-PDF)..."
                 value={newResource.content_body}
                 onChange={(e) => setNewResource({...newResource, content_body: e.target.value})}
+                className="w-full rounded-lg border border-[#E0E0E1] px-3 py-2 text-xs text-[#151515]"
+              />
+              <textarea
+                rows={2}
+                placeholder="Answer Guide / Marking Scheme Text (optional)..."
+                value={newResource.answer_guide_body}
+                onChange={(e) => setNewResource({...newResource, answer_guide_body: e.target.value})}
                 className="w-full rounded-lg border border-[#E0E0E1] px-3 py-2 text-xs text-[#151515]"
               />
               <label className="flex items-start gap-2 rounded-lg border border-[#2B40B6]/25 bg-[#F2F2F2] p-3 text-xs text-[#151515] cursor-pointer">
@@ -3219,6 +5587,14 @@ const AdminStaffConsole: React.FC<AdminWorkspaceProps> = ({
                 <span>
                   <strong>Copyright Confirmation (Act 690):</strong> I confirm EduTrust Ghana owns this content or holds explicit rightsholder permission / open educational license to publish or link it.
                 </span>
+              </label>
+              <label className="flex items-center gap-2 text-xs font-medium text-[#151515] cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={newResource.is_featured}
+                  onChange={(e) => setNewResource({...newResource, is_featured: e.target.checked})}
+                />
+                <span>Feature on Learning Centre Homepage Dashboard</span>
               </label>
               <button
                 type="submit"
@@ -3233,7 +5609,7 @@ const AdminStaffConsole: React.FC<AdminWorkspaceProps> = ({
               onSubmit={async (e) => {
                 e.preventDefault();
                 try {
-                  const res = await fetch('/api/admin/opportunities', {
+                  const res = await authFetch('/api/admin/opportunities', {
                     method: 'POST',
                     headers: {'Content-Type': 'application/json'},
                     body: JSON.stringify(newOpp),
@@ -3244,15 +5620,29 @@ const AdminStaffConsole: React.FC<AdminWorkspaceProps> = ({
                   setNewOpp({
                     title: '',
                     opportunity_type: OPPORTUNITY_TYPES[0],
+                    scholarship_category: SCHOLARSHIP_CATEGORIES[0],
+                    funding_type: OPPORTUNITY_FUNDING_TYPES[0],
                     provider: '',
+                    education_level: OPPORTUNITY_LEVELS[2],
+                    location_scope: OPPORTUNITY_LOCATIONS[0],
+                    country_region: 'Ghana',
+                    subject_focus: OPPORTUNITY_SUBJECTS[0],
                     description: '',
+                    benefits: '',
                     eligibility: '',
                     requirements: '',
+                    opening_date: '',
                     deadline: '',
+                    deadline_note: '',
                     application_instructions: '',
                     official_link: '',
+                    supporting_document_url: '',
+                    supporting_document_name: '',
+                    contact_info: '',
                     source_of_info: '',
                     verification_status: 'Verified',
+                    is_published: true,
+                    is_featured: false,
                   });
                   loadLearningAndOpps();
                   loadDashboard();
@@ -3268,7 +5658,7 @@ const AdminStaffConsole: React.FC<AdminWorkspaceProps> = ({
                 <h3 className="font-display text-lg font-semibold text-[#151515]">Add Scholarship or Opportunity</h3>
               </div>
               <p className="text-xs text-[#5A5A62]">
-                Only add real, verified scholarships, bursaries, competitions, internships, or educational workshops. Past deadlines auto-flag as Expired.
+                Only add real, verified scholarships, grants, internships, competitions, or educational programmes from official sources. Opening &amp; closing dates auto-classify into Open, Opening Soon, Closing Soon, or Closed.
               </p>
               <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2 text-xs">
                 <input
@@ -3278,6 +5668,18 @@ const AdminStaffConsole: React.FC<AdminWorkspaceProps> = ({
                   onChange={(e) => setNewOpp({...newOpp, title: e.target.value})}
                   className="sm:col-span-2 rounded-lg border border-[#E0E0E1] px-3 py-2 text-[#151515]"
                 />
+                <select
+                  aria-label="Scholarship category"
+                  value={newOpp.scholarship_category}
+                  onChange={(e) => setNewOpp({...newOpp, scholarship_category: e.target.value})}
+                  className="sm:col-span-2 rounded-lg border border-[#E0E0E1] px-3 py-2 text-[#151515]"
+                >
+                  {SCHOLARSHIP_CATEGORIES.map((cat) => (
+                    <option key={cat} value={cat}>
+                      {cat}
+                    </option>
+                  ))}
+                </select>
                 <select
                   aria-label="Opportunity type"
                   value={newOpp.opportunity_type}
@@ -3290,13 +5692,78 @@ const AdminStaffConsole: React.FC<AdminWorkspaceProps> = ({
                     </option>
                   ))}
                 </select>
+                <select
+                  aria-label="Funding type"
+                  value={newOpp.funding_type}
+                  onChange={(e) => setNewOpp({...newOpp, funding_type: e.target.value})}
+                  className="rounded-lg border border-[#E0E0E1] px-3 py-2 text-[#151515]"
+                >
+                  {OPPORTUNITY_FUNDING_TYPES.map((ft) => (
+                    <option key={ft} value={ft}>
+                      {ft}
+                    </option>
+                  ))}
+                </select>
                 <input
                   required
                   placeholder="Sponsor / Provider Organisation *"
                   value={newOpp.provider}
                   onChange={(e) => setNewOpp({...newOpp, provider: e.target.value})}
+                  className="sm:col-span-2 rounded-lg border border-[#E0E0E1] px-3 py-2 text-[#151515]"
+                />
+                <select
+                  aria-label="Education level"
+                  value={newOpp.education_level}
+                  onChange={(e) => setNewOpp({...newOpp, education_level: e.target.value})}
+                  className="rounded-lg border border-[#E0E0E1] px-3 py-2 text-[#151515]"
+                >
+                  {OPPORTUNITY_LEVELS.map((lvl) => (
+                    <option key={lvl} value={lvl}>
+                      {lvl}
+                    </option>
+                  ))}
+                </select>
+                <select
+                  aria-label="Location scope"
+                  value={newOpp.location_scope}
+                  onChange={(e) => setNewOpp({...newOpp, location_scope: e.target.value})}
+                  className="rounded-lg border border-[#E0E0E1] px-3 py-2 text-[#151515]"
+                >
+                  {OPPORTUNITY_LOCATIONS.map((loc) => (
+                    <option key={loc} value={loc}>
+                      {loc}
+                    </option>
+                  ))}
+                </select>
+                <input
+                  placeholder="Country / Region (e.g., Ghana, United Kingdom)"
+                  value={newOpp.country_region}
+                  onChange={(e) => setNewOpp({...newOpp, country_region: e.target.value})}
                   className="rounded-lg border border-[#E0E0E1] px-3 py-2 text-[#151515]"
                 />
+                <select
+                  aria-label="Subject focus"
+                  value={newOpp.subject_focus}
+                  onChange={(e) => setNewOpp({...newOpp, subject_focus: e.target.value})}
+                  className="rounded-lg border border-[#E0E0E1] px-3 py-2 text-[#151515]"
+                >
+                  {OPPORTUNITY_SUBJECTS.map((subj) => (
+                    <option key={subj} value={subj}>
+                      {subj}
+                    </option>
+                  ))}
+                </select>
+                <div>
+                  <label className="block text-[11px] font-medium text-[#5A5A62] mb-0.5">
+                    Application Opening Date (optional)
+                  </label>
+                  <input
+                    type="date"
+                    value={newOpp.opening_date}
+                    onChange={(e) => setNewOpp({...newOpp, opening_date: e.target.value})}
+                    className="w-full rounded-lg border border-[#E0E0E1] px-3 py-1.5 text-[#151515]"
+                  />
+                </div>
                 <div>
                   <label className="block text-[11px] font-medium text-[#5A5A62] mb-0.5">
                     Application Deadline (blank = Rolling)
@@ -3324,6 +5791,23 @@ const AdminStaffConsole: React.FC<AdminWorkspaceProps> = ({
                     <option value="Unverified">Unverified</option>
                   </select>
                 </div>
+                <div>
+                  <label className="block text-[11px] font-medium text-[#5A5A62] mb-0.5">
+                    Sponsor Contact Info (optional)
+                  </label>
+                  <input
+                    placeholder="Official email, phone or helpdesk"
+                    value={newOpp.contact_info}
+                    onChange={(e) => setNewOpp({...newOpp, contact_info: e.target.value})}
+                    className="w-full rounded-lg border border-[#E0E0E1] px-3 py-2 text-[#151515]"
+                  />
+                </div>
+                <input
+                  placeholder="Deadline Note (e.g., 2026/27 cycle window)"
+                  value={newOpp.deadline_note}
+                  onChange={(e) => setNewOpp({...newOpp, deadline_note: e.target.value})}
+                  className="sm:col-span-2 rounded-lg border border-[#E0E0E1] px-3 py-2 text-[#151515]"
+                />
                 <input
                   placeholder="Official Application Link (https://...)"
                   value={newOpp.official_link}
@@ -3331,11 +5815,59 @@ const AdminStaffConsole: React.FC<AdminWorkspaceProps> = ({
                   className="rounded-lg border border-[#E0E0E1] px-3 py-2 text-[#151515]"
                 />
                 <input
-                  placeholder="Source of Information / Announcement URL"
+                  placeholder="Verified Source Name / Portal"
                   value={newOpp.source_of_info}
                   onChange={(e) => setNewOpp({...newOpp, source_of_info: e.target.value})}
                   className="rounded-lg border border-[#E0E0E1] px-3 py-2 text-[#151515]"
                 />
+                <div className="sm:col-span-2 rounded-lg border border-[#E0E0E1] bg-[#F2F2F2] p-2.5 space-y-2">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <span className="font-medium text-[#151515]">Supporting Document / Guidelines PDF (optional)</span>
+                    <label className="inline-flex items-center gap-1.5 rounded-lg border border-[#2B40B6] bg-white px-2.5 py-1 text-[11px] font-semibold text-[#2B40B6] hover:bg-[#2B40B6] hover:text-white cursor-pointer">
+                      <Upload className="h-3.5 w-3.5" />
+                      <span>Upload PDF/Doc</span>
+                      <input
+                        type="file"
+                        accept=".pdf,.png,.jpg,.jpeg,.webp"
+                        className="hidden"
+                        onChange={async (e) => {
+                          const file = e.target.files?.[0];
+                          if (!file) return;
+                          const fd = new FormData();
+                          fd.append('file', file);
+                          fd.append('category', 'Scholarship Supporting Document');
+                          try {
+                            const res = await authFetch('/api/admin/upload', {method: 'POST', body: fd});
+                            const d = await res.json();
+                            if (!res.ok) return flash(false, d.error || 'Document upload failed.');
+                            setNewOpp((prev) => ({
+                              ...prev,
+                              supporting_document_url: d.url,
+                              supporting_document_name: prev.supporting_document_name || d.original_name || file.name,
+                            }));
+                            flash(true, `Uploaded document: ${d.original_name || file.name}`);
+                          } catch {
+                            flash(false, 'Network error uploading supporting document.');
+                          }
+                        }}
+                      />
+                    </label>
+                  </div>
+                  <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+                    <input
+                      placeholder="Supporting Document URL (/uploads/... or https://...)"
+                      value={newOpp.supporting_document_url}
+                      onChange={(e) => setNewOpp({...newOpp, supporting_document_url: e.target.value})}
+                      className="rounded-lg border border-[#E0E0E1] bg-white px-2.5 py-1.5 text-[#151515]"
+                    />
+                    <input
+                      placeholder="Document Label (e.g., Official Application Brochure)"
+                      value={newOpp.supporting_document_name}
+                      onChange={(e) => setNewOpp({...newOpp, supporting_document_name: e.target.value})}
+                      className="rounded-lg border border-[#E0E0E1] bg-white px-2.5 py-1.5 text-[#151515]"
+                    />
+                  </div>
+                </div>
               </div>
               <textarea
                 required
@@ -3343,6 +5875,12 @@ const AdminStaffConsole: React.FC<AdminWorkspaceProps> = ({
                 placeholder="Description *"
                 value={newOpp.description}
                 onChange={(e) => setNewOpp({...newOpp, description: e.target.value})}
+                className="w-full rounded-lg border border-[#E0E0E1] px-3 py-2 text-xs text-[#151515]"
+              />
+              <input
+                placeholder="Benefits & Coverage (tuition, stipend, airfare, kit...)"
+                value={newOpp.benefits}
+                onChange={(e) => setNewOpp({...newOpp, benefits: e.target.value})}
                 className="w-full rounded-lg border border-[#E0E0E1] px-3 py-2 text-xs text-[#151515]"
               />
               <input
@@ -3364,6 +5902,24 @@ const AdminStaffConsole: React.FC<AdminWorkspaceProps> = ({
                 onChange={(e) => setNewOpp({...newOpp, application_instructions: e.target.value})}
                 className="w-full rounded-lg border border-[#E0E0E1] px-3 py-2 text-xs text-[#151515]"
               />
+              <div className="flex flex-wrap items-center gap-4 text-xs text-[#151515]">
+                <label className="inline-flex items-center gap-2 font-medium cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={newOpp.is_published}
+                    onChange={(e) => setNewOpp({...newOpp, is_published: e.target.checked})}
+                  />
+                  <span>Publish immediately</span>
+                </label>
+                <label className="inline-flex items-center gap-2 font-medium cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={newOpp.is_featured}
+                    onChange={(e) => setNewOpp({...newOpp, is_featured: e.target.checked})}
+                  />
+                  <span>Feature on Opportunities Dashboard</span>
+                </label>
+              </div>
               <button
                 type="submit"
                 className="rounded-lg bg-[#2B40B6] px-4 py-2 text-xs font-semibold text-white hover:bg-[#0B0B60] cursor-pointer"
@@ -3373,96 +5929,930 @@ const AdminStaffConsole: React.FC<AdminWorkspaceProps> = ({
             </form>
           </div>
 
-          {/* Learning Resources List */}
-          <div className="overflow-x-auto rounded-xl border border-[#E0E0E1] bg-white">
-            <div className="border-b border-[#E0E0E1] bg-[#F2F2F2] px-4 py-3">
-              <h4 className="font-display text-sm font-semibold text-[#151515]">
-                Learning Centre Catalogue ({learningList.length})
-              </h4>
-            </div>
-            <table className="w-full text-left text-xs">
-              <thead className="border-b border-[#E0E0E1] text-[#5A5A62]">
-                <tr>
-                  <th className="p-3">Title &amp; Subject</th>
-                  <th className="p-3">Category &amp; Format</th>
-                  <th className="p-3">Copyright Holder</th>
-                  <th className="p-3">Status</th>
-                  <th className="p-3 text-right">Actions</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-[#E0E0E1]">
-                {learningList.map((lr) => {
-                  const isPub = Number(lr.is_published) === 1;
-                  return (
-                    <tr key={lr.id} className="hover:bg-[#F2F2F2]/60">
-                      <td className="p-3">
-                        <div className="font-semibold text-[#151515]">{lr.title}</div>
-                        <div className="text-[#5A5A62]">{lr.subject || lr.level_tag}</div>
-                      </td>
-                      <td className="p-3 text-[#424248]">
-                        {lr.category} · <span className="font-mono text-[#2B40B6]">{lr.resource_type}</span>
-                      </td>
-                      <td className="p-3 text-[#424248]">{lr.copyright_owner}</td>
-                      <td className="p-3 font-semibold text-[#151515]">{isPub ? 'Published' : 'Unpublished'}</td>
-                      <td className="p-3 text-right space-x-2.5 whitespace-nowrap">
-                        <button
-                          type="button"
-                          onClick={async () => {
-                            const res = await fetch(`/api/admin/learning-resources/${lr.id}`, {
-                              method: 'PUT',
-                              headers: {'Content-Type': 'application/json'},
-                              body: JSON.stringify({is_published: isPub ? 0 : 1}),
-                            });
-                            if (res.ok) {
-                              flash(true, `${lr.title} ${isPub ? 'unpublished' : 'published'}.`);
-                              loadLearningAndOpps();
-                              onRefreshPublicData();
-                            }
-                          }}
-                          className="font-medium text-[#2B40B6] hover:underline cursor-pointer"
-                        >
-                          {isPub ? 'Unpublish' : 'Publish'}
-                        </button>
-                        <button
-                          type="button"
-                          onClick={async () => {
-                            const res = await fetch(`/api/admin/learning-resources/${lr.id}`, {method: 'DELETE'});
-                            if (res.ok) {
-                              flash(true, 'Learning resource removed.');
-                              loadLearningAndOpps();
-                              onRefreshPublicData();
-                            }
-                          }}
-                          className="text-red-700 hover:underline cursor-pointer"
-                        >
-                          Delete
-                        </button>
-                      </td>
+          {/* Learning Resources List with Filter, Edit & Delete */}
+          {(() => {
+            const filteredLearning = learningList.filter((lr) => {
+              if (learningCategoryFilter !== 'All' && lr.category !== learningCategoryFilter) return false;
+              if (learningSearch.trim()) {
+                const q = learningSearch.trim().toLowerCase();
+                return (
+                  lr.title.toLowerCase().includes(q) ||
+                  (lr.subject || '').toLowerCase().includes(q) ||
+                  lr.category.toLowerCase().includes(q) ||
+                  (lr.level_tag || '').toLowerCase().includes(q)
+                );
+              }
+              return true;
+            });
+
+            return (
+              <div className="overflow-x-auto rounded-xl border border-[#E0E0E1] bg-white">
+                <div className="flex flex-col gap-3 border-b border-[#E0E0E1] bg-[#F2F2F2] px-4 py-3 sm:flex-row sm:items-center sm:justify-between">
+                  <h4 className="font-display text-sm font-semibold text-[#151515]">
+                    Learning Centre Catalogue ({filteredLearning.length} of {learningList.length})
+                  </h4>
+                  <div className="flex flex-wrap gap-2 text-xs">
+                    <input
+                      type="search"
+                      value={learningSearch}
+                      onChange={(e) => setLearningSearch(e.target.value)}
+                      placeholder="Filter catalogue..."
+                      className="rounded-lg border border-[#E0E0E1] bg-white px-3 py-1.5 text-[#151515]"
+                    />
+                    <select
+                      aria-label="Filter admin learning list by category"
+                      value={learningCategoryFilter}
+                      onChange={(e) => setLearningCategoryFilter(e.target.value)}
+                      className="rounded-lg border border-[#E0E0E1] bg-white px-3 py-1.5 text-[#151515]"
+                    >
+                      <option value="All">All 11 Categories</option>
+                      {LEARNING_CATEGORIES.map((c) => (
+                        <option key={c} value={c}>
+                          {c}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                </div>
+                <table className="w-full text-left text-xs">
+                  <thead className="border-b border-[#E0E0E1] text-[#5A5A62]">
+                    <tr>
+                      <th className="p-3">Title &amp; Subject</th>
+                      <th className="p-3">Category, Level &amp; Format</th>
+                      <th className="p-3">Copyright Holder</th>
+                      <th className="p-3">Status</th>
+                      <th className="p-3 text-right">Actions</th>
                     </tr>
-                  );
-                })}
-              </tbody>
-            </table>
-          </div>
+                  </thead>
+                  <tbody className="divide-y divide-[#E0E0E1]">
+                    {filteredLearning.map((lr) => {
+                      const isPub = Number(lr.is_published) === 1;
+                      const isConfirmingDel = confirmDeleteLearningId === lr.id;
+                      return (
+                        <tr key={lr.id} className="hover:bg-[#F2F2F2]/60">
+                          <td className="p-3">
+                            <div className="font-semibold text-[#151515]">{lr.title}</div>
+                            <div className="text-[#5A5A62]">
+                              {[lr.subject, lr.level_tag, lr.exam_type && lr.exam_type !== 'General' ? lr.exam_type : '']
+                                .filter(Boolean)
+                                .join(' · ')}
+                            </div>
+                          </td>
+                          <td className="p-3 text-[#424248]">
+                            <div>{lr.category}</div>
+                            <div className="font-mono text-[#2B40B6]">
+                              {lr.resource_type}
+                              {(lr.answer_guide_url || lr.answer_guide_body) ? ' + Marking Scheme' : ''}
+                            </div>
+                          </td>
+                          <td className="p-3 text-[#424248]">
+                            <div>{lr.copyright_owner}</div>
+                            <div className="text-[11px] text-[#5A5A62] tabular-nums">
+                              {Number(lr.view_count || 0)} views · {Number(lr.download_count || 0)} downloads
+                            </div>
+                          </td>
+                          <td className="p-3 font-semibold text-[#151515]">
+                            <div>{isPub ? 'Published' : 'Unpublished'}</div>
+                            {Number(lr.is_featured) === 1 && (
+                              <span className="text-[11px] font-bold text-[#B45309]">Featured</span>
+                            )}
+                          </td>
+                          <td className="p-3 text-right space-x-2 whitespace-nowrap">
+                            {isPub && (lr.file_url || lr.content_body) && (lr.resource_type === 'PDF' || lr.resource_type === 'Article') && (
+                              <a
+                                href={`/api/public/learning-resources/${lr.id}/file?target=main&disposition=inline`}
+                                target="_blank"
+                                rel="noopener noreferrer"
+                                className="inline-flex items-center gap-1 font-medium text-[#2B40B6] hover:underline"
+                              >
+                                <FileDown className="h-3 w-3" /> PDF
+                              </a>
+                            )}
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setEditingResource({
+                                  id: lr.id,
+                                  title: lr.title,
+                                  category: lr.category,
+                                  subject: lr.subject || '',
+                                  level_tag: lr.level_tag || 'JHS & SHS',
+                                  education_level: lr.education_level || 'JHS & SHS',
+                                  exam_type: lr.exam_type || 'General',
+                                  summary: lr.summary,
+                                  content_body: lr.content_body || '',
+                                  resource_type: lr.resource_type,
+                                  file_url: lr.file_url || '',
+                                  answer_guide_url: lr.answer_guide_url || '',
+                                  answer_guide_body: lr.answer_guide_body || '',
+                                  external_url: lr.external_url || '',
+                                  copyright_owner: lr.copyright_owner,
+                                  source_attribution: lr.source_attribution || '',
+                                  license_type: lr.license_type || 'EduTrust Original Open Resource',
+                                  is_published: Number(lr.is_published) === 1 ? 1 : 0,
+                                  is_featured: Number(lr.is_featured) === 1 ? 1 : 0,
+                                })
+                              }
+                              className="inline-flex items-center gap-1 font-medium text-[#0B0B60] hover:underline cursor-pointer"
+                            >
+                              <Edit3 className="h-3 w-3" /> Edit
+                            </button>
+                            <button
+                              type="button"
+                              onClick={async () => {
+                                const res = await authFetch(`/api/admin/learning-resources/${lr.id}`, {
+                                  method: 'PUT',
+                                  headers: {'Content-Type': 'application/json'},
+                                  body: JSON.stringify({is_published: isPub ? 0 : 1}),
+                                });
+                                if (res.ok) {
+                                  flash(true, `${lr.title} ${isPub ? 'unpublished' : 'published'}.`);
+                                  loadLearningAndOpps();
+                                  onRefreshPublicData();
+                                }
+                              }}
+                              className="font-medium text-[#2B40B6] hover:underline cursor-pointer"
+                            >
+                              {isPub ? 'Unpublish' : 'Publish'}
+                            </button>
+                            {isConfirmingDel ? (
+                              <span className="inline-flex items-center gap-1.5">
+                                <button
+                                  type="button"
+                                  onClick={async () => {
+                                    const res = await authFetch(`/api/admin/learning-resources/${lr.id}`, {method: 'DELETE'});
+                                    if (res.ok) {
+                                      flash(true, 'Learning resource removed.');
+                                      setConfirmDeleteLearningId(null);
+                                      loadLearningAndOpps();
+                                      loadDashboard();
+                                      onRefreshPublicData();
+                                    }
+                                  }}
+                                  className="font-semibold text-red-700 hover:underline cursor-pointer"
+                                >
+                                  Confirm Delete
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => setConfirmDeleteLearningId(null)}
+                                  className="text-[#5A5A62] hover:underline cursor-pointer"
+                                >
+                                  Cancel
+                                </button>
+                              </span>
+                            ) : (
+                              <button
+                                type="button"
+                                onClick={() => setConfirmDeleteLearningId(lr.id)}
+                                className="text-red-700 hover:underline cursor-pointer"
+                              >
+                                Delete
+                              </button>
+                            )}
+                          </td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              </div>
+            );
+          })()}
+
+          {/* Edit Learning Resource Modal */}
+          {editingResource && (
+            <div
+              className="fixed inset-0 z-50 flex items-center justify-center bg-[#0B0B60]/65 p-3 sm:p-4"
+              onClick={() => setEditingResource(null)}
+            >
+              <form
+                onClick={(e) => e.stopPropagation()}
+                onSubmit={async (e) => {
+                  e.preventDefault();
+                  try {
+                    const res = await authFetch(`/api/admin/learning-resources/${editingResource.id}`, {
+                      method: 'PUT',
+                      headers: {'Content-Type': 'application/json'},
+                      body: JSON.stringify(editingResource),
+                    });
+                    const d = await res.json();
+                    if (!res.ok) return flash(false, d.error || 'Could not update learning resource.');
+                    flash(true, `Updated "${editingResource.title}".`);
+                    setEditingResource(null);
+                    loadLearningAndOpps();
+                    onRefreshPublicData();
+                  } catch {
+                    flash(false, 'Network error updating learning resource.');
+                  }
+                }}
+                className="max-h-[92dvh] w-full max-w-3xl overflow-y-auto rounded-2xl border border-[#E0E0E1] bg-white p-5 sm:p-6 shadow-xl space-y-4"
+              >
+                <div className="flex items-center justify-between border-b border-[#E0E0E1] pb-3">
+                  <h3 className="font-display text-lg font-bold text-[#151515]">
+                    Edit Learning Resource
+                  </h3>
+                  <button
+                    type="button"
+                    onClick={() => setEditingResource(null)}
+                    className="rounded-lg border border-[#E0E0E1] p-1.5 text-[#5A5A62] hover:bg-[#F2F2F2] cursor-pointer"
+                  >
+                    <X className="h-4 w-4" />
+                  </button>
+                </div>
+
+                <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2 text-xs">
+                  <input
+                    required
+                    placeholder="Resource Title *"
+                    value={editingResource.title}
+                    onChange={(e) => setEditingResource({...editingResource, title: e.target.value})}
+                    className="sm:col-span-2 rounded-lg border border-[#E0E0E1] px-3 py-2 text-[#151515]"
+                  />
+                  <select
+                    value={editingResource.category}
+                    onChange={(e) => setEditingResource({...editingResource, category: e.target.value})}
+                    className="rounded-lg border border-[#E0E0E1] px-3 py-2 text-[#151515]"
+                  >
+                    {LEARNING_CATEGORIES.map((c) => (
+                      <option key={c} value={c}>
+                        {c}
+                      </option>
+                    ))}
+                  </select>
+                  <select
+                    value={editingResource.resource_type}
+                    onChange={(e) =>
+                      setEditingResource({
+                        ...editingResource,
+                        resource_type: e.target.value as LearningResource['resource_type'],
+                      })
+                    }
+                    className="rounded-lg border border-[#E0E0E1] px-3 py-2 text-[#151515]"
+                  >
+                    <option value="Article">Article / Study Note</option>
+                    <option value="PDF">PDF Document</option>
+                    <option value="Video Link">Educational Video Link</option>
+                    <option value="External Resource">Official External Link</option>
+                  </select>
+                  <input
+                    list="edutrust-learning-subjects"
+                    placeholder="Subject"
+                    value={editingResource.subject}
+                    onChange={(e) => setEditingResource({...editingResource, subject: e.target.value})}
+                    className="rounded-lg border border-[#E0E0E1] px-3 py-2 text-[#151515]"
+                  />
+                  <select
+                    value={editingResource.education_level}
+                    onChange={(e) =>
+                      setEditingResource({...editingResource, education_level: e.target.value})
+                    }
+                    className="rounded-lg border border-[#E0E0E1] px-3 py-2 text-[#151515]"
+                  >
+                    {LEARNING_LEVELS.map((lvl) => (
+                      <option key={lvl} value={lvl}>
+                        {lvl}
+                      </option>
+                    ))}
+                  </select>
+                  <input
+                    placeholder="Display Level Tag"
+                    value={editingResource.level_tag}
+                    onChange={(e) => setEditingResource({...editingResource, level_tag: e.target.value})}
+                    className="rounded-lg border border-[#E0E0E1] px-3 py-2 text-[#151515]"
+                  />
+                  <select
+                    value={editingResource.exam_type}
+                    onChange={(e) => setEditingResource({...editingResource, exam_type: e.target.value})}
+                    className="rounded-lg border border-[#E0E0E1] px-3 py-2 text-[#151515]"
+                  >
+                    <option value="General">General Study</option>
+                    <option value="BECE">BECE</option>
+                    <option value="WASSCE">WASSCE</option>
+                    <option value="BECE & WASSCE">BECE &amp; WASSCE</option>
+                    <option value="STEM / TVET">STEM / TVET</option>
+                  </select>
+                  <input
+                    required
+                    placeholder="Copyright Owner *"
+                    value={editingResource.copyright_owner}
+                    onChange={(e) => setEditingResource({...editingResource, copyright_owner: e.target.value})}
+                    className="rounded-lg border border-[#E0E0E1] px-3 py-2 text-[#151515]"
+                  />
+                  <input
+                    placeholder="License Type"
+                    value={editingResource.license_type}
+                    onChange={(e) => setEditingResource({...editingResource, license_type: e.target.value})}
+                    className="rounded-lg border border-[#E0E0E1] px-3 py-2 text-[#151515]"
+                  />
+                  <input
+                    placeholder="Source / Attribution"
+                    value={editingResource.source_attribution}
+                    onChange={(e) => setEditingResource({...editingResource, source_attribution: e.target.value})}
+                    className="sm:col-span-2 rounded-lg border border-[#E0E0E1] px-3 py-2 text-[#151515]"
+                  />
+                  <div className="sm:col-span-2 flex flex-wrap gap-2">
+                    <input
+                      placeholder="Main PDF URL (/uploads/... or /learning-materials/...)"
+                      value={editingResource.file_url}
+                      onChange={(e) => setEditingResource({...editingResource, file_url: e.target.value})}
+                      className="flex-1 min-w-[180px] rounded-lg border border-[#E0E0E1] px-3 py-2 text-[#151515]"
+                    />
+                    {editingResource.file_url && (
+                      <button
+                        type="button"
+                        onClick={() => setEditingResource({...editingResource, file_url: ''})}
+                        className="rounded-lg border border-[#E0E0E1] px-2.5 py-2 text-[#5A5A62] hover:bg-[#F2F2F2] cursor-pointer"
+                      >
+                        Clear
+                      </button>
+                    )}
+                    <label className="inline-flex items-center gap-1 rounded-lg border border-[#E0E0E1] bg-[#F2F2F2] px-2.5 py-2 font-medium text-[#151515] hover:bg-[#E0E0E1] cursor-pointer">
+                      <Upload className="h-3.5 w-3.5" /> Replace PDF
+                      <input
+                        type="file"
+                        accept=".pdf"
+                        className="sr-only"
+                        onChange={async (e) => {
+                          const inputEl = e.target;
+                          const file = inputEl.files?.[0];
+                          if (!file) return;
+                          const fd = new FormData();
+                          fd.append('file', file);
+                          fd.append('category', 'Learning Resource PDF');
+                          const res = await authFetch('/api/admin/upload', {method: 'POST', body: fd});
+                          const d = await res.json();
+                          inputEl.value = '';
+                          if (res.ok && d.url) {
+                            setEditingResource((prev) => (prev ? {...prev, file_url: d.url} : prev));
+                            flash(true, `Uploaded PDF: ${d.original_name}`);
+                          } else {
+                            flash(false, d.error || 'PDF upload rejected.');
+                          }
+                        }}
+                      />
+                    </label>
+                  </div>
+                  <div className="sm:col-span-2 flex flex-wrap gap-2">
+                    <input
+                      placeholder="Answer Guide / Marking Scheme PDF URL"
+                      value={editingResource.answer_guide_url}
+                      onChange={(e) => setEditingResource({...editingResource, answer_guide_url: e.target.value})}
+                      className="flex-1 min-w-[180px] rounded-lg border border-[#E0E0E1] px-3 py-2 text-[#151515]"
+                    />
+                    {editingResource.answer_guide_url && (
+                      <button
+                        type="button"
+                        onClick={() => setEditingResource({...editingResource, answer_guide_url: ''})}
+                        className="rounded-lg border border-[#E0E0E1] px-2.5 py-2 text-[#5A5A62] hover:bg-[#F2F2F2] cursor-pointer"
+                      >
+                        Clear
+                      </button>
+                    )}
+                    <label className="inline-flex items-center gap-1 rounded-lg border border-[#E0E0E1] bg-[#F2F2F2] px-2.5 py-2 font-medium text-[#151515] hover:bg-[#E0E0E1] cursor-pointer">
+                      <Upload className="h-3.5 w-3.5" /> Upload Answer PDF
+                      <input
+                        type="file"
+                        accept=".pdf"
+                        className="sr-only"
+                        onChange={async (e) => {
+                          const inputEl = e.target;
+                          const file = inputEl.files?.[0];
+                          if (!file) return;
+                          const fd = new FormData();
+                          fd.append('file', file);
+                          fd.append('category', 'Learning Answer Guide PDF');
+                          const res = await authFetch('/api/admin/upload', {method: 'POST', body: fd});
+                          const d = await res.json();
+                          inputEl.value = '';
+                          if (res.ok && d.url) {
+                            setEditingResource((prev) => (prev ? {...prev, answer_guide_url: d.url} : prev));
+                            flash(true, `Uploaded Answer Guide PDF: ${d.original_name}`);
+                          } else {
+                            flash(false, d.error || 'Answer guide PDF upload rejected.');
+                          }
+                        }}
+                      />
+                    </label>
+                  </div>
+                  <input
+                    placeholder="External Educational / Video URL (https://...)"
+                    value={editingResource.external_url}
+                    onChange={(e) => setEditingResource({...editingResource, external_url: e.target.value})}
+                    className="sm:col-span-2 rounded-lg border border-[#E0E0E1] px-3 py-2 text-[#151515]"
+                  />
+                </div>
+
+                <textarea
+                  required
+                  rows={2}
+                  placeholder="Summary *"
+                  value={editingResource.summary}
+                  onChange={(e) => setEditingResource({...editingResource, summary: e.target.value})}
+                  className="w-full rounded-lg border border-[#E0E0E1] px-3 py-2 text-xs text-[#151515]"
+                />
+                <textarea
+                  rows={4}
+                  placeholder="Study Material / Practice Questions Text..."
+                  value={editingResource.content_body}
+                  onChange={(e) => setEditingResource({...editingResource, content_body: e.target.value})}
+                  className="w-full rounded-lg border border-[#E0E0E1] px-3 py-2 text-xs text-[#151515]"
+                />
+                <textarea
+                  rows={3}
+                  placeholder="Answer Guide / Marking Scheme Text..."
+                  value={editingResource.answer_guide_body}
+                  onChange={(e) => setEditingResource({...editingResource, answer_guide_body: e.target.value})}
+                  className="w-full rounded-lg border border-[#E0E0E1] px-3 py-2 text-xs text-[#151515]"
+                />
+
+                <div className="flex flex-wrap items-center justify-between gap-3 border-t border-[#E0E0E1] pt-3">
+                  <div className="flex flex-wrap items-center gap-4">
+                    <label className="inline-flex items-center gap-2 text-xs font-medium text-[#151515] cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={editingResource.is_published === 1}
+                        onChange={(e) =>
+                          setEditingResource({...editingResource, is_published: e.target.checked ? 1 : 0})
+                        }
+                      />
+                      <span>Published publicly in Learning Centre</span>
+                    </label>
+                    <label className="inline-flex items-center gap-2 text-xs font-medium text-[#151515] cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={editingResource.is_featured === 1}
+                        onChange={(e) =>
+                          setEditingResource({...editingResource, is_featured: e.target.checked ? 1 : 0})
+                        }
+                      />
+                      <span>Featured on Dashboard</span>
+                    </label>
+                  </div>
+
+                  <div className="flex items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() => setEditingResource(null)}
+                      className="rounded-lg border border-[#E0E0E1] px-3.5 py-2 text-xs font-semibold text-[#424248] hover:bg-[#F2F2F2] cursor-pointer"
+                    >
+                      Cancel
+                    </button>
+                    <button
+                      type="submit"
+                      className="rounded-lg bg-[#2B40B6] px-4 py-2 text-xs font-semibold text-white hover:bg-[#0B0B60] cursor-pointer"
+                    >
+                      Save Changes
+                    </button>
+                  </div>
+                </div>
+              </form>
+            </div>
+          )}
+
+          {/* Edit Opportunity Modal */}
+          {editingOpp && (
+            <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4 overflow-y-auto">
+              <form
+                onSubmit={async (e) => {
+                  e.preventDefault();
+                  try {
+                    const res = await authFetch(`/api/admin/opportunities/${editingOpp.id}`, {
+                      method: 'PUT',
+                      headers: {'Content-Type': 'application/json'},
+                      body: JSON.stringify({
+                        title: editingOpp.title,
+                        opportunity_type: editingOpp.opportunity_type,
+                        scholarship_category: editingOpp.scholarship_category || '',
+                        funding_type: editingOpp.funding_type || '',
+                        provider: editingOpp.provider,
+                        education_level: editingOpp.education_level || 'All Levels',
+                        location_scope: editingOpp.location_scope || 'Local (Ghana)',
+                        country_region: editingOpp.country_region || '',
+                        subject_focus: editingOpp.subject_focus || 'All Subjects / Open',
+                        description: editingOpp.description,
+                        benefits: editingOpp.benefits || '',
+                        eligibility: editingOpp.eligibility || '',
+                        requirements: editingOpp.requirements || '',
+                        opening_date: editingOpp.opening_date || '',
+                        deadline: editingOpp.deadline || '',
+                        deadline_note: editingOpp.deadline_note || '',
+                        application_instructions: editingOpp.application_instructions || '',
+                        official_link: editingOpp.official_link || '',
+                        supporting_document_url: editingOpp.supporting_document_url || '',
+                        supporting_document_name: editingOpp.supporting_document_name || '',
+                        contact_info: editingOpp.contact_info || '',
+                        source_of_info: editingOpp.source_of_info || '',
+                        verification_status: editingOpp.verification_status,
+                        is_published: editingOpp.is_published,
+                        is_featured: editingOpp.is_featured ?? 0,
+                        is_archived: editingOpp.is_archived ?? 0,
+                      }),
+                    });
+                    const d = await res.json();
+                    if (!res.ok) return flash(false, d.error || 'Could not update opportunity.');
+                    flash(true, `Updated opportunity "${editingOpp.title}".`);
+                    setEditingOpp(null);
+                    loadLearningAndOpps();
+                    loadDashboard();
+                    onRefreshPublicData();
+                  } catch {
+                    flash(false, 'Network error updating opportunity.');
+                  }
+                }}
+                className="w-full max-w-2xl max-h-[90vh] overflow-y-auto rounded-xl border border-[#E0E0E1] bg-white p-6 space-y-4 shadow-xl"
+              >
+                <div className="flex items-center justify-between border-b border-[#E0E0E1] pb-3">
+                  <div>
+                    <h4 className="font-display text-base font-bold text-[#151515]">Edit Scholarship / Opportunity</h4>
+                    <p className="text-[11px] text-[#5A5A62]">Update verified details, categories, dates, supporting documents, and visibility.</p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setEditingOpp(null)}
+                    aria-label="Close modal"
+                    className="rounded-lg p-1.5 text-[#5A5A62] hover:bg-[#F2F2F2] hover:text-[#151515] cursor-pointer"
+                  >
+                    <X className="h-4 w-4" />
+                  </button>
+                </div>
+
+                <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2 text-xs">
+                  <input
+                    required
+                    placeholder="Opportunity Title *"
+                    value={editingOpp.title}
+                    onChange={(e) => setEditingOpp({...editingOpp, title: e.target.value})}
+                    className="sm:col-span-2 rounded-lg border border-[#E0E0E1] px-3 py-2 text-[#151515]"
+                  />
+                  <select
+                    aria-label="Edit scholarship category"
+                    value={editingOpp.scholarship_category || ''}
+                    onChange={(e) => setEditingOpp({...editingOpp, scholarship_category: e.target.value})}
+                    className="sm:col-span-2 rounded-lg border border-[#E0E0E1] px-3 py-2 text-[#151515]"
+                  >
+                    <option value="">Select Scholarship Category (Optional)</option>
+                    {SCHOLARSHIP_CATEGORIES.map((cat) => (
+                      <option key={cat} value={cat}>
+                        {cat}
+                      </option>
+                    ))}
+                  </select>
+                  <select
+                    aria-label="Edit opportunity type"
+                    value={editingOpp.opportunity_type}
+                    onChange={(e) => setEditingOpp({...editingOpp, opportunity_type: e.target.value})}
+                    className="rounded-lg border border-[#E0E0E1] px-3 py-2 text-[#151515]"
+                  >
+                    {OPPORTUNITY_TYPES.map((t) => (
+                      <option key={t} value={t}>
+                        {t}
+                      </option>
+                    ))}
+                  </select>
+                  <select
+                    aria-label="Edit funding type"
+                    value={editingOpp.funding_type || ''}
+                    onChange={(e) => setEditingOpp({...editingOpp, funding_type: e.target.value})}
+                    className="rounded-lg border border-[#E0E0E1] px-3 py-2 text-[#151515]"
+                  >
+                    <option value="">Funding Type (Optional)</option>
+                    {OPPORTUNITY_FUNDING_TYPES.map((ft) => (
+                      <option key={ft} value={ft}>
+                        {ft}
+                      </option>
+                    ))}
+                  </select>
+                  <input
+                    required
+                    placeholder="Sponsor / Provider *"
+                    value={editingOpp.provider}
+                    onChange={(e) => setEditingOpp({...editingOpp, provider: e.target.value})}
+                    className="sm:col-span-2 rounded-lg border border-[#E0E0E1] px-3 py-2 text-[#151515]"
+                  />
+                  <select
+                    aria-label="Edit education level"
+                    value={editingOpp.education_level || 'All Levels'}
+                    onChange={(e) => setEditingOpp({...editingOpp, education_level: e.target.value})}
+                    className="rounded-lg border border-[#E0E0E1] px-3 py-2 text-[#151515]"
+                  >
+                    {OPPORTUNITY_LEVELS.map((lvl) => (
+                      <option key={lvl} value={lvl}>
+                        {lvl}
+                      </option>
+                    ))}
+                  </select>
+                  <select
+                    aria-label="Edit location scope"
+                    value={editingOpp.location_scope || 'Local (Ghana)'}
+                    onChange={(e) => setEditingOpp({...editingOpp, location_scope: e.target.value})}
+                    className="rounded-lg border border-[#E0E0E1] px-3 py-2 text-[#151515]"
+                  >
+                    {OPPORTUNITY_LOCATIONS.map((loc) => (
+                      <option key={loc} value={loc}>
+                        {loc}
+                      </option>
+                    ))}
+                  </select>
+                  <input
+                    placeholder="Country / Region"
+                    value={editingOpp.country_region || ''}
+                    onChange={(e) => setEditingOpp({...editingOpp, country_region: e.target.value})}
+                    className="rounded-lg border border-[#E0E0E1] px-3 py-2 text-[#151515]"
+                  />
+                  <select
+                    aria-label="Edit subject focus"
+                    value={editingOpp.subject_focus || 'All Subjects / Open'}
+                    onChange={(e) => setEditingOpp({...editingOpp, subject_focus: e.target.value})}
+                    className="rounded-lg border border-[#E0E0E1] px-3 py-2 text-[#151515]"
+                  >
+                    {OPPORTUNITY_SUBJECTS.map((subj) => (
+                      <option key={subj} value={subj}>
+                        {subj}
+                      </option>
+                    ))}
+                  </select>
+                  <div>
+                    <label className="block text-[11px] font-medium text-[#5A5A62] mb-0.5">
+                      Application Opening Date (optional)
+                    </label>
+                    <input
+                      type="date"
+                      value={editingOpp.opening_date || ''}
+                      onChange={(e) => setEditingOpp({...editingOpp, opening_date: e.target.value})}
+                      className="w-full rounded-lg border border-[#E0E0E1] px-3 py-1.5 text-[#151515]"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-[11px] font-medium text-[#5A5A62] mb-0.5">
+                      Application Deadline (blank = Rolling)
+                    </label>
+                    <input
+                      type="date"
+                      value={editingOpp.deadline || ''}
+                      onChange={(e) => setEditingOpp({...editingOpp, deadline: e.target.value})}
+                      className="w-full rounded-lg border border-[#E0E0E1] px-3 py-1.5 text-[#151515]"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-[11px] font-medium text-[#5A5A62] mb-0.5">
+                      Verification Status
+                    </label>
+                    <select
+                      value={editingOpp.verification_status}
+                      onChange={(e) =>
+                        setEditingOpp({
+                          ...editingOpp,
+                          verification_status: e.target.value as 'Verified' | 'Provisional' | 'Unverified',
+                        })
+                      }
+                      className="w-full rounded-lg border border-[#E0E0E1] px-3 py-2 text-[#151515]"
+                    >
+                      <option value="Verified">Verified</option>
+                      <option value="Provisional">Provisional</option>
+                      <option value="Unverified">Unverified</option>
+                    </select>
+                  </div>
+                  <div>
+                    <label className="block text-[11px] font-medium text-[#5A5A62] mb-0.5">
+                      Sponsor Contact Info (optional)
+                    </label>
+                    <input
+                      placeholder="Email, phone, or support desk"
+                      value={editingOpp.contact_info || ''}
+                      onChange={(e) => setEditingOpp({...editingOpp, contact_info: e.target.value})}
+                      className="w-full rounded-lg border border-[#E0E0E1] px-3 py-2 text-[#151515]"
+                    />
+                  </div>
+                  <input
+                    placeholder="Deadline Note"
+                    value={editingOpp.deadline_note || ''}
+                    onChange={(e) => setEditingOpp({...editingOpp, deadline_note: e.target.value})}
+                    className="sm:col-span-2 rounded-lg border border-[#E0E0E1] px-3 py-2 text-[#151515]"
+                  />
+                  <div className="flex flex-wrap gap-1.5">
+                    <input
+                      placeholder="Official Application Link (https://...)"
+                      value={editingOpp.official_link || ''}
+                      onChange={(e) => setEditingOpp({...editingOpp, official_link: e.target.value})}
+                      className="flex-1 rounded-lg border border-[#E0E0E1] px-3 py-2 text-[#151515]"
+                    />
+                    <button
+                      type="button"
+                      disabled={verifyingOppId === editingOpp.id}
+                      onClick={() => handleVerifyOpportunityLink(editingOpp.id, editingOpp.official_link)}
+                      className="rounded-lg border border-[#2B40B6] bg-white px-2.5 py-1.5 text-[11px] font-semibold text-[#2B40B6] hover:bg-[#2B40B6] hover:text-white cursor-pointer disabled:opacity-50"
+                    >
+                      {verifyingOppId === editingOpp.id ? 'Checking...' : 'Verify Link'}
+                    </button>
+                  </div>
+                  <input
+                    placeholder="Verified Source Name"
+                    value={editingOpp.source_of_info || ''}
+                    onChange={(e) => setEditingOpp({...editingOpp, source_of_info: e.target.value})}
+                    className="rounded-lg border border-[#E0E0E1] px-3 py-2 text-[#151515]"
+                  />
+                  <div className="sm:col-span-2 rounded-lg border border-[#E0E0E1] bg-[#F2F2F2] p-2.5 space-y-2">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <span className="font-medium text-[#151515]">Supporting Document / Guidelines PDF</span>
+                      <label className="inline-flex items-center gap-1.5 rounded-lg border border-[#2B40B6] bg-white px-2.5 py-1 text-[11px] font-semibold text-[#2B40B6] hover:bg-[#2B40B6] hover:text-white cursor-pointer">
+                        <Upload className="h-3.5 w-3.5" />
+                        <span>Upload File</span>
+                        <input
+                          type="file"
+                          accept=".pdf,.png,.jpg,.jpeg,.webp"
+                          className="hidden"
+                          onChange={async (e) => {
+                            const file = e.target.files?.[0];
+                            if (!file) return;
+                            const fd = new FormData();
+                            fd.append('file', file);
+                            fd.append('category', 'Scholarship Supporting Document');
+                            try {
+                              const res = await authFetch('/api/admin/upload', {method: 'POST', body: fd});
+                              const d = await res.json();
+                              if (!res.ok) return flash(false, d.error || 'Document upload failed.');
+                              setEditingOpp((prev) =>
+                                prev
+                                  ? {
+                                      ...prev,
+                                      supporting_document_url: d.url,
+                                      supporting_document_name: prev.supporting_document_name || d.original_name || file.name,
+                                    }
+                                  : prev
+                              );
+                              flash(true, `Uploaded document: ${d.original_name || file.name}`);
+                            } catch {
+                              flash(false, 'Network error uploading supporting document.');
+                            }
+                          }}
+                        />
+                      </label>
+                    </div>
+                    <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+                      <input
+                        placeholder="Supporting Document URL (/uploads/... or https://...)"
+                        value={editingOpp.supporting_document_url || ''}
+                        onChange={(e) => setEditingOpp({...editingOpp, supporting_document_url: e.target.value})}
+                        className="rounded-lg border border-[#E0E0E1] bg-white px-2.5 py-1.5 text-[#151515]"
+                      />
+                      <input
+                        placeholder="Document Label"
+                        value={editingOpp.supporting_document_name || ''}
+                        onChange={(e) => setEditingOpp({...editingOpp, supporting_document_name: e.target.value})}
+                        className="rounded-lg border border-[#E0E0E1] bg-white px-2.5 py-1.5 text-[#151515]"
+                      />
+                    </div>
+                  </div>
+                </div>
+
+                <textarea
+                  required
+                  rows={2}
+                  placeholder="Description *"
+                  value={editingOpp.description}
+                  onChange={(e) => setEditingOpp({...editingOpp, description: e.target.value})}
+                  className="w-full rounded-lg border border-[#E0E0E1] px-3 py-2 text-xs text-[#151515]"
+                />
+                <input
+                  placeholder="Benefits & Coverage"
+                  value={editingOpp.benefits || ''}
+                  onChange={(e) => setEditingOpp({...editingOpp, benefits: e.target.value})}
+                  className="w-full rounded-lg border border-[#E0E0E1] px-3 py-2 text-xs text-[#151515]"
+                />
+                <input
+                  placeholder="Eligibility Criteria"
+                  value={editingOpp.eligibility || ''}
+                  onChange={(e) => setEditingOpp({...editingOpp, eligibility: e.target.value})}
+                  className="w-full rounded-lg border border-[#E0E0E1] px-3 py-2 text-xs text-[#151515]"
+                />
+                <input
+                  placeholder="Required Documents"
+                  value={editingOpp.requirements || ''}
+                  onChange={(e) => setEditingOpp({...editingOpp, requirements: e.target.value})}
+                  className="w-full rounded-lg border border-[#E0E0E1] px-3 py-2 text-xs text-[#151515]"
+                />
+                <textarea
+                  rows={2}
+                  placeholder="How to Apply Instructions"
+                  value={editingOpp.application_instructions || ''}
+                  onChange={(e) => setEditingOpp({...editingOpp, application_instructions: e.target.value})}
+                  className="w-full rounded-lg border border-[#E0E0E1] px-3 py-2 text-xs text-[#151515]"
+                />
+
+                <div className="flex flex-wrap items-center justify-between gap-3 border-t border-[#E0E0E1] pt-3">
+                  <div className="flex flex-wrap items-center gap-4">
+                    <label className="inline-flex items-center gap-2 text-xs font-medium text-[#151515] cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={Number(editingOpp.is_published) === 1}
+                        onChange={(e) => setEditingOpp({...editingOpp, is_published: e.target.checked ? 1 : 0})}
+                      />
+                      <span>Published</span>
+                    </label>
+                    <label className="inline-flex items-center gap-2 text-xs font-medium text-[#151515] cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={Number(editingOpp.is_featured || 0) === 1}
+                        onChange={(e) => setEditingOpp({...editingOpp, is_featured: e.target.checked ? 1 : 0})}
+                      />
+                      <span>Featured</span>
+                    </label>
+                    <label className="inline-flex items-center gap-2 text-xs font-medium text-[#151515] cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={Number(editingOpp.is_archived || 0) === 1}
+                        onChange={(e) => setEditingOpp({...editingOpp, is_archived: e.target.checked ? 1 : 0})}
+                      />
+                      <span>Archived</span>
+                    </label>
+                  </div>
+
+                  <div className="flex items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() => setEditingOpp(null)}
+                      className="rounded-lg border border-[#E0E0E1] px-3.5 py-2 text-xs font-semibold text-[#424248] hover:bg-[#F2F2F2] cursor-pointer"
+                    >
+                      Cancel
+                    </button>
+                    <button
+                      type="submit"
+                      className="rounded-lg bg-[#2B40B6] px-4 py-2 text-xs font-semibold text-white hover:bg-[#0B0B60] cursor-pointer"
+                    >
+                      Save Changes
+                    </button>
+                  </div>
+                </div>
+              </form>
+            </div>
+          )}
+
+          {verifyOppResult && (
+            <div
+              className={`rounded-xl border p-3 text-xs ${
+                verifyOppResult.reachable
+                  ? 'border-emerald-200 bg-emerald-50 text-emerald-950'
+                  : 'border-amber-200 bg-amber-50 text-amber-950'
+              }`}
+            >
+              <strong>Official Link Check (#{verifyOppResult.id}):</strong> {verifyOppResult.message}
+            </div>
+          )}
 
           {/* Opportunities List */}
           <div className="overflow-x-auto rounded-xl border border-[#E0E0E1] bg-white">
-            <div className="border-b border-[#E0E0E1] bg-[#F2F2F2] px-4 py-3">
+            <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#E0E0E1] bg-[#F2F2F2] px-4 py-3">
               <h4 className="font-display text-sm font-semibold text-[#151515]">
                 Scholarships &amp; Opportunities ({oppsList.length})
               </h4>
+              {oppsList.some(
+                (op) => Number(op.is_archived || 0) === 0 && (op.is_expired || op.deadline_status === 'Closed')
+              ) && (
+                <button
+                  type="button"
+                  onClick={async () => {
+                    try {
+                      const res = await authFetch('/api/admin/opportunities/archive-expired', {
+                        method: 'POST',
+                      });
+                      const d = await res.json();
+                      if (!res.ok) return flash(false, d.error || 'Could not archive expired opportunities.');
+                      flash(true, `Archived ${d.archivedCount ?? 0} expired opportunity listing(s).`);
+                      loadLearningAndOpps();
+                      loadDashboard();
+                      onRefreshPublicData();
+                    } catch {
+                      flash(false, 'Network error archiving expired opportunities.');
+                    }
+                  }}
+                  className="inline-flex items-center gap-1 rounded-lg border border-amber-300 bg-amber-50 px-3 py-1.5 text-xs font-semibold text-amber-950 hover:bg-amber-100 cursor-pointer"
+                >
+                  <Archive className="h-3.5 w-3.5" />
+                  <span>
+                    Archive All Expired (
+                    {
+                      oppsList.filter(
+                        (op) => Number(op.is_archived || 0) === 0 && (op.is_expired || op.deadline_status === 'Closed')
+                      ).length
+                    }
+                    )
+                  </span>
+                </button>
+              )}
             </div>
             {oppsList.length === 0 ? (
               <p className="p-5 text-xs text-[#5A5A62]">
-                No scholarships or educational opportunities recorded yet. Verified listings added above appear publicly with automatic deadline expiry tracking.
+                No scholarships or educational opportunities recorded yet. Verified listings added above appear publicly with automatic deadline tracking.
               </p>
             ) : (
               <table className="w-full text-left text-xs">
                 <thead className="border-b border-[#E0E0E1] text-[#5A5A62]">
                   <tr>
                     <th className="p-3">Title &amp; Provider</th>
-                    <th className="p-3">Type</th>
-                    <th className="p-3">Deadline &amp; Verification</th>
+                    <th className="p-3">Category &amp; Level</th>
+                    <th className="p-3">Country &amp; Funding</th>
+                    <th className="p-3">Dates &amp; Status</th>
                     <th className="p-3">Visibility</th>
                     <th className="p-3 text-right">Actions</th>
                   </tr>
@@ -3470,46 +6860,154 @@ const AdminStaffConsole: React.FC<AdminWorkspaceProps> = ({
                 <tbody className="divide-y divide-[#E0E0E1]">
                   {oppsList.map((op) => {
                     const isPub = Number(op.is_published) === 1;
+                    const isFeat = Number(op.is_featured || 0) === 1;
+                    const isArch = Number(op.is_archived || 0) === 1;
+                    const status = op.deadline_status || (op.is_expired ? 'Closed' : 'Open');
                     return (
-                      <tr key={op.id} className="hover:bg-[#F2F2F2]/60">
+                      <tr key={op.id} className={`hover:bg-[#F2F2F2]/60 ${isArch ? 'opacity-65 bg-[#F8FAFC]' : ''}`}>
                         <td className="p-3">
-                          <div className="font-semibold text-[#151515]">{op.title}</div>
+                          <div className="font-semibold text-[#151515]">
+                            {op.title}
+                            {isFeat && (
+                              <span className="ml-2 text-[10px] font-bold uppercase tracking-wide text-[#9A7209]">
+                                ★ Featured
+                              </span>
+                            )}
+                          </div>
                           <div className="text-[#5A5A62]">{op.provider}</div>
-                        </td>
-                        <td className="p-3 text-[#424248]">{op.opportunity_type}</td>
-                        <td className="p-3">
-                          <span className="font-mono text-[#151515]">{op.deadline || 'Rolling'}</span>
-                          {op.is_expired && (
-                            <span className="ml-2 rounded border border-red-200 bg-red-50 px-1.5 py-0.5 text-[10px] font-semibold text-red-700">
-                              Expired
-                            </span>
+                          {op.supporting_document_url && (
+                            <div className="text-[10px] text-[#2B40B6] mt-0.5">
+                              Doc: {op.supporting_document_name || 'Attached PDF'}
+                            </div>
                           )}
-                          <div className="text-[11px] text-[#5A5A62]">{op.verification_status}</div>
                         </td>
-                        <td className="p-3 font-semibold text-[#151515]">{isPub ? 'Published' : 'Hidden'}</td>
-                        <td className="p-3 text-right space-x-2.5 whitespace-nowrap">
+                        <td className="p-3 text-[#424248]">
+                          <div className="font-medium text-[#151515]">{op.scholarship_category || op.opportunity_type}</div>
+                          <div className="text-[11px] text-[#5A5A62]">{op.education_level || 'All Levels'}</div>
+                        </td>
+                        <td className="p-3 text-[#424248]">
+                          <div>
+                            {op.country_region || 'Ghana'} · {op.location_scope || 'Local (Ghana)'}
+                          </div>
+                          <div className="text-[11px] text-[#5A5A62]">
+                            {op.funding_type || op.subject_focus || 'All Subjects / Open'}
+                          </div>
+                        </td>
+                        <td className="p-3">
+                          {op.opening_date && (
+                            <div className="text-[10px] text-[#5A5A62] font-mono tabular-nums">Opens {op.opening_date}</div>
+                          )}
+                          <span className="font-mono text-[#151515] tabular-nums">{op.deadline || 'Rolling'}</span>
+                          <span
+                            className={`ml-2 rounded border px-1.5 py-0.5 text-[10px] font-semibold ${
+                              status === 'Closed'
+                                ? 'border-red-200 bg-red-50 text-red-700'
+                                : status === 'Closing Soon'
+                                  ? 'border-amber-300 bg-amber-50 text-amber-800'
+                                  : status === 'Opening Soon'
+                                    ? 'border-[#2B40B6]/30 bg-[#EEF2FF] text-[#2B40B6]'
+                                    : 'border-emerald-200 bg-emerald-50 text-emerald-700'
+                            }`}
+                          >
+                            {status}
+                          </span>
+                          <div className="text-[11px] text-[#5A5A62]">
+                            {op.verification_status}
+                            {(Number(op.view_count || 0) > 0 || Number(op.click_count || 0) > 0) && (
+                              <span className="ml-1.5 font-mono tabular-nums">
+                                · {Number(op.view_count || 0)}v / {Number(op.click_count || 0)}c
+                              </span>
+                            )}
+                          </div>
+                        </td>
+                        <td className="p-3 font-semibold text-[#151515]">
+                          {isArch ? 'Archived' : isPub ? 'Published' : 'Unpublished'}
+                        </td>
+                        <td className="p-3 text-right space-x-2 whitespace-nowrap">
+                          <button
+                            type="button"
+                            onClick={() => setEditingOpp(op)}
+                            className="inline-flex items-center gap-1 font-medium text-[#0B0B60] hover:underline cursor-pointer"
+                          >
+                            <Edit3 className="h-3.5 w-3.5" /> Edit
+                          </button>
+                          {op.official_link && (
+                            <button
+                              type="button"
+                              disabled={verifyingOppId === op.id}
+                              onClick={() => handleVerifyOpportunityLink(op.id)}
+                              className="font-medium text-emerald-700 hover:underline cursor-pointer disabled:opacity-50"
+                            >
+                              {verifyingOppId === op.id ? 'Checking...' : 'Verify Link'}
+                            </button>
+                          )}
                           <button
                             type="button"
                             onClick={async () => {
-                              const res = await fetch(`/api/admin/opportunities/${op.id}`, {
+                              const res = await authFetch(`/api/admin/opportunities/${op.id}`, {
+                                method: 'PUT',
+                                headers: {'Content-Type': 'application/json'},
+                                body: JSON.stringify({is_featured: isFeat ? 0 : 1}),
+                              });
+                              if (res.ok) {
+                                flash(true, `${op.title} ${isFeat ? 'removed from Featured' : 'marked Featured'}.`);
+                                loadLearningAndOpps();
+                                onRefreshPublicData();
+                              }
+                            }}
+                            className="font-medium text-[#9A7209] hover:underline cursor-pointer"
+                          >
+                            {isFeat ? 'Unfeature' : 'Feature'}
+                          </button>
+                          {status !== 'Closed' && (
+                            <button
+                              type="button"
+                              onClick={() => handleMarkOpportunityExpired(op)}
+                              className="font-medium text-amber-700 hover:underline cursor-pointer"
+                            >
+                              Mark Expired
+                            </button>
+                          )}
+                          <button
+                            type="button"
+                            onClick={async () => {
+                              const res = await authFetch(`/api/admin/opportunities/${op.id}`, {
                                 method: 'PUT',
                                 headers: {'Content-Type': 'application/json'},
                                 body: JSON.stringify({is_published: isPub ? 0 : 1}),
                               });
                               if (res.ok) {
-                                flash(true, `${op.title} ${isPub ? 'hidden' : 'published'}.`);
+                                flash(true, `${op.title} ${isPub ? 'unpublished' : 'published'}.`);
                                 loadLearningAndOpps();
                                 onRefreshPublicData();
                               }
                             }}
                             className="font-medium text-[#2B40B6] hover:underline cursor-pointer"
                           >
-                            {isPub ? 'Hide' : 'Publish'}
+                            {isPub ? 'Unpublish' : 'Publish'}
                           </button>
                           <button
                             type="button"
                             onClick={async () => {
-                              const res = await fetch(`/api/admin/opportunities/${op.id}`, {method: 'DELETE'});
+                              const res = await authFetch(`/api/admin/opportunities/${op.id}`, {
+                                method: 'PUT',
+                                headers: {'Content-Type': 'application/json'},
+                                body: JSON.stringify({is_archived: isArch ? 0 : 1}),
+                              });
+                              if (res.ok) {
+                                flash(true, `${op.title} ${isArch ? 'restored' : 'archived'}.`);
+                                loadLearningAndOpps();
+                                onRefreshPublicData();
+                              }
+                            }}
+                            className="font-medium text-[#424248] hover:underline cursor-pointer"
+                          >
+                            {isArch ? 'Restore' : 'Archive'}
+                          </button>
+                          <button
+                            type="button"
+                            onClick={async () => {
+                              const res = await authFetch(`/api/admin/opportunities/${op.id}`, {method: 'DELETE'});
                               if (res.ok) {
                                 flash(true, 'Opportunity deleted.');
                                 loadLearningAndOpps();
@@ -3585,7 +7083,7 @@ const AdminStaffConsole: React.FC<AdminWorkspaceProps> = ({
                             type="button"
                             disabled={c.status === st}
                             onClick={async () => {
-                              const res = await fetch(`/api/admin/counsellors/${c.id}`, {
+                              const res = await authFetch(`/api/admin/counsellors/${c.id}`, {
                                 method: 'PATCH',
                                 headers: {'Content-Type': 'application/json'},
                                 body: JSON.stringify({status: st}),
@@ -3617,12 +7115,16 @@ const AdminStaffConsole: React.FC<AdminWorkspaceProps> = ({
               <h3 className="font-display text-sm font-semibold text-[#151515]">
                 Counselling Bookings Oversight ({bookingsAdmin.length})
               </h3>
-              <a
-                href="/api/admin/export/bookings.csv"
-                className="inline-flex items-center gap-1.5 rounded-lg border border-[#E0E0E1] bg-white px-3 py-1.5 text-xs font-medium text-[#151515] hover:bg-[#F2F2F2]"
+              <button
+                type="button"
+                onClick={async () => {
+                  const dl = await authDownload('/api/admin/export/bookings.csv', 'edutrust-ghana-bookings.csv');
+                  if (!dl.ok) flash(false, dl.error || 'Could not export CSV.');
+                }}
+                className="inline-flex items-center gap-1.5 rounded-lg border border-[#E0E0E1] bg-white px-3 py-1.5 text-xs font-medium text-[#151515] hover:bg-[#F2F2F2] cursor-pointer"
               >
                 <Download className="h-3.5 w-3.5" /> Export Bookings CSV
-              </a>
+              </button>
             </div>
             {bookingsAdmin.length === 0 ? (
               <p className="p-5 text-xs text-[#5A5A62]">No counselling bookings submitted yet.</p>
@@ -3637,6 +7139,7 @@ const AdminStaffConsole: React.FC<AdminWorkspaceProps> = ({
                     mode: bk.mode === 'Online' ? 'Online' : 'Telephone',
                     status: bk.status,
                     reschedule_reason: bk.reschedule_reason || '',
+                    counsellor_response: bk.counsellor_response || '',
                   };
                   const approvedOnly = counsellorsAdmin.filter((c) => c.status === 'Approved');
                   const selectedCounsellor = approvedOnly.find((c) => String(c.id) === draft.counsellor_id);
@@ -3765,7 +7268,7 @@ const AdminStaffConsole: React.FC<AdminWorkspaceProps> = ({
                         <button
                           type="button"
                           onClick={async () => {
-                            const res = await fetch(`/api/admin/bookings/${bk.id}`, {
+                            const res = await authFetch(`/api/admin/bookings/${bk.id}`, {
                               method: 'PATCH',
                               headers: {'Content-Type': 'application/json'},
                               body: JSON.stringify({
@@ -3776,6 +7279,7 @@ const AdminStaffConsole: React.FC<AdminWorkspaceProps> = ({
                                 mode: draft.mode,
                                 status: draft.status,
                                 reschedule_reason: draft.reschedule_reason,
+                                counsellor_response: draft.counsellor_response,
                               }),
                             });
                             const d = await res.json();
@@ -3788,6 +7292,15 @@ const AdminStaffConsole: React.FC<AdminWorkspaceProps> = ({
                           Save Update
                         </button>
                       </div>
+                      <input
+                        type="text"
+                        value={draft.counsellor_response}
+                        onChange={(e) =>
+                          setBookingDrafts({...bookingDrafts, [bk.id]: {...draft, counsellor_response: e.target.value}})
+                        }
+                        placeholder="Student-facing response / appointment update (visible in student notifications & lookup)..."
+                        className="w-full rounded-lg border border-[#E0E0E1] px-2.5 py-1.5 text-[#151515]"
+                      />
                       {bk.history && bk.history.length > 0 && (
                         <div className="rounded-lg border border-[#E0E0E1] bg-[#F2F2F2]/60 p-2 text-[11px] text-[#424248] space-y-1">
                           <div className="font-semibold text-[#151515]">Audit History</div>
@@ -3821,12 +7334,16 @@ const AdminStaffConsole: React.FC<AdminWorkspaceProps> = ({
           <form onSubmit={handleCreateCandidate} className="rounded-xl border border-[#E0E0E1] bg-white p-6 space-y-4">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <h3 className="font-display text-lg font-semibold text-[#151515]">Add Candidate Record</h3>
-              <a
-                href="/api/admin/export/candidates.csv"
-                className="inline-flex items-center gap-1.5 rounded-lg border border-[#E0E0E1] bg-white px-3 py-1.5 text-xs font-medium text-[#151515] hover:bg-[#F2F2F2]"
+              <button
+                type="button"
+                onClick={async () => {
+                  const dl = await authDownload('/api/admin/export/candidates.csv', 'edutrust-ghana-candidates.csv');
+                  if (!dl.ok) flash(false, dl.error || 'Could not export CSV.');
+                }}
+                className="inline-flex items-center gap-1.5 rounded-lg border border-[#E0E0E1] bg-white px-3 py-1.5 text-xs font-medium text-[#151515] hover:bg-[#F2F2F2] cursor-pointer"
               >
                 <Download className="h-3.5 w-3.5" /> Export Authorised CSV
-              </a>
+              </button>
             </div>
             <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-4">
               <input
@@ -4018,12 +7535,225 @@ const AdminStaffConsole: React.FC<AdminWorkspaceProps> = ({
       )}
 
       {/* 5. ADVERTISING & REVENUE */}
-      {tab === 'ads' && isAdmin && adData && (
+      {tab === 'ads' && !isAdmin && (
+        <div className="rounded-xl border border-amber-200 bg-amber-50 p-6 text-sm text-amber-950">
+          Administrator privileges are required to view and manage Ads &amp; Revenue.
+        </div>
+      )}
+
+      {tab === 'ads' && isAdmin && adsLoading && !adData && (
+        <div className="space-y-4">
+          <div className="grid grid-cols-2 gap-4 sm:grid-cols-3 lg:grid-cols-6">
+            {[1, 2, 3, 4, 5, 6].map((i) => (
+              <div key={i} className="h-24 animate-pulse rounded-xl border border-[#E0E0E1] bg-white p-4" />
+            ))}
+          </div>
+          <div className="h-64 animate-pulse rounded-xl border border-[#E0E0E1] bg-white p-6" />
+        </div>
+      )}
+
+      {tab === 'ads' && isAdmin && adsError && !adData && (
+        <div className="rounded-xl border border-red-200 bg-red-50 p-6 space-y-3 text-sm text-red-900">
+          <div className="font-display text-base font-semibold">Unable to Load Ads &amp; Revenue</div>
+          <p className="text-xs text-red-800">{adsError}</p>
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              onClick={loadAds}
+              className="inline-flex items-center gap-1.5 rounded-lg bg-[#2B40B6] px-4 py-2 text-xs font-semibold text-white hover:bg-[#0B0B60] cursor-pointer"
+            >
+              <RotateCcw className="h-3.5 w-3.5" />
+              Retry Loading Ads &amp; Revenue
+            </button>
+            {adsError.toLowerCase().includes('401') && (
+              <button
+                type="button"
+                onClick={onLogout}
+                className="inline-flex items-center gap-1.5 rounded-lg border border-red-300 bg-white px-4 py-2 text-xs font-semibold text-red-900 hover:bg-red-100 cursor-pointer"
+              >
+                <LogOut className="h-3.5 w-3.5" />
+                Sign In Again
+              </button>
+            )}
+          </div>
+        </div>
+      )}
+
+      {tab === 'ads' && isAdmin && adData && (() => {
+        const todayStr = adData.today || new Date().toISOString().slice(0, 10);
+        const computedSummary = adData.summary || (() => {
+          let activeCount = 0;
+          let scheduledCount = 0;
+          let pendingCount = 0;
+          let pausedCount = 0;
+          let expiredCount = 0;
+          let rejectedCount = 0;
+          let sponsoredSchoolsCount = 0;
+          let totalImpressions = 0;
+          let totalClicks = 0;
+          for (const a of adData.ads) {
+            const st = String(a.approval_status || 'Pending');
+            const sd = String(a.start_date || '');
+            const ed = String(a.end_date || '');
+            totalImpressions += Number(a.impressions_count || 0);
+            totalClicks += Number(a.clicks_count || 0);
+            if (a.school_id != null || String(a.format || '') === 'Sponsored School Profile') {
+              sponsoredSchoolsCount += 1;
+            }
+            if (st === 'Pending') pendingCount += 1;
+            else if (st === 'Paused') pausedCount += 1;
+            else if (st === 'Rejected') rejectedCount += 1;
+            else if (st === 'Expired' || (ed && ed < todayStr)) expiredCount += 1;
+            else if (st === 'Approved' && sd && sd > todayStr) scheduledCount += 1;
+            else if (st === 'Approved') activeCount += 1;
+          }
+          let recordedRevenueGhs = 0;
+          let recordedPaymentsCount = 0;
+          let pendingPaymentsGhs = 0;
+          for (const p of adData.payments) {
+            const pst = String(p.status || '');
+            const amt = Number(p.amount_ghs || 0);
+            if (pst === 'Verified' || pst === 'Recorded') {
+              recordedRevenueGhs += amt;
+              recordedPaymentsCount += 1;
+            } else if (pst === 'Pending') {
+              pendingPaymentsGhs += amt;
+            }
+          }
+          return {
+            totalAds: adData.ads.length,
+            activeCount,
+            scheduledCount,
+            pendingCount,
+            pausedCount,
+            expiredCount,
+            rejectedCount,
+            sponsoredSchoolsCount,
+            totalImpressions,
+            totalClicks,
+            ctrPercent: totalImpressions > 0 ? Number(((totalClicks / totalImpressions) * 100).toFixed(2)) : 0,
+            recordedRevenueGhs: Number(recordedRevenueGhs.toFixed(2)),
+            recordedPaymentsCount,
+            pendingPaymentsGhs: Number(pendingPaymentsGhs.toFixed(2)),
+          };
+        })();
+
+        const filteredAds = adData.ads.filter((a) => {
+          const st = String(a.approval_status || 'Pending');
+          const sd = String(a.start_date || '');
+          const ed = String(a.end_date || '');
+          const isDateExpired = st === 'Expired' || (Boolean(ed) && ed < todayStr);
+          const isCurrentlyLive = st === 'Approved' && (!sd || sd <= todayStr) && (!ed || ed >= todayStr);
+
+          if (adStatusFilter === 'Active' && !isCurrentlyLive) return false;
+          if (adStatusFilter === 'Pending' && st !== 'Pending') return false;
+          if (adStatusFilter === 'Paused' && st !== 'Paused') return false;
+          if (adStatusFilter === 'Expired' && !isDateExpired) return false;
+          if (adStatusFilter === 'Rejected' && st !== 'Rejected') return false;
+          if (
+            adStatusFilter === 'Sponsored' &&
+            a.school_id == null &&
+            String(a.format || '') !== 'Sponsored School Profile'
+          ) {
+            return false;
+          }
+          if (
+            adPlacementFilter !== 'All' &&
+            !extractAdPlacements(a).includes(adPlacementFilter)
+          ) {
+            return false;
+          }
+          const q = adSearch.trim().toLowerCase();
+          if (q) {
+            const hay = `${String(a.title || '')} ${String(a.advertiser_name || '')} ${String(a.school_name || '')} ${String(a.format || '')}`.toLowerCase();
+            if (!hay.includes(q)) return false;
+          }
+          return true;
+        });
+
+        const placementOptions = Array.from(
+          new Set([
+            ...AD_PLACEMENT_OPTIONS.map((o) => o.value),
+            ...adData.ads.flatMap((a) => extractAdPlacements(a)),
+          ])
+        );
+
+        return (
         <div className="space-y-6">
+          {adsError && (
+            <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-red-200 bg-red-50 px-4 py-3 text-xs text-red-900">
+              <span>{adsError}</span>
+              <button
+                type="button"
+                onClick={loadAds}
+                className="font-semibold text-[#2B40B6] hover:underline cursor-pointer"
+              >
+                Retry Refresh
+              </button>
+            </div>
+          )}
+
+          {/* KPI Summary Strip (Strictly Real Database Aggregates) */}
+          <div className="grid grid-cols-2 gap-4 sm:grid-cols-3 lg:grid-cols-6">
+            <div className="rounded-xl border border-[#E0E0E1] bg-white p-4">
+              <div className="text-xs text-[#5A5A62]">Total Advertisements</div>
+              <div className="mt-1 font-mono text-2xl font-bold text-[#0B0B60] tabular-nums">
+                {computedSummary.totalAds}
+              </div>
+              <div className="mt-0.5 text-[11px] text-[#5A5A62] tabular-nums">
+                {computedSummary.sponsoredSchoolsCount} sponsored school link(s)
+              </div>
+            </div>
+            <div className="rounded-xl border border-[#E0E0E1] bg-white p-4">
+              <div className="text-xs text-[#5A5A62]">Active Campaigns</div>
+              <div className="mt-1 font-mono text-2xl font-bold text-emerald-700 tabular-nums">
+                {computedSummary.activeCount}
+              </div>
+              <div className="mt-0.5 text-[11px] text-[#5A5A62] tabular-nums">
+                {computedSummary.scheduledCount} scheduled upcoming
+              </div>
+            </div>
+            <div className="rounded-xl border border-[#E0E0E1] bg-white p-4">
+              <div className="text-xs text-[#5A5A62]">Pending / Paused</div>
+              <div className="mt-1 font-mono text-2xl font-bold text-amber-700 tabular-nums">
+                {computedSummary.pendingCount} / {computedSummary.pausedCount}
+              </div>
+              <div className="mt-0.5 text-[11px] text-[#5A5A62] tabular-nums">
+                {computedSummary.pendingCount} pending · {computedSummary.pausedCount} paused
+              </div>
+            </div>
+            <div className="rounded-xl border border-[#E0E0E1] bg-white p-4">
+              <div className="text-xs text-[#5A5A62]">Expired / Rejected</div>
+              <div className="mt-1 font-mono text-2xl font-bold text-[#424248] tabular-nums">
+                {computedSummary.expiredCount} / {computedSummary.rejectedCount}
+              </div>
+              <div className="mt-0.5 text-[11px] text-[#5A5A62]">By status or end date</div>
+            </div>
+            <div className="rounded-xl border border-[#E0E0E1] bg-white p-4">
+              <div className="text-xs text-[#5A5A62]">Impressions &amp; Clicks</div>
+              <div className="mt-1 font-mono text-xl font-bold text-[#2B40B6] tabular-nums">
+                {computedSummary.totalImpressions.toLocaleString()} / {computedSummary.totalClicks.toLocaleString()}
+              </div>
+              <div className="mt-0.5 font-mono text-[11px] text-[#5A5A62] tabular-nums">
+                CTR: {computedSummary.ctrPercent.toFixed(2)}%
+              </div>
+            </div>
+            <div className="rounded-xl border border-[#E0E0E1] bg-white p-4">
+              <div className="text-xs text-[#5A5A62]">Recorded Revenue</div>
+              <div className="mt-1 font-mono text-xl font-bold text-emerald-700 tabular-nums">
+                GHS {Number(computedSummary.recordedRevenueGhs).toFixed(2)}
+              </div>
+              <div className="mt-0.5 text-[11px] text-[#5A5A62] tabular-nums">
+                {computedSummary.recordedPaymentsCount} recorded payment(s)
+              </div>
+            </div>
+          </div>
+
           {adData.gatewayConfig && (
             <div className="rounded-xl border border-[#E0E0E1] bg-white p-4 text-xs text-[#424248] flex flex-wrap items-center justify-between gap-3">
               <div>
-                <strong className="text-[#151515]">Payment Gateway Verification Status:</strong> Manual receipt recording is active. Automated external webhooks verify only when server secret environment keys are configured.
+                <strong className="text-[#151515]">Sponsored Content &amp; Billing Policy:</strong> All placements render with an explicit{' '}
+                <span className="font-semibold text-[#2B40B6]">Sponsored</span> disclosure. Revenue totals reflect strictly recorded/verified billing transactions in the ledger below.
               </div>
               <div className="flex flex-wrap gap-3 font-mono text-[11px]">
                 <span className={adData.gatewayConfig.paystackConfigured ? 'text-emerald-700 font-semibold' : 'text-[#5A5A62]'}>
@@ -4067,14 +7797,14 @@ const AdminStaffConsole: React.FC<AdminWorkspaceProps> = ({
                 )}
                 <input
                   required
-                  placeholder="Advertiser Name"
+                  placeholder="Advertiser Name *"
                   value={newAd.advertiser_name}
                   onChange={(e) => setNewAd({...newAd, advertiser_name: e.target.value})}
                   className="rounded-lg border border-[#E0E0E1] bg-white px-3 py-2 text-xs text-[#151515] focus:border-[#2B40B6] focus:outline-none"
                 />
                 <input
                   required
-                  placeholder="Campaign Title"
+                  placeholder="Campaign Title *"
                   value={newAd.title}
                   onChange={(e) => setNewAd({...newAd, title: e.target.value})}
                   className="rounded-lg border border-[#E0E0E1] bg-white px-3 py-2 text-xs text-[#151515] focus:border-[#2B40B6] focus:outline-none"
@@ -4089,28 +7819,22 @@ const AdminStaffConsole: React.FC<AdminWorkspaceProps> = ({
                   <option value="Sponsored School Profile">Sponsored School Profile</option>
                   <option value="Admission Announcement">Admission Announcement</option>
                   <option value="Open-Day Promotion">Open-Day Promotion</option>
+                  <option value="Sponsored Programme">Sponsored Programme</option>
                   <option value="Product Promotion">Educational Product Promotion</option>
+                  <option value="Advertiser Listing">Advertiser Listing</option>
                 </select>
-                <select
-                  aria-label="Campaign placement"
-                  value={newAd.placement}
-                  onChange={(e) => setNewAd({...newAd, placement: e.target.value})}
-                  className="rounded-lg border border-[#E0E0E1] bg-white px-3 py-2 text-xs text-[#151515] focus:border-[#2B40B6] focus:outline-none"
-                >
-                  <option value="School Directory">School Directory</option>
-                  <option value="Programme Guide">Programme Guide</option>
-                  <option value="STEM">STEM</option>
-                  <option value="TVET">TVET</option>
-                  <option value="Admission Prospectus">Admission Prospectus</option>
-                  <option value="Career Guidance">Career Guidance</option>
-                </select>
+                <PlacementMultiSelect
+                  idPrefix="create-ad-placement"
+                  selected={newAd.placements}
+                  onChange={(placements) => setNewAd({...newAd, placements})}
+                />
                 <select
                   aria-label="Sponsored school promotion link"
                   value={newAd.school_id}
                   onChange={(e) => setNewAd({...newAd, school_id: e.target.value})}
-                  className="sm:col-span-2 rounded-lg border border-[#E0E0E1] bg-white px-3 py-2 text-xs text-[#151515] focus:border-[#2B40B6] focus:outline-none"
+                  className="rounded-lg border border-[#E0E0E1] bg-white px-3 py-2 text-xs text-[#151515] focus:border-[#2B40B6] focus:outline-none"
                 >
-                  <option value="">Link to School (Optional — for Sponsored School Promotions)</option>
+                  <option value="">Link Sponsored Institution (Optional)...</option>
                   {schools
                     .filter((s) => !s.is_archived)
                     .map((s) => (
@@ -4118,6 +7842,16 @@ const AdminStaffConsole: React.FC<AdminWorkspaceProps> = ({
                         {s.name} ({s.region})
                       </option>
                     ))}
+                </select>
+                <select
+                  aria-label="Initial campaign status"
+                  value={newAd.approval_status}
+                  onChange={(e) => setNewAd({...newAd, approval_status: e.target.value})}
+                  className="rounded-lg border border-[#E0E0E1] bg-white px-3 py-2 text-xs text-[#151515] focus:border-[#2B40B6] focus:outline-none"
+                >
+                  <option value="Approved">Status: Approved (Active if in dates)</option>
+                  <option value="Pending">Status: Pending Review</option>
+                  <option value="Paused">Status: Paused</option>
                 </select>
                 <div>
                   <label className="block text-[11px] font-medium text-[#5A5A62] mb-0.5">Start Date *</label>
@@ -4141,23 +7875,26 @@ const AdminStaffConsole: React.FC<AdminWorkspaceProps> = ({
                 </div>
                 <input
                   type="number"
-                  placeholder="Fee (GHS)"
+                  min="0"
+                  step="0.01"
+                  placeholder="Agreed Campaign Fee (GHS)"
                   value={newAd.fee_ghs}
                   onChange={(e) => setNewAd({...newAd, fee_ghs: e.target.value})}
                   className="rounded-lg border border-[#E0E0E1] bg-white px-3 py-2 text-xs text-[#151515] tabular-nums focus:border-[#2B40B6] focus:outline-none"
                 />
                 <input
                   required
-                  placeholder="Destination URL (https://...) or #section"
+                  type="url"
+                  placeholder="Destination URL (https://... or http://...)"
                   value={newAd.destination_url}
                   onChange={(e) => setNewAd({...newAd, destination_url: e.target.value})}
                   className="rounded-lg border border-[#E0E0E1] bg-white px-3 py-2 text-xs text-[#151515] focus:border-[#2B40B6] focus:outline-none"
                 />
-                <div className="sm:col-span-2 rounded-lg border border-[#E0E0E1] bg-[#F2F2F2] p-2.5">
+                <div className="sm:col-span-2 rounded-lg border border-[#E0E0E1] bg-[#F2F2F2] p-2.5 space-y-2">
                   <label className="block text-[11px] font-medium text-[#151515]">
                     Upload Banner / Material Image (PNG, JPG, WEBP) or Paste URL
                   </label>
-                  <div className="mt-1.5 flex flex-wrap items-center gap-2">
+                  <div className="flex flex-wrap items-center gap-2">
                     <input
                       type="file"
                       accept=".png,.jpg,.jpeg,.webp"
@@ -4171,6 +7908,23 @@ const AdminStaffConsole: React.FC<AdminWorkspaceProps> = ({
                       className="flex-1 min-w-[180px] rounded-lg border border-[#E0E0E1] bg-white px-2.5 py-1 text-xs text-[#151515] focus:border-[#2B40B6] focus:outline-none"
                     />
                   </div>
+                  {sanitizeExternalUrl(newAd.banner_url, false, true) && (
+                    <div className="flex items-center gap-3 pt-1">
+                      <img
+                        src={sanitizeExternalUrl(newAd.banner_url, false, true) || undefined}
+                        alt="Banner preview"
+                        referrerPolicy="no-referrer"
+                        className="h-12 w-20 rounded border border-[#E0E0E1] bg-white object-cover"
+                      />
+                      <button
+                        type="button"
+                        onClick={() => setNewAd({...newAd, banner_url: ''})}
+                        className="text-[11px] font-medium text-red-700 hover:underline cursor-pointer"
+                      >
+                        Remove Banner
+                      </button>
+                    </div>
+                  )}
                 </div>
               </div>
               <textarea
@@ -4191,14 +7945,23 @@ const AdminStaffConsole: React.FC<AdminWorkspaceProps> = ({
 
             <form onSubmit={handleRecordPayment} className="rounded-xl border border-[#E0E0E1] bg-white p-6 lg:col-span-6 space-y-3">
               <div className="flex flex-wrap items-center justify-between gap-2">
-                <h3 className="font-display text-lg font-semibold text-[#151515]">Record Payment & Revenue Exports</h3>
+                <div>
+                  <h3 className="font-display text-lg font-semibold text-[#151515]">Record Payment &amp; Revenue Exports</h3>
+                  <p className="text-[11px] text-[#5A5A62]">
+                    Record actual received campaign payments or export performance &amp; billing reports.
+                  </p>
+                </div>
                 <div className="flex gap-2">
-                  <a
-                    href="/api/admin/export/ad-revenue.csv"
-                    className="inline-flex items-center gap-1 rounded-lg border border-[#E0E0E1] bg-white px-2.5 py-1.5 text-xs font-medium text-[#151515] hover:bg-[#F2F2F2]"
+                  <button
+                    type="button"
+                    onClick={async () => {
+                      const dl = await authDownload('/api/admin/export/ad-revenue.csv', 'edutrust-ghana-ad-revenue.csv');
+                      if (!dl.ok) flash(false, dl.error || 'Could not export CSV.');
+                    }}
+                    className="inline-flex items-center gap-1 rounded-lg border border-[#E0E0E1] bg-white px-2.5 py-1.5 text-xs font-medium text-[#151515] hover:bg-[#F2F2F2] cursor-pointer"
                   >
                     <Download className="h-3.5 w-3.5" /> CSV
-                  </a>
+                  </button>
                   <button
                     type="button"
                     onClick={exportRevenuePdf}
@@ -4211,6 +7974,7 @@ const AdminStaffConsole: React.FC<AdminWorkspaceProps> = ({
               <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
                 <select
                   required
+                  aria-label="Campaign for payment"
                   value={newPay.advertisement_id}
                   onChange={(e) => setNewPay({...newPay, advertisement_id: e.target.value})}
                   className="rounded-lg border border-[#E0E0E1] bg-white px-3 py-2 text-xs text-[#151515] focus:border-[#2B40B6] focus:outline-none"
@@ -4223,6 +7987,7 @@ const AdminStaffConsole: React.FC<AdminWorkspaceProps> = ({
                   ))}
                 </select>
                 <select
+                  aria-label="Payment provider"
                   value={newPay.provider}
                   onChange={(e) => setNewPay({...newPay, provider: e.target.value})}
                   className="rounded-lg border border-[#E0E0E1] bg-white px-3 py-2 text-xs text-[#151515] focus:border-[#2B40B6] focus:outline-none"
@@ -4234,7 +7999,7 @@ const AdminStaffConsole: React.FC<AdminWorkspaceProps> = ({
                 </select>
                 <input
                   required
-                  placeholder="Receipt / Transaction Ref"
+                  placeholder="Receipt / Transaction Ref *"
                   value={newPay.reference}
                   onChange={(e) => setNewPay({...newPay, reference: e.target.value})}
                   className="rounded-lg border border-[#E0E0E1] bg-white px-3 py-2 text-xs text-[#151515] focus:border-[#2B40B6] focus:outline-none"
@@ -4242,11 +8007,18 @@ const AdminStaffConsole: React.FC<AdminWorkspaceProps> = ({
                 <input
                   required
                   type="number"
+                  min="0.01"
                   step="0.01"
-                  placeholder="Amount (GHS)"
+                  placeholder="Amount (GHS) *"
                   value={newPay.amount_ghs}
                   onChange={(e) => setNewPay({...newPay, amount_ghs: e.target.value})}
                   className="rounded-lg border border-[#E0E0E1] bg-white px-3 py-2 text-xs text-[#151515] tabular-nums focus:border-[#2B40B6] focus:outline-none"
+                />
+                <input
+                  placeholder="Billing / invoice notes (optional)"
+                  value={newPay.notes}
+                  onChange={(e) => setNewPay({...newPay, notes: e.target.value})}
+                  className="sm:col-span-2 rounded-lg border border-[#E0E0E1] bg-white px-3 py-2 text-xs text-[#151515] focus:border-[#2B40B6] focus:outline-none"
                 />
               </div>
               <button
@@ -4255,108 +8027,451 @@ const AdminStaffConsole: React.FC<AdminWorkspaceProps> = ({
               >
                 Record Payment
               </button>
+              <div className="rounded-lg border border-[#E0E0E1] bg-[#F2F2F2] p-3 text-xs flex flex-wrap items-center justify-between gap-2">
+                <span className="text-[#424248]">
+                  Recorded Revenue ({computedSummary.recordedPaymentsCount} receipt{computedSummary.recordedPaymentsCount === 1 ? '' : 's'}):
+                </span>
+                <span className="font-mono font-bold text-emerald-700 tabular-nums">
+                  GHS {Number(computedSummary.recordedRevenueGhs).toFixed(2)}
+                </span>
+              </div>
+              {computedSummary.pendingPaymentsGhs > 0 && (
+                <div className="text-[11px] text-[#5A5A62] tabular-nums">
+                  Unconfirmed Gateway Intents (Pending Webhook): GHS {Number(computedSummary.pendingPaymentsGhs).toFixed(2)}
+                </div>
+              )}
             </form>
           </div>
 
+          {/* Campaigns Management & Filter Bar */}
           <div className="overflow-x-auto rounded-xl border border-[#E0E0E1] bg-white">
-            <div className="border-b border-[#E0E0E1] bg-[#F2F2F2] px-4 py-3">
-              <h4 className="font-display text-sm font-semibold text-[#151515]">Active & Submitted Campaigns</h4>
+            <div className="border-b border-[#E0E0E1] bg-[#F2F2F2] px-4 py-3 space-y-3">
+              <div className="flex flex-wrap items-center justify-between gap-3">
+                <div>
+                  <h4 className="font-display text-sm font-semibold text-[#151515]">
+                    Advertisements &amp; Sponsored Institution Campaigns ({filteredAds.length} of {adData.ads.length})
+                  </h4>
+                  <p className="text-[11px] text-[#5A5A62]">
+                    Create, activate, pause, edit, or delete campaigns. Impressions and clicks come from real public events.
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={loadAds}
+                  className="inline-flex items-center gap-1 rounded-lg border border-[#E0E0E1] bg-white px-2.5 py-1.5 text-xs font-medium text-[#151515] hover:bg-[#F2F2F2] cursor-pointer"
+                >
+                  <RotateCcw className="h-3.5 w-3.5" />
+                  Refresh
+                </button>
+              </div>
+              <div className="flex flex-wrap items-center gap-2">
+                <div className="flex flex-wrap items-center gap-1 rounded-lg border border-[#E0E0E1] bg-white p-1">
+                  {(['All', 'Active', 'Pending', 'Paused', 'Expired', 'Rejected', 'Sponsored'] as const).map((st) => (
+                    <button
+                      key={st}
+                      type="button"
+                      onClick={() => setAdStatusFilter(st)}
+                      className={`rounded-md px-2.5 py-1 text-[11px] font-semibold whitespace-nowrap cursor-pointer ${
+                        adStatusFilter === st
+                          ? 'bg-[#2B40B6] text-white'
+                          : 'text-[#424248] hover:bg-[#F2F2F2]'
+                      }`}
+                    >
+                      {st === 'Sponsored' ? 'Sponsored Schools' : st}
+                    </button>
+                  ))}
+                </div>
+                <select
+                  aria-label="Filter by placement"
+                  value={adPlacementFilter}
+                  onChange={(e) => setAdPlacementFilter(e.target.value)}
+                  className="rounded-lg border border-[#E0E0E1] bg-white px-2.5 py-1.5 text-xs text-[#151515] focus:border-[#2B40B6] focus:outline-none"
+                >
+                  <option value="All">All Placements</option>
+                  {placementOptions.map((pl) => (
+                    <option key={pl} value={pl}>
+                      {formatPlacementLabel(pl)}
+                    </option>
+                  ))}
+                </select>
+                <div className="relative flex-1 min-w-[200px]">
+                  <Search className="pointer-events-none absolute left-2.5 top-2 h-3.5 w-3.5 text-[#5A5A62]" />
+                  <input
+                    type="search"
+                    placeholder="Search advertiser, campaign title, or school..."
+                    value={adSearch}
+                    onChange={(e) => setAdSearch(e.target.value)}
+                    className="w-full rounded-lg border border-[#E0E0E1] bg-white pl-8 pr-3 py-1.5 text-xs text-[#151515] focus:border-[#2B40B6] focus:outline-none"
+                  />
+                </div>
+              </div>
             </div>
-            <table className="w-full text-left text-xs">
-              <thead className="border-b border-[#E0E0E1] text-[#5A5A62]">
-                <tr>
-                  <th className="p-3">Advertiser</th>
-                  <th className="p-3">Title & Placement</th>
-                  <th className="p-3">Impressions / Clicks</th>
-                  <th className="p-3">Status</th>
-                  <th className="p-3 text-right">Moderation</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-[#E0E0E1]">
-                {adData.ads.map((a) => {
-                  const aid = Number(a.id);
-                  return (
-                    <tr key={String(a.id)} className="hover:bg-[#F2F2F2]/70">
-                      <td className="p-3 font-medium text-[#151515]">{String(a.advertiser_name)}</td>
-                      <td className="p-3">
-                        <div className="font-medium text-[#151515]">{String(a.title)}</div>
-                        <div className="text-[#5A5A62]">
-                          {String(a.placement)} · GHS {Number(a.fee_ghs).toFixed(2)}
-                        </div>
-                      </td>
-                      <td className="p-3 font-mono tabular-nums text-[#424248]">
-                        {String(a.impressions_count)} / {String(a.clicks_count)}
-                      </td>
-                      <td className="p-3 font-semibold text-[#151515]">{String(a.approval_status)}</td>
-                      <td className="p-3 text-right space-x-2 whitespace-nowrap">
-                        <button
-                          type="button"
-                          onClick={() => handleAdStatus(aid, 'Approved')}
-                          className="font-medium text-[#2B40B6] hover:text-[#0B0B60] hover:underline cursor-pointer"
-                        >
-                          Approve
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => handleAdStatus(aid, 'Paused')}
-                          className="text-amber-700 hover:underline cursor-pointer"
-                        >
-                          Pause
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => handleAdStatus(aid, 'Rejected')}
-                          className="text-red-700 hover:underline cursor-pointer"
-                        >
-                          Reject
-                        </button>
-                        {confirmDeleteAdId === aid ? (
-                          <span className="inline-flex items-center gap-1 ml-1">
-                            <button
-                              type="button"
-                              onClick={() => handleDeleteAd(aid)}
-                              className="font-semibold text-red-700 hover:underline cursor-pointer"
-                            >
-                              Confirm Delete
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() => setConfirmDeleteAdId(null)}
-                              className="text-[#5A5A62] hover:underline cursor-pointer"
-                            >
-                              Cancel
-                            </button>
+
+            {filteredAds.length === 0 ? (
+              <div className="p-6 text-center text-xs text-[#5A5A62]">
+                {adData.ads.length === 0
+                  ? 'No advertisements created yet. Use the form above to publish your first sponsored campaign.'
+                  : 'No campaigns match the current status, placement, or search filters.'}
+              </div>
+            ) : (
+              <table className="w-full text-left text-xs">
+                <thead className="border-b border-[#E0E0E1] text-[#5A5A62]">
+                  <tr>
+                    <th className="p-3">Banner &amp; Advertiser</th>
+                    <th className="p-3">Campaign, Placement &amp; Dates</th>
+                    <th className="p-3 text-right">Impressions / Clicks / CTR</th>
+                    <th className="p-3">Status</th>
+                    <th className="p-3 text-right">Moderation &amp; Edit</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-[#E0E0E1]">
+                  {filteredAds.map((a) => {
+                    const aid = Number(a.id);
+                    const imp = Number(a.impressions_count || 0);
+                    const clk = Number(a.clicks_count || 0);
+                    const ctr = imp > 0 ? ((clk / imp) * 100).toFixed(2) : '0.00';
+                    const bannerUrl = sanitizeExternalUrl(String(a.banner_url || ''), false, true);
+                    const approvalStatus = String(a.approval_status || 'Pending');
+                    const sd = String(a.start_date || '');
+                    const ed = String(a.end_date || '');
+                    const windowNote =
+                      approvalStatus === 'Approved' && sd && sd > todayStr
+                        ? 'Scheduled'
+                        : approvalStatus === 'Approved' && ed && ed < todayStr
+                          ? 'Window Ended'
+                          : approvalStatus === 'Approved'
+                            ? 'Live Now'
+                            : null;
+                    return (
+                      <tr key={String(a.id)} className="hover:bg-[#F2F2F2]/70">
+                        <td className="p-3">
+                          <div className="flex items-start gap-2.5">
+                            {bannerUrl && (
+                              <img
+                                src={bannerUrl}
+                                alt={`${String(a.title)} banner`}
+                                referrerPolicy="no-referrer"
+                                className="h-10 w-16 shrink-0 rounded border border-[#E0E0E1] bg-[#F2F2F2] object-cover"
+                              />
+                            )}
+                            <div>
+                              <div className="font-medium text-[#151515]">{String(a.advertiser_name)}</div>
+                              <div className="text-[11px] text-[#5A5A62]">
+                                {String(a.format)} · <span className="font-semibold text-[#2B40B6]">Sponsored</span>
+                              </div>
+                              {Boolean(a.school_name) && (
+                                <div className="text-[11px] font-medium text-[#0B0B60]">
+                                  School: {String(a.school_name)}
+                                </div>
+                              )}
+                            </div>
+                          </div>
+                        </td>
+                        <td className="p-3">
+                          <div className="font-medium text-[#151515]">{String(a.title)}</div>
+                          <div className="text-[#5A5A62]">
+                            {extractAdPlacements(a).map(formatPlacementLabel).join(', ')} · Fee GHS{' '}
+                            {Number(a.fee_ghs || 0).toFixed(2)}
+                          </div>
+                          <div className="font-mono text-[11px] text-[#5A5A62] tabular-nums">
+                            {sd} → {ed}
+                            {windowNote ? ` (${windowNote})` : ''}
+                          </div>
+                        </td>
+                        <td className="p-3 text-right font-mono tabular-nums text-[#424248]">
+                          {imp.toLocaleString()} / {clk.toLocaleString()}{' '}
+                          <span className="font-semibold text-[#2B40B6]">({ctr}%)</span>
+                        </td>
+                        <td className="p-3">
+                          <span
+                            className={`font-semibold ${
+                              approvalStatus === 'Approved' && windowNote === 'Live Now'
+                                ? 'text-emerald-700'
+                                : approvalStatus === 'Paused' || approvalStatus === 'Pending'
+                                  ? 'text-amber-700'
+                                  : approvalStatus === 'Rejected'
+                                    ? 'text-red-700'
+                                    : 'text-[#5A5A62]'
+                            }`}
+                          >
+                            {approvalStatus}
                           </span>
-                        ) : (
+                        </td>
+                        <td className="p-3 text-right space-x-2 whitespace-nowrap">
                           <button
                             type="button"
-                            onClick={() => setConfirmDeleteAdId(aid)}
-                            className="inline-flex items-center gap-0.5 text-[#5A5A62] hover:text-red-700 cursor-pointer"
+                            onClick={() =>
+                              setEditingAd({
+                                id: aid,
+                                advertiser_id: a.advertiser_id ? String(a.advertiser_id) : '',
+                                advertiser_name: String(a.advertiser_name || ''),
+                                title: String(a.title || ''),
+                                description: String(a.description || ''),
+                                format: String(a.format || 'Educational Banner'),
+                                category: String(a.category || 'Education'),
+                                placements: extractAdPlacements(a),
+                                destination_url: String(a.destination_url || 'https://'),
+                                banner_url: String(a.banner_url || ''),
+                                school_id: a.school_id ? String(a.school_id) : '',
+                                start_date: sd || new Date().toISOString().slice(0, 10),
+                                end_date: ed || `${new Date().getFullYear() + 1}-12-31`,
+                                fee_ghs: String(a.fee_ghs ?? '0'),
+                                approval_status: approvalStatus,
+                              })
+                            }
+                            className="inline-flex items-center gap-0.5 font-medium text-[#0B0B60] hover:underline cursor-pointer"
                           >
-                            <Trash2 className="h-3.5 w-3.5" />
+                            <Edit3 className="h-3.5 w-3.5" /> Edit
                           </button>
-                        )}
-                      </td>
-                    </tr>
-                  );
-                })}
-              </tbody>
-            </table>
+                          {approvalStatus !== 'Approved' && (
+                            <button
+                              type="button"
+                              onClick={() => handleAdStatus(aid, 'Approved')}
+                              className="font-medium text-[#2B40B6] hover:text-[#0B0B60] hover:underline cursor-pointer"
+                            >
+                              Activate
+                            </button>
+                          )}
+                          {approvalStatus !== 'Paused' && (
+                            <button
+                              type="button"
+                              onClick={() => handleAdStatus(aid, 'Paused')}
+                              className="text-amber-700 hover:underline cursor-pointer"
+                            >
+                              Pause
+                            </button>
+                          )}
+                          {approvalStatus !== 'Expired' && (
+                            <button
+                              type="button"
+                              onClick={() => handleAdStatus(aid, 'Expired')}
+                              className="text-[#5A5A62] hover:underline cursor-pointer"
+                            >
+                              Expire
+                            </button>
+                          )}
+                          {approvalStatus !== 'Rejected' && (
+                            <button
+                              type="button"
+                              onClick={() => handleAdStatus(aid, 'Rejected')}
+                              className="text-red-700 hover:underline cursor-pointer"
+                            >
+                              Reject
+                            </button>
+                          )}
+                          {confirmDeleteAdId === aid ? (
+                            <span className="inline-flex items-center gap-1 ml-1">
+                              <button
+                                type="button"
+                                onClick={() => handleDeleteAd(aid)}
+                                className="font-semibold text-red-700 hover:underline cursor-pointer"
+                              >
+                                Confirm Delete
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => setConfirmDeleteAdId(null)}
+                                className="text-[#5A5A62] hover:underline cursor-pointer"
+                              >
+                                Cancel
+                              </button>
+                            </span>
+                          ) : (
+                            <button
+                              type="button"
+                              aria-label={`Delete advertisement ${String(a.title)}`}
+                              onClick={() => setConfirmDeleteAdId(aid)}
+                              className="inline-flex items-center gap-0.5 text-[#5A5A62] hover:text-red-700 cursor-pointer"
+                            >
+                              <Trash2 className="h-3.5 w-3.5" />
+                            </button>
+                          )}
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            )}
           </div>
 
-          {/* Payments Ledger */}
-          {adData.payments.length > 0 && (
-            <div className="overflow-x-auto rounded-xl border border-[#E0E0E1] bg-white">
+          {/* Campaign Performance Report by Placement */}
+          <div className="grid grid-cols-1 gap-6 lg:grid-cols-12">
+            <div className="overflow-x-auto rounded-xl border border-[#E0E0E1] bg-white lg:col-span-6">
               <div className="border-b border-[#E0E0E1] bg-[#F2F2F2] px-4 py-3">
-                <h4 className="font-display text-sm font-semibold text-[#151515]">Recorded Advertising Payments</h4>
+                <h4 className="font-display text-sm font-semibold text-[#151515]">
+                  Campaign Performance Report by Placement
+                </h4>
+                <p className="text-[11px] text-[#5A5A62]">
+                  Aggregated directly from real recorded impression and click events.
+                </p>
               </div>
+              {!adData.placementBreakdown || adData.placementBreakdown.length === 0 ? (
+                <p className="p-4 text-xs text-[#5A5A62]">No placement performance records available yet.</p>
+              ) : (
+                <table className="w-full text-left text-xs">
+                  <thead className="border-b border-[#E0E0E1] text-[#5A5A62]">
+                    <tr>
+                      <th className="p-3">Placement</th>
+                      <th className="p-3 text-right">Campaigns (Live)</th>
+                      <th className="p-3 text-right">Impressions</th>
+                      <th className="p-3 text-right">Clicks</th>
+                      <th className="p-3 text-right">CTR</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-[#E0E0E1]">
+                    {adData.placementBreakdown.map((row) => (
+                      <tr key={row.placement} className="hover:bg-[#F2F2F2]/60">
+                        <td className="p-3 font-medium text-[#151515]">
+                          {formatPlacementLabel(row.placement)}
+                        </td>
+                        <td className="p-3 text-right font-mono tabular-nums text-[#424248]">
+                          {row.campaigns} ({row.active})
+                        </td>
+                        <td className="p-3 text-right font-mono tabular-nums text-[#151515]">
+                          {row.impressions.toLocaleString()}
+                        </td>
+                        <td className="p-3 text-right font-mono tabular-nums text-[#151515]">
+                          {row.clicks.toLocaleString()}
+                        </td>
+                        <td className="p-3 text-right font-mono tabular-nums font-semibold text-[#2B40B6]">
+                          {Number(row.ctrPercent).toFixed(2)}%
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              )}
+            </div>
+
+            {/* Sponsored Institution Listings Summary */}
+            <div className="rounded-xl border border-[#E0E0E1] bg-white lg:col-span-6 flex flex-col">
+              <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#E0E0E1] bg-[#F2F2F2] px-4 py-3">
+                <div>
+                  <h4 className="font-display text-sm font-semibold text-[#151515]">
+                    Sponsored Institution Listings ({computedSummary.sponsoredSchoolsCount})
+                  </h4>
+                  <p className="text-[11px] text-[#5A5A62]">
+                    Institutions linked to sponsored campaigns carry an explicit Sponsored label in the directory.
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setTab('schools');
+                    setAdminFeaturedOnly(true);
+                  }}
+                  className="rounded-lg border border-[#2B40B6] bg-white px-2.5 py-1 text-[11px] font-semibold text-[#2B40B6] hover:bg-[#2B40B6] hover:text-white cursor-pointer"
+                >
+                  Featured Schools
+                </button>
+              </div>
+              <div className="p-4 space-y-2 text-xs flex-1">
+                {adData.ads.filter(
+                  (a) => a.school_id != null || String(a.format || '') === 'Sponsored School Profile'
+                ).length === 0 ? (
+                  <p className="text-[#5A5A62]">
+                    No sponsored institution campaigns linked yet. Select a school in the Create Campaign or Edit Campaign form to sponsor an institution profile.
+                  </p>
+                ) : (
+                  <div className="divide-y divide-[#E0E0E1]">
+                    {adData.ads
+                      .filter((a) => a.school_id != null || String(a.format || '') === 'Sponsored School Profile')
+                      .slice(0, 6)
+                      .map((sa) => {
+                        const said = Number(sa.id);
+                        const saStatus = String(sa.approval_status || 'Pending');
+                        return (
+                          <div key={String(sa.id)} className="flex flex-wrap items-center justify-between gap-2 py-2">
+                            <div className="min-w-0">
+                              <div className="font-semibold text-[#151515] truncate">
+                                {sa.school_name ? String(sa.school_name) : String(sa.title)}
+                              </div>
+                              <div className="text-[11px] text-[#5A5A62] truncate">
+                                Sponsored · {String(sa.advertiser_name)} · {String(sa.start_date)} → {String(sa.end_date)}
+                              </div>
+                            </div>
+                            <div className="flex items-center gap-2 shrink-0">
+                              <span className="font-semibold text-[#2B40B6]">{saStatus}</span>
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  setEditingAd({
+                                    id: said,
+                                    advertiser_id: sa.advertiser_id ? String(sa.advertiser_id) : '',
+                                    advertiser_name: String(sa.advertiser_name || ''),
+                                    title: String(sa.title || ''),
+                                    description: String(sa.description || ''),
+                                    format: String(sa.format || 'Sponsored School Profile'),
+                                    category: String(sa.category || 'Education'),
+                                    placements: extractAdPlacements(sa),
+                                    destination_url: String(sa.destination_url || 'https://'),
+                                    banner_url: String(sa.banner_url || ''),
+                                    school_id: sa.school_id ? String(sa.school_id) : '',
+                                    start_date: String(sa.start_date || new Date().toISOString().slice(0, 10)),
+                                    end_date: String(sa.end_date || `${new Date().getFullYear() + 1}-12-31`),
+                                    fee_ghs: String(sa.fee_ghs ?? '0'),
+                                    approval_status: saStatus,
+                                  })
+                                }
+                                className="font-medium text-[#0B0B60] hover:underline cursor-pointer"
+                              >
+                                Edit
+                              </button>
+                              {saStatus !== 'Approved' ? (
+                                <button
+                                  type="button"
+                                  onClick={() => handleAdStatus(said, 'Approved')}
+                                  className="font-medium text-[#2B40B6] hover:underline cursor-pointer"
+                                >
+                                  Activate
+                                </button>
+                              ) : (
+                                <button
+                                  type="button"
+                                  onClick={() => handleAdStatus(said, 'Paused')}
+                                  className="font-medium text-amber-700 hover:underline cursor-pointer"
+                                >
+                                  Pause
+                                </button>
+                              )}
+                            </div>
+                          </div>
+                        );
+                      })}
+                  </div>
+                )}
+              </div>
+            </div>
+          </div>
+
+          {/* Recorded Billing & Revenue Ledger (Always visible; honest empty state if none) */}
+          <div className="overflow-x-auto rounded-xl border border-[#E0E0E1] bg-white">
+            <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#E0E0E1] bg-[#F2F2F2] px-4 py-3">
+              <div>
+                <h4 className="font-display text-sm font-semibold text-[#151515]">
+                  Recorded Advertising Payments &amp; Billing Ledger ({adData.payments.length})
+                </h4>
+                <p className="text-[11px] text-[#5A5A62]">
+                  Revenue figures show strictly recorded or webhook-verified billing transactions.
+                </p>
+              </div>
+              <div className="font-mono text-xs font-bold text-emerald-700 tabular-nums">
+                Verified / Recorded Total: GHS {Number(computedSummary.recordedRevenueGhs).toFixed(2)}
+              </div>
+            </div>
+            {adData.payments.length === 0 ? (
+              <p className="p-4 text-xs text-[#5A5A62]">
+                No recorded payment or campaign billing records exist yet. Total Recorded Revenue: GHS 0.00.
+              </p>
+            ) : (
               <table className="w-full text-left text-xs">
                 <thead className="border-b border-[#E0E0E1] text-[#5A5A62]">
                   <tr>
                     <th className="p-3">Reference</th>
                     <th className="p-3">Campaign</th>
                     <th className="p-3">Provider</th>
-                    <th className="p-3">Amount (GHS)</th>
+                    <th className="p-3 text-right">Amount (GHS)</th>
                     <th className="p-3">Status</th>
                     <th className="p-3">Recorded At</th>
                   </tr>
@@ -4366,20 +8481,21 @@ const AdminStaffConsole: React.FC<AdminWorkspaceProps> = ({
                     <tr key={String(p.id)} className="hover:bg-[#F2F2F2]/60">
                       <td className="p-3 font-mono text-[#2B40B6]">{String(p.reference)}</td>
                       <td className="p-3 text-[#151515]">
-                        {String(p.advertiser_name)} — {String(p.ad_title)}
+                        <div>{String(p.advertiser_name)} — {String(p.ad_title)}</div>
+                        {Boolean(p.notes) && <div className="text-[11px] text-[#5A5A62]">{String(p.notes)}</div>}
                       </td>
                       <td className="p-3 text-[#424248]">{String(p.provider)}</td>
-                      <td className="p-3 font-mono tabular-nums font-semibold text-[#151515]">
+                      <td className="p-3 text-right font-mono tabular-nums font-semibold text-[#151515]">
                         {Number(p.amount_ghs).toFixed(2)}
                       </td>
                       <td className="p-3 font-semibold text-[#151515]">{String(p.status)}</td>
-                      <td className="p-3 font-mono text-[#5A5A62]">{String(p.paid_at || '').slice(0, 16)}</td>
+                      <td className="p-3 font-mono text-[#5A5A62] tabular-nums">{String(p.paid_at || '').slice(0, 16)}</td>
                     </tr>
                   ))}
                 </tbody>
               </table>
-            </div>
-          )}
+            )}
+          </div>
 
           {/* Registered Advertisers Directory & Quick Registration */}
           <div className="grid grid-cols-1 gap-6 lg:grid-cols-12">
@@ -4427,6 +8543,12 @@ const AdminStaffConsole: React.FC<AdminWorkspaceProps> = ({
                   onChange={(e) => setNewAdvertiser({...newAdvertiser, contact_phone: e.target.value})}
                   className="rounded-lg border border-[#E0E0E1] bg-white px-3 py-2 text-xs text-[#151515] focus:border-[#2B40B6] focus:outline-none"
                 />
+                <input
+                  placeholder="Website (https://...)"
+                  value={newAdvertiser.website}
+                  onChange={(e) => setNewAdvertiser({...newAdvertiser, website: e.target.value})}
+                  className="sm:col-span-2 rounded-lg border border-[#E0E0E1] bg-white px-3 py-2 text-xs text-[#151515] focus:border-[#2B40B6] focus:outline-none"
+                />
               </div>
               <button
                 type="submit"
@@ -4465,12 +8587,33 @@ const AdminStaffConsole: React.FC<AdminWorkspaceProps> = ({
                           </td>
                           <td className="p-3 text-[#424248]">
                             {String(adv.contact_name)}
-                            <div className="text-[#5A5A62]">{String(adv.contact_email)}</div>
+                            <div className="text-[#5A5A62]">
+                              {String(adv.contact_email)}
+                              {adv.contact_phone ? ` · ${String(adv.contact_phone)}` : ''}
+                            </div>
                           </td>
                           <td className="p-3 font-semibold text-[#151515]">
                             {verified ? 'Verified' : 'Unverified'}
                           </td>
-                          <td className="p-3 text-right">
+                          <td className="p-3 text-right space-x-2 whitespace-nowrap">
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setEditingAdvertiser({
+                                  id: Number(adv.id),
+                                  organization_name: String(adv.organization_name || ''),
+                                  category: String(adv.category || 'SHS / School'),
+                                  contact_name: String(adv.contact_name || ''),
+                                  contact_email: String(adv.contact_email || ''),
+                                  contact_phone: String(adv.contact_phone || ''),
+                                  website: String(adv.website || ''),
+                                  is_verified: verified,
+                                })
+                              }
+                              className="inline-flex items-center gap-0.5 font-medium text-[#0B0B60] hover:underline cursor-pointer"
+                            >
+                              <Edit3 className="h-3.5 w-3.5" /> Edit
+                            </button>
                             <button
                               type="button"
                               onClick={() => handleToggleAdvertiser(Number(adv.id), verified)}
@@ -4501,8 +8644,8 @@ const AdminStaffConsole: React.FC<AdminWorkspaceProps> = ({
               <table className="w-full text-left text-xs">
                 <thead className="border-b border-[#E0E0E1] text-[#5A5A62]">
                   <tr>
-                    <th className="p-3">Organisation & Contact</th>
-                    <th className="p-3">Format & Placement</th>
+                    <th className="p-3">Organisation &amp; Contact</th>
+                    <th className="p-3">Format &amp; Placement</th>
                     <th className="p-3">Message</th>
                     <th className="p-3">Status</th>
                     <th className="p-3 text-right">Moderation</th>
@@ -4514,7 +8657,8 @@ const AdminStaffConsole: React.FC<AdminWorkspaceProps> = ({
                       <td className="p-3">
                         <div className="font-semibold text-[#151515]">{String(enq.organization_name)}</div>
                         <div className="text-[#5A5A62]">
-                          {String(enq.contact_name)} · {String(enq.contact_email)} {enq.contact_phone ? `· ${String(enq.contact_phone)}` : ''}
+                          {String(enq.contact_name)} · {String(enq.contact_email)}{' '}
+                          {enq.contact_phone ? `· ${String(enq.contact_phone)}` : ''}
                         </div>
                       </td>
                       <td className="p-3 text-[#424248]">
@@ -4542,7 +8686,8 @@ const AdminStaffConsole: React.FC<AdminWorkspaceProps> = ({
             )}
           </div>
         </div>
-      )}
+        );
+      })()}
 
       {/* 6. SUPPORT TICKETS */}
       {tab === 'support' && isAdmin && (
@@ -4588,7 +8733,7 @@ const AdminStaffConsole: React.FC<AdminWorkspaceProps> = ({
                       type="button"
                       onClick={async () => {
                         try {
-                          const res = await fetch(`/api/admin/support/${t.id}`, {
+                          const res = await authFetch(`/api/admin/support/${t.id}`, {
                             method: 'PATCH',
                             headers: {'Content-Type': 'application/json'},
                             body: JSON.stringify({
@@ -4638,18 +8783,26 @@ const AdminStaffConsole: React.FC<AdminWorkspaceProps> = ({
               >
                 Refresh Report
               </button>
-              <a
-                href="/api/admin/export/schools.csv"
-                className="inline-flex items-center gap-1 rounded-lg border border-[#E0E0E1] bg-white px-3 py-1.5 font-medium text-[#151515] hover:bg-[#F2F2F2]"
+              <button
+                type="button"
+                onClick={async () => {
+                  const dl = await authDownload('/api/admin/export/schools.csv', 'edutrust-ghana-institutions.csv');
+                  if (!dl.ok) flash(false, dl.error || 'Could not export CSV.');
+                }}
+                className="inline-flex items-center gap-1 rounded-lg border border-[#E0E0E1] bg-white px-3 py-1.5 font-medium text-[#151515] hover:bg-[#F2F2F2] cursor-pointer"
               >
                 <Download className="h-3.5 w-3.5" /> Institutions CSV
-              </a>
-              <a
-                href="/api/admin/export/bookings.csv"
-                className="inline-flex items-center gap-1 rounded-lg border border-[#E0E0E1] bg-white px-3 py-1.5 font-medium text-[#151515] hover:bg-[#F2F2F2]"
+              </button>
+              <button
+                type="button"
+                onClick={async () => {
+                  const dl = await authDownload('/api/admin/export/bookings.csv', 'edutrust-ghana-bookings.csv');
+                  if (!dl.ok) flash(false, dl.error || 'Could not export CSV.');
+                }}
+                className="inline-flex items-center gap-1 rounded-lg border border-[#E0E0E1] bg-white px-3 py-1.5 font-medium text-[#151515] hover:bg-[#F2F2F2] cursor-pointer"
               >
                 <Download className="h-3.5 w-3.5" /> Bookings CSV
-              </a>
+              </button>
             </div>
           </div>
 
@@ -4778,7 +8931,7 @@ const AdminStaffConsole: React.FC<AdminWorkspaceProps> = ({
                 onSubmit={async (e) => {
                   e.preventDefault();
                   try {
-                    const res = await fetch('/api/admin/users', {
+                    const res = await authFetch('/api/admin/users', {
                       method: 'POST',
                       headers: {'Content-Type': 'application/json'},
                       body: JSON.stringify({
@@ -4855,76 +9008,130 @@ const AdminStaffConsole: React.FC<AdminWorkspaceProps> = ({
                 </button>
               </form>
 
+              <div className="flex flex-wrap items-center justify-between gap-2 border-t border-[#E0E0E1] pt-3 text-xs">
+                <div className="flex flex-wrap gap-1.5">
+                  {(['All', 'Staff', 'Students'] as const).map((grp) => (
+                    <button
+                      key={grp}
+                      type="button"
+                      onClick={() => setUserFilterRole(grp)}
+                      className={`rounded-md px-2.5 py-1 font-semibold cursor-pointer ${
+                        userFilterRole === grp ? 'bg-[#2B40B6] text-white' : 'bg-[#F2F2F2] text-[#151515]'
+                      }`}
+                    >
+                      {grp === 'All'
+                        ? `All Accounts (${usersList.length})`
+                        : grp === 'Staff'
+                          ? `Staff (${usersList.filter((x) => x.role !== 'public_user').length})`
+                          : `Students (${usersList.filter((x) => x.role === 'public_user').length})`}
+                    </button>
+                  ))}
+                </div>
+                <input
+                  placeholder="Search user name or email..."
+                  value={userSearch}
+                  onChange={(e) => setUserSearch(e.target.value)}
+                  className="rounded-lg border border-[#E0E0E1] bg-white px-2.5 py-1 text-xs text-[#151515] focus:border-[#2B40B6] focus:outline-none"
+                />
+              </div>
+
               <div className="divide-y divide-[#E0E0E1] text-xs">
-                {usersList.map((u) => (
-                  <div key={String(u.id)} className="flex flex-wrap items-center justify-between gap-2 py-3">
-                    <div className="min-w-0">
-                      <div className="font-semibold text-[#151515]">{String(u.full_name)}</div>
-                      <div className="text-[#5A5A62]">
-                        {String(u.email)}
-                        {u.assigned_school_name ? ` · ${String(u.assigned_school_name)}` : ''}
+                {usersList
+                  .filter((u) => {
+                    if (userFilterRole === 'Staff' && u.role === 'public_user') return false;
+                    if (userFilterRole === 'Students' && u.role !== 'public_user') return false;
+                    const q = userSearch.trim().toLowerCase();
+                    if (!q) return true;
+                    return (
+                      String(u.full_name || '').toLowerCase().includes(q) ||
+                      String(u.email || '').toLowerCase().includes(q)
+                    );
+                  })
+                  .map((u) => {
+                    const isStudentAccount = String(u.role) === 'public_user';
+                    return (
+                      <div key={String(u.id)} className="flex flex-wrap items-center justify-between gap-2 py-3">
+                        <div className="min-w-0">
+                          <div className="font-semibold text-[#151515]">
+                            {String(u.full_name)}
+                            {!u.is_active && (
+                              <span className="ml-2 rounded border border-red-200 bg-red-50 px-1.5 py-0.5 text-[10px] font-semibold text-red-700">
+                                Suspended
+                              </span>
+                            )}
+                          </div>
+                          <div className="text-[#5A5A62]">
+                            {String(u.email)}
+                            {u.assigned_school_name ? ` · ${String(u.assigned_school_name)}` : ''}
+                          </div>
+                        </div>
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          {isStudentAccount ? (
+                            <span className="rounded border border-[#2B40B6]/30 bg-[#2B40B6]/10 px-2 py-1 text-[11px] font-semibold text-[#0B0B60]">
+                              Student Account (public_user)
+                            </span>
+                          ) : (
+                            <select
+                              aria-label="Update user role"
+                              value={String(u.role)}
+                              onChange={async (e) => {
+                                try {
+                                  const res = await authFetch(`/api/admin/users/${u.id}`, {
+                                    method: 'PATCH',
+                                    headers: {'Content-Type': 'application/json'},
+                                    body: JSON.stringify({role: e.target.value}),
+                                  });
+                                  const d = await res.json();
+                                  if (!res.ok) return flash(false, d.error || 'Could not update role.');
+                                  flash(true, `Updated role for ${String(u.email)}.`);
+                                  loadUsersAndSettings();
+                                } catch {
+                                  flash(false, 'Network error updating role.');
+                                }
+                              }}
+                              className="rounded border border-[#E0E0E1] bg-white px-2 py-1 text-xs text-[#151515] focus:border-[#2B40B6] focus:outline-none"
+                            >
+                              {user.role === 'super_admin' && <option value="super_admin">super_admin</option>}
+                              <option value="admin">admin</option>
+                              <option value="content_manager">content_manager</option>
+                              <option value="counsellor">counsellor</option>
+                              <option value="teacher">teacher</option>
+                              <option value="viewer">viewer</option>
+                            </select>
+                          )}
+                          <button
+                            type="button"
+                            onClick={() => handleIssueResetCode(Number(u.id))}
+                            className="inline-flex items-center gap-1 rounded border border-[#E0E0E1] bg-white px-2 py-1 text-xs text-[#2B40B6] hover:bg-[#F2F2F2] cursor-pointer"
+                            title="Issue safe 30-minute recovery code"
+                          >
+                            <KeyRound className="h-3 w-3" /> Reset Code
+                          </button>
+                          <button
+                            type="button"
+                            onClick={async () => {
+                              try {
+                                const res = await authFetch(`/api/admin/users/${u.id}`, {
+                                  method: 'PATCH',
+                                  headers: {'Content-Type': 'application/json'},
+                                  body: JSON.stringify({is_active: u.is_active ? 0 : 1}),
+                                });
+                                const d = await res.json();
+                                if (!res.ok) return flash(false, d.error || 'Action blocked.');
+                                flash(true, u.is_active ? 'Account suspended / deactivated.' : 'Account reactivated.');
+                                loadUsersAndSettings();
+                              } catch {
+                                flash(false, 'Network error toggling user status.');
+                              }
+                            }}
+                            className="rounded border border-[#E0E0E1] bg-white px-2.5 py-1 text-xs text-[#151515] hover:bg-[#F2F2F2] cursor-pointer"
+                          >
+                            {u.is_active ? 'Suspend' : 'Reactivate'}
+                          </button>
+                        </div>
                       </div>
-                    </div>
-                    <div className="flex flex-wrap items-center gap-1.5">
-                      <select
-                        aria-label="Update user role"
-                        value={String(u.role)}
-                        onChange={async (e) => {
-                          try {
-                            const res = await fetch(`/api/admin/users/${u.id}`, {
-                              method: 'PATCH',
-                              headers: {'Content-Type': 'application/json'},
-                              body: JSON.stringify({role: e.target.value}),
-                            });
-                            const d = await res.json();
-                            if (!res.ok) return flash(false, d.error || 'Could not update role.');
-                            flash(true, `Updated role for ${String(u.email)}.`);
-                            loadUsersAndSettings();
-                          } catch {
-                            flash(false, 'Network error updating role.');
-                          }
-                        }}
-                        className="rounded border border-[#E0E0E1] bg-white px-2 py-1 text-xs text-[#151515] focus:border-[#2B40B6] focus:outline-none"
-                      >
-                        {user.role === 'super_admin' && <option value="super_admin">super_admin</option>}
-                        <option value="admin">admin</option>
-                        <option value="content_manager">content_manager</option>
-                        <option value="counsellor">counsellor</option>
-                        <option value="teacher">teacher</option>
-                        <option value="viewer">viewer</option>
-                      </select>
-                      <button
-                        type="button"
-                        onClick={() => handleIssueResetCode(Number(u.id))}
-                        className="inline-flex items-center gap-1 rounded border border-[#E0E0E1] bg-white px-2 py-1 text-xs text-[#2B40B6] hover:bg-[#F2F2F2] cursor-pointer"
-                        title="Issue safe 30-minute recovery code"
-                      >
-                        <KeyRound className="h-3 w-3" /> Reset Code
-                      </button>
-                      <button
-                        type="button"
-                        onClick={async () => {
-                          try {
-                            const res = await fetch(`/api/admin/users/${u.id}`, {
-                              method: 'PATCH',
-                              headers: {'Content-Type': 'application/json'},
-                              body: JSON.stringify({is_active: u.is_active ? 0 : 1}),
-                            });
-                            const d = await res.json();
-                            if (!res.ok) return flash(false, d.error || 'Action blocked.');
-                            flash(true, u.is_active ? 'Account deactivated.' : 'Account activated.');
-                            loadUsersAndSettings();
-                          } catch {
-                            flash(false, 'Network error toggling user status.');
-                          }
-                        }}
-                        className="rounded border border-[#E0E0E1] bg-white px-2.5 py-1 text-xs text-[#151515] hover:bg-[#F2F2F2] cursor-pointer"
-                      >
-                        {u.is_active ? 'Deactivate' : 'Activate'}
-                      </button>
-                    </div>
-                  </div>
-                ))}
+                    );
+                  })}
               </div>
             </div>
 
@@ -4941,7 +9148,7 @@ const AdminStaffConsole: React.FC<AdminWorkspaceProps> = ({
                       type="button"
                       onClick={async () => {
                         try {
-                          const res = await fetch('/api/auth/mfa/setup', {method: 'POST'});
+                          const res = await authFetch('/api/auth/mfa/setup', {method: 'POST'});
                           if (res.ok) setMfaSetup(await res.json());
                           else flash(false, 'Could not initialize MFA setup.');
                         } catch {
@@ -4968,7 +9175,7 @@ const AdminStaffConsole: React.FC<AdminWorkspaceProps> = ({
                             type="button"
                             onClick={async () => {
                               try {
-                                const res = await fetch('/api/auth/mfa/enable', {
+                                const res = await authFetch('/api/auth/mfa/enable', {
                                   method: 'POST',
                                   headers: {'Content-Type': 'application/json'},
                                   body: JSON.stringify({code: mfaConfirmCode}),
@@ -4998,7 +9205,7 @@ const AdminStaffConsole: React.FC<AdminWorkspaceProps> = ({
                     type="button"
                     onClick={async () => {
                       try {
-                        const res = await fetch('/api/auth/mfa/disable', {method: 'POST'});
+                        const res = await authFetch('/api/auth/mfa/disable', {method: 'POST'});
                         if (res.ok) {
                           flash(true, 'MFA disabled.');
                           onRefreshUser?.();
@@ -5027,7 +9234,7 @@ const AdminStaffConsole: React.FC<AdminWorkspaceProps> = ({
                       setSmtpVerifying(true);
                       setSmtpVerifyResult(null);
                       try {
-                        const res = await fetch('/api/admin/email/verify', {method: 'POST', headers: {'Content-Type': 'application/json'}, body: '{}'});
+                        const res = await authFetch('/api/admin/email/verify', {method: 'POST', headers: {'Content-Type': 'application/json'}, body: '{}'});
                         const d = await res.json();
                         setSmtpVerifyResult({ok: res.ok && Boolean(d.ok), message: d.message || d.error || 'SMTP verification completed.'});
                       } catch {
@@ -5081,18 +9288,26 @@ const AdminStaffConsole: React.FC<AdminWorkspaceProps> = ({
                 </div>
 
                 <div className="flex flex-wrap gap-2 border-t border-[#E0E0E1] pt-3">
-                  <a
-                    href="/api/admin/backup"
-                    className="inline-flex items-center gap-1.5 rounded-lg bg-[#2B40B6] px-3.5 py-2 text-xs font-semibold text-white hover:bg-[#0B0B60]"
+                  <button
+                    type="button"
+                    onClick={async () => {
+                      const dl = await authDownload('/api/admin/backup', 'edutrust-ghana-backup.json');
+                      if (!dl.ok) flash(false, dl.error || 'Could not download JSON backup.');
+                    }}
+                    className="inline-flex items-center gap-1.5 rounded-lg bg-[#2B40B6] px-3.5 py-2 text-xs font-semibold text-white hover:bg-[#0B0B60] cursor-pointer"
                   >
                     <Download className="h-4 w-4" /> JSON Backup
-                  </a>
-                  <a
-                    href="/api/admin/backup/sqlite"
-                    className="inline-flex items-center gap-1.5 rounded-lg border border-[#2B40B6] bg-white px-3.5 py-2 text-xs font-semibold text-[#2B40B6] hover:bg-[#2B40B6] hover:text-white"
+                  </button>
+                  <button
+                    type="button"
+                    onClick={async () => {
+                      const dl = await authDownload('/api/admin/backup/sqlite', 'edutrust-ghana.db');
+                      if (!dl.ok) flash(false, dl.error || 'Could not download SQLite backup.');
+                    }}
+                    className="inline-flex items-center gap-1.5 rounded-lg border border-[#2B40B6] bg-white px-3.5 py-2 text-xs font-semibold text-[#2B40B6] hover:bg-[#2B40B6] hover:text-white cursor-pointer"
                   >
                     <Database className="h-4 w-4" /> Consolidated SQLite (.db)
-                  </a>
+                  </button>
                 </div>
 
                 <div className="border-t border-[#E0E0E1] pt-3">
@@ -5124,7 +9339,7 @@ const AdminStaffConsole: React.FC<AdminWorkspaceProps> = ({
                     type="button"
                     onClick={async () => {
                       try {
-                        const res = await fetch('/api/admin/settings', {
+                        const res = await authFetch('/api/admin/settings', {
                           method: 'PUT',
                           headers: {'Content-Type': 'application/json'},
                           body: JSON.stringify({settings: settingsMap}),
@@ -5441,10 +9656,26 @@ const AdminStaffConsole: React.FC<AdminWorkspaceProps> = ({
                 />
               </div>
               <div>
-                <label className="block font-medium text-[#151515]">Phone</label>
+                <label className="block font-medium text-[#151515]">Primary Phone</label>
                 <input
                   value={editingSchool.phone || ''}
                   onChange={(e) => setEditingSchool({...editingSchool, phone: e.target.value})}
+                  className="mt-1 w-full rounded-lg border border-[#E0E0E1] px-3 py-2 text-sm focus:border-[#2B40B6] focus:outline-none"
+                />
+              </div>
+              <div>
+                <label className="block font-medium text-[#151515]">Alternate Phone</label>
+                <input
+                  value={editingSchool.alt_phone || ''}
+                  onChange={(e) => setEditingSchool({...editingSchool, alt_phone: e.target.value})}
+                  className="mt-1 w-full rounded-lg border border-[#E0E0E1] px-3 py-2 text-sm focus:border-[#2B40B6] focus:outline-none"
+                />
+              </div>
+              <div>
+                <label className="block font-medium text-[#151515]">WhatsApp Number</label>
+                <input
+                  value={editingSchool.whatsapp || ''}
+                  onChange={(e) => setEditingSchool({...editingSchool, whatsapp: e.target.value})}
                   className="mt-1 w-full rounded-lg border border-[#E0E0E1] px-3 py-2 text-sm focus:border-[#2B40B6] focus:outline-none"
                 />
               </div>
@@ -5457,10 +9688,42 @@ const AdminStaffConsole: React.FC<AdminWorkspaceProps> = ({
                 />
               </div>
               <div>
-                <label className="block font-medium text-[#151515]">Website</label>
+                <label className="block font-medium text-[#151515]">Official Website</label>
                 <input
                   value={editingSchool.website || ''}
                   onChange={(e) => setEditingSchool({...editingSchool, website: e.target.value})}
+                  className="mt-1 w-full rounded-lg border border-[#E0E0E1] px-3 py-2 text-sm focus:border-[#2B40B6] focus:outline-none"
+                />
+              </div>
+              <div>
+                <label className="block font-medium text-[#151515]">Facebook URL</label>
+                <input
+                  value={editingSchool.facebook_url || ''}
+                  onChange={(e) => setEditingSchool({...editingSchool, facebook_url: e.target.value})}
+                  className="mt-1 w-full rounded-lg border border-[#E0E0E1] px-3 py-2 text-sm focus:border-[#2B40B6] focus:outline-none"
+                />
+              </div>
+              <div>
+                <label className="block font-medium text-[#151515]">Instagram URL</label>
+                <input
+                  value={editingSchool.instagram_url || ''}
+                  onChange={(e) => setEditingSchool({...editingSchool, instagram_url: e.target.value})}
+                  className="mt-1 w-full rounded-lg border border-[#E0E0E1] px-3 py-2 text-sm focus:border-[#2B40B6] focus:outline-none"
+                />
+              </div>
+              <div>
+                <label className="block font-medium text-[#151515]">YouTube URL</label>
+                <input
+                  value={editingSchool.youtube_url || ''}
+                  onChange={(e) => setEditingSchool({...editingSchool, youtube_url: e.target.value})}
+                  className="mt-1 w-full rounded-lg border border-[#E0E0E1] px-3 py-2 text-sm focus:border-[#2B40B6] focus:outline-none"
+                />
+              </div>
+              <div>
+                <label className="block font-medium text-[#151515]">Other Official Portal URL</label>
+                <input
+                  value={editingSchool.other_url || ''}
+                  onChange={(e) => setEditingSchool({...editingSchool, other_url: e.target.value})}
                   className="mt-1 w-full rounded-lg border border-[#E0E0E1] px-3 py-2 text-sm focus:border-[#2B40B6] focus:outline-none"
                 />
               </div>
@@ -5472,11 +9735,19 @@ const AdminStaffConsole: React.FC<AdminWorkspaceProps> = ({
                   className="mt-1 w-full rounded-lg border border-[#E0E0E1] px-3 py-2 text-sm focus:border-[#2B40B6] focus:outline-none"
                 />
               </div>
-              <div className="sm:col-span-2">
+              <div>
                 <label className="block font-medium text-[#151515]">Physical Address</label>
                 <input
                   value={editingSchool.physical_address || ''}
                   onChange={(e) => setEditingSchool({...editingSchool, physical_address: e.target.value})}
+                  className="mt-1 w-full rounded-lg border border-[#E0E0E1] px-3 py-2 text-sm focus:border-[#2B40B6] focus:outline-none"
+                />
+              </div>
+              <div>
+                <label className="block font-medium text-[#151515]">Postal Address</label>
+                <input
+                  value={editingSchool.postal_address || ''}
+                  onChange={(e) => setEditingSchool({...editingSchool, postal_address: e.target.value})}
                   className="mt-1 w-full rounded-lg border border-[#E0E0E1] px-3 py-2 text-sm focus:border-[#2B40B6] focus:outline-none"
                 />
               </div>
@@ -5550,7 +9821,7 @@ const AdminStaffConsole: React.FC<AdminWorkspaceProps> = ({
                           fd.append('file', file);
                           fd.append('category', 'Institution Logo');
                           fd.append('school_id', String(editingSchool.id));
-                          const res = await fetch('/api/admin/upload', {method: 'POST', body: fd});
+                          const res = await authFetch('/api/admin/upload', {method: 'POST', body: fd});
                           const d = await res.json();
                           if (res.ok && d.url) {
                             setEditingSchool((prev) => (prev ? {...prev, logo_url: d.url} : null));
@@ -5580,7 +9851,7 @@ const AdminStaffConsole: React.FC<AdminWorkspaceProps> = ({
                         fd.append('file', file);
                         fd.append('category', 'Institution Photo');
                         fd.append('school_id', String(editingSchool.id));
-                        const res = await fetch('/api/admin/upload', {method: 'POST', body: fd});
+                        const res = await authFetch('/api/admin/upload', {method: 'POST', body: fd});
                         const d = await res.json();
                         if (res.ok && d.url) {
                           setEditingSchool((prev) =>
@@ -5649,6 +9920,18 @@ const AdminStaffConsole: React.FC<AdminWorkspaceProps> = ({
                   </div>
                 </div>
               )}
+              <div className="sm:col-span-2">
+                <label className="inline-flex items-center gap-2 rounded-lg border border-[#E0E0E1] bg-[#F2F2F2] px-3 py-2 text-xs font-medium text-[#151515] cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={Number(editingSchool.is_featured || 0) === 1}
+                    onChange={(e) =>
+                      setEditingSchool({...editingSchool, is_featured: e.target.checked ? 1 : 0})
+                    }
+                  />
+                  <span>Feature institution on public EduTrust directory highlights</span>
+                </label>
+              </div>
               <div className="sm:col-span-2">
                 <label className="block font-medium text-[#151515]">Description</label>
                 <textarea
@@ -5927,6 +10210,859 @@ const AdminStaffConsole: React.FC<AdminWorkspaceProps> = ({
                 className="rounded-lg bg-[#2B40B6] px-4 py-2 text-xs font-semibold text-white hover:bg-[#0B0B60] cursor-pointer"
               >
                 Save Candidate Changes
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
+
+      {/* ANNOUNCEMENTS & PUBLIC POLICIES CONTENT TAB */}
+      {tab === 'announcements' && canManageCatalog && (
+        <div className="space-y-6">
+          <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-[#E0E0E1] bg-white p-5">
+            <div>
+              <h3 className="font-display text-lg font-semibold text-[#151515]">
+                Content Management: Announcements, Policies &amp; Official Guides
+              </h3>
+              <p className="text-xs text-[#5A5A62]">
+                Publish verified educational notices, edit public support channels and policies, or manage admission prospectuses and BECE/WASSCE schedules.
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={() => setTab('curriculum')}
+              className="inline-flex items-center gap-1.5 rounded-lg border border-[#2B40B6] bg-white px-3.5 py-2 text-xs font-semibold text-[#2B40B6] hover:bg-[#2B40B6] hover:text-white cursor-pointer"
+            >
+              <BookOpen className="h-3.5 w-3.5" />
+              Manage Prospectuses &amp; Exam Timetables
+            </button>
+          </div>
+
+          <div className="grid grid-cols-1 gap-6 lg:grid-cols-12">
+            {/* Create Announcement */}
+            <form
+              onSubmit={async (e) => {
+                e.preventDefault();
+                try {
+                  const res = await authFetch('/api/admin/announcements', {
+                    method: 'POST',
+                    headers: {'Content-Type': 'application/json'},
+                    body: JSON.stringify(newAnnouncement),
+                  });
+                  const d = await res.json();
+                  if (!res.ok) return flash(false, d.error || 'Could not publish announcement.');
+                  flash(true, `Published announcement: ${newAnnouncement.title}`);
+                  setNewAnnouncement({
+                    title: '',
+                    category: 'Admissions',
+                    summary: '',
+                    action_label: '',
+                    action_target: '',
+                    external_url: '',
+                    source_attribution: 'EduTrust Ghana Editorial Notice',
+                    is_published: 1,
+                  });
+                  loadAnnouncementsAndPolicies();
+                  loadDashboard();
+                  onRefreshPublicData();
+                } catch {
+                  flash(false, 'Network error publishing announcement.');
+                }
+              }}
+              className="rounded-xl border border-[#E0E0E1] bg-white p-6 lg:col-span-5 space-y-3"
+            >
+              <h4 className="font-display text-base font-semibold text-[#151515]">
+                Post Educational Announcement
+              </h4>
+              <input
+                required
+                placeholder="Announcement Title *"
+                value={newAnnouncement.title}
+                onChange={(e) => setNewAnnouncement({...newAnnouncement, title: e.target.value})}
+                className="w-full rounded-lg border border-[#E0E0E1] px-3 py-2 text-xs text-[#151515]"
+              />
+              <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2 text-xs">
+                <select
+                  aria-label="Announcement category"
+                  value={newAnnouncement.category}
+                  onChange={(e) =>
+                    setNewAnnouncement({
+                      ...newAnnouncement,
+                      category: e.target.value as PlatformAnnouncement['category'],
+                    })
+                  }
+                  className="rounded-lg border border-[#E0E0E1] px-3 py-2 text-[#151515]"
+                >
+                  <option value="Admissions">Admissions</option>
+                  <option value="Scholarships">Scholarships</option>
+                  <option value="Examinations">Examinations</option>
+                  <option value="Learning">Learning</option>
+                  <option value="General">General</option>
+                </select>
+                <input
+                  placeholder="Source Attribution (e.g. GES / WAEC)"
+                  value={newAnnouncement.source_attribution}
+                  onChange={(e) => setNewAnnouncement({...newAnnouncement, source_attribution: e.target.value})}
+                  className="rounded-lg border border-[#E0E0E1] px-3 py-2 text-[#151515]"
+                />
+                <input
+                  placeholder="Button Label (e.g. Open Guide)"
+                  value={newAnnouncement.action_label}
+                  onChange={(e) => setNewAnnouncement({...newAnnouncement, action_label: e.target.value})}
+                  className="rounded-lg border border-[#E0E0E1] px-3 py-2 text-[#151515]"
+                />
+                <select
+                  aria-label="Optional section target"
+                  value={newAnnouncement.action_target}
+                  onChange={(e) => setNewAnnouncement({...newAnnouncement, action_target: e.target.value})}
+                  className="rounded-lg border border-[#E0E0E1] px-3 py-2 text-[#151515]"
+                >
+                  <option value="">Internal Target Section (Optional)</option>
+                  <option value="results-checker">Results &amp; Exam Centre</option>
+                  <option value="prospectus">Admission Resources</option>
+                  <option value="opportunities">Scholarships &amp; Opportunities</option>
+                  <option value="learning-centre">Learning Centre</option>
+                  <option value="schools-compare">School Comparison Centre</option>
+                  <option value="help">Support &amp; Policies</option>
+                </select>
+              </div>
+              <input
+                placeholder="Official External URL (Optional https://...)"
+                value={newAnnouncement.external_url}
+                onChange={(e) => setNewAnnouncement({...newAnnouncement, external_url: e.target.value})}
+                className="w-full rounded-lg border border-[#E0E0E1] px-3 py-2 text-xs text-[#151515]"
+              />
+              <textarea
+                required
+                rows={3}
+                placeholder="Concise announcement details *"
+                value={newAnnouncement.summary}
+                onChange={(e) => setNewAnnouncement({...newAnnouncement, summary: e.target.value})}
+                className="w-full rounded-lg border border-[#E0E0E1] px-3 py-2 text-xs text-[#151515]"
+              />
+              <label className="inline-flex items-center gap-2 text-xs text-[#151515] cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={newAnnouncement.is_published === 1}
+                  onChange={(e) => setNewAnnouncement({...newAnnouncement, is_published: e.target.checked ? 1 : 0})}
+                />
+                <span>Publish immediately on homepage &amp; support centre</span>
+              </label>
+              <button
+                type="submit"
+                className="w-full rounded-lg bg-[#2B40B6] py-2.5 text-xs font-semibold text-white hover:bg-[#0B0B60] cursor-pointer"
+              >
+                Save Announcement
+              </button>
+            </form>
+
+            {/* Announcements List */}
+            <div className="rounded-xl border border-[#E0E0E1] bg-white lg:col-span-7 overflow-hidden">
+              <div className="border-b border-[#E0E0E1] bg-[#F2F2F2] px-4 py-3">
+                <h4 className="font-display text-sm font-semibold text-[#151515]">
+                  Educational Announcements ({announcements.length})
+                </h4>
+              </div>
+              {announcements.length === 0 ? (
+                <p className="p-5 text-xs text-[#5A5A62]">
+                  No educational announcements posted yet. Notices published here appear cleanly on the homepage and Support Centre.
+                </p>
+              ) : (
+                <div className="divide-y divide-[#E0E0E1]">
+                  {announcements.map((ann) => (
+                    <div key={ann.id} className="p-4 text-xs space-y-1.5">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <div>
+                          <span className="font-semibold text-[#2B40B6]">{ann.category}</span>
+                          <span className="mx-1.5 text-[#5A5A62]">·</span>
+                          <strong className="text-[#151515]">{ann.title}</strong>
+                        </div>
+                        <span
+                          className={`rounded border px-2 py-0.5 text-[10px] font-semibold ${
+                            ann.is_published
+                              ? 'border-emerald-200 bg-emerald-50 text-emerald-800'
+                              : 'border-slate-200 bg-slate-100 text-[#475569]'
+                          }`}
+                        >
+                          {ann.is_published ? 'Published' : 'Hidden'}
+                        </span>
+                      </div>
+                      <p className="text-[#424248]">{ann.summary}</p>
+                      <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
+                        <span className="text-[11px] text-[#5A5A62]">
+                          Source: {ann.source_attribution} · {ann.published_at?.slice(0, 10)}
+                        </span>
+                        <div className="space-x-2.5">
+                          <button
+                            type="button"
+                            onClick={() => setEditingAnnouncement(ann)}
+                            className="font-medium text-[#0B0B60] hover:underline cursor-pointer"
+                          >
+                            Edit
+                          </button>
+                          <button
+                            type="button"
+                            onClick={async () => {
+                              const res = await authFetch(`/api/admin/announcements/${ann.id}`, {
+                                method: 'PUT',
+                                headers: {'Content-Type': 'application/json'},
+                                body: JSON.stringify({is_published: ann.is_published ? 0 : 1}),
+                              });
+                              if (res.ok) {
+                                flash(true, ann.is_published ? 'Announcement hidden.' : 'Announcement published.');
+                                loadAnnouncementsAndPolicies();
+                                loadDashboard();
+                                onRefreshPublicData();
+                              }
+                            }}
+                            className="font-medium text-[#2B40B6] hover:underline cursor-pointer"
+                          >
+                            {ann.is_published ? 'Unpublish' : 'Publish'}
+                          </button>
+                          <button
+                            type="button"
+                            onClick={async () => {
+                              const res = await authFetch(`/api/admin/announcements/${ann.id}`, {method: 'DELETE'});
+                              if (res.ok) {
+                                flash(true, 'Announcement deleted.');
+                                loadAnnouncementsAndPolicies();
+                                loadDashboard();
+                                onRefreshPublicData();
+                              }
+                            }}
+                            className="text-red-700 hover:underline cursor-pointer"
+                          >
+                            Delete
+                          </button>
+                        </div>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+          </div>
+
+          {editingAnnouncement && (
+            <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4 overflow-y-auto">
+              <form
+                onSubmit={async (e) => {
+                  e.preventDefault();
+                  try {
+                    const res = await authFetch(`/api/admin/announcements/${editingAnnouncement.id}`, {
+                      method: 'PUT',
+                      headers: {'Content-Type': 'application/json'},
+                      body: JSON.stringify(editingAnnouncement),
+                    });
+                    const d = await res.json();
+                    if (!res.ok) return flash(false, d.error || 'Could not update announcement.');
+                    flash(true, `Updated announcement: ${editingAnnouncement.title}`);
+                    setEditingAnnouncement(null);
+                    loadAnnouncementsAndPolicies();
+                    onRefreshPublicData();
+                  } catch {
+                    flash(false, 'Network error updating announcement.');
+                  }
+                }}
+                className="w-full max-w-lg rounded-xl border border-[#E0E0E1] bg-white p-6 space-y-3 shadow-xl text-xs"
+              >
+                <div className="flex items-center justify-between border-b border-[#E0E0E1] pb-2">
+                  <h4 className="font-display text-base font-bold text-[#151515]">Edit Educational Announcement</h4>
+                  <button type="button" onClick={() => setEditingAnnouncement(null)} className="text-[#5A5A62] cursor-pointer">
+                    <X className="h-4 w-4" />
+                  </button>
+                </div>
+                <input
+                  required
+                  value={editingAnnouncement.title}
+                  onChange={(e) => setEditingAnnouncement({...editingAnnouncement, title: e.target.value})}
+                  className="w-full rounded-lg border border-[#E0E0E1] px-3 py-2 text-[#151515]"
+                />
+                <div className="grid grid-cols-2 gap-2">
+                  <select
+                    value={editingAnnouncement.category}
+                    onChange={(e) =>
+                      setEditingAnnouncement({
+                        ...editingAnnouncement,
+                        category: e.target.value as PlatformAnnouncement['category'],
+                      })
+                    }
+                    className="rounded-lg border border-[#E0E0E1] px-3 py-2 text-[#151515]"
+                  >
+                    <option value="Admissions">Admissions</option>
+                    <option value="Scholarships">Scholarships</option>
+                    <option value="Examinations">Examinations</option>
+                    <option value="Learning">Learning</option>
+                    <option value="General">General</option>
+                  </select>
+                  <input
+                    placeholder="Source Attribution"
+                    value={editingAnnouncement.source_attribution}
+                    onChange={(e) =>
+                      setEditingAnnouncement({...editingAnnouncement, source_attribution: e.target.value})
+                    }
+                    className="rounded-lg border border-[#E0E0E1] px-3 py-2 text-[#151515]"
+                  />
+                </div>
+                <input
+                  placeholder="External URL"
+                  value={editingAnnouncement.external_url || ''}
+                  onChange={(e) => setEditingAnnouncement({...editingAnnouncement, external_url: e.target.value})}
+                  className="w-full rounded-lg border border-[#E0E0E1] px-3 py-2 text-[#151515]"
+                />
+                <textarea
+                  required
+                  rows={3}
+                  value={editingAnnouncement.summary}
+                  onChange={(e) => setEditingAnnouncement({...editingAnnouncement, summary: e.target.value})}
+                  className="w-full rounded-lg border border-[#E0E0E1] px-3 py-2 text-[#151515]"
+                />
+                <div className="flex justify-end gap-2 pt-2">
+                  <button
+                    type="button"
+                    onClick={() => setEditingAnnouncement(null)}
+                    className="rounded-lg border border-[#E0E0E1] px-3.5 py-2 font-semibold text-[#424248] cursor-pointer"
+                  >
+                    Cancel
+                  </button>
+                  <button
+                    type="submit"
+                    className="rounded-lg bg-[#2B40B6] px-4 py-2 font-semibold text-white hover:bg-[#0B0B60] cursor-pointer"
+                  >
+                    Save Changes
+                  </button>
+                </div>
+              </form>
+            </div>
+          )}
+
+          {/* Policies & Official Support Contacts (Admin Roles Only) */}
+          {isAdmin && (
+            <div className="grid grid-cols-1 gap-6 lg:grid-cols-12">
+              <div className="rounded-xl border border-[#E0E0E1] bg-white p-6 lg:col-span-5 space-y-3 text-xs">
+                <h4 className="font-display text-base font-semibold text-[#151515]">
+                  Official Support Contacts &amp; Disclaimers
+                </h4>
+                <div>
+                  <label className="block font-medium text-[#151515]">Support Telephone</label>
+                  <input
+                    value={supportInfoDraft.support_phone}
+                    onChange={(e) => setSupportInfoDraft({...supportInfoDraft, support_phone: e.target.value})}
+                    className="mt-1 w-full rounded-lg border border-[#E0E0E1] px-3 py-2"
+                  />
+                </div>
+                <div>
+                  <label className="block font-medium text-[#151515]">WhatsApp Helpline</label>
+                  <input
+                    value={supportInfoDraft.support_whatsapp}
+                    onChange={(e) => setSupportInfoDraft({...supportInfoDraft, support_whatsapp: e.target.value})}
+                    className="mt-1 w-full rounded-lg border border-[#E0E0E1] px-3 py-2"
+                  />
+                </div>
+                <div>
+                  <label className="block font-medium text-[#151515]">Support Email</label>
+                  <input
+                    type="email"
+                    value={supportInfoDraft.support_email}
+                    onChange={(e) => setSupportInfoDraft({...supportInfoDraft, support_email: e.target.value})}
+                    className="mt-1 w-full rounded-lg border border-[#E0E0E1] px-3 py-2"
+                  />
+                </div>
+                <div>
+                  <label className="block font-medium text-[#151515]">Support Operating Hours</label>
+                  <input
+                    value={supportInfoDraft.support_hours}
+                    onChange={(e) => setSupportInfoDraft({...supportInfoDraft, support_hours: e.target.value})}
+                    className="mt-1 w-full rounded-lg border border-[#E0E0E1] px-3 py-2"
+                  />
+                </div>
+                <div>
+                  <label className="block font-medium text-[#151515]">Homepage Independence Disclaimer</label>
+                  <textarea
+                    rows={3}
+                    value={supportInfoDraft.independence_disclaimer}
+                    onChange={(e) =>
+                      setSupportInfoDraft({...supportInfoDraft, independence_disclaimer: e.target.value})
+                    }
+                    className="mt-1 w-full rounded-lg border border-[#E0E0E1] px-3 py-2"
+                  />
+                </div>
+                <button
+                  type="button"
+                  disabled={savingPolicies}
+                  onClick={async () => {
+                    setSavingPolicies(true);
+                    try {
+                      const res = await authFetch('/api/admin/policies', {
+                        method: 'PUT',
+                        headers: {'Content-Type': 'application/json'},
+                        body: JSON.stringify({supportInfo: supportInfoDraft}),
+                      });
+                      const d = await res.json();
+                      if (!res.ok) return flash(false, d.error || 'Could not update support contacts.');
+                      flash(true, 'Official support contact channels and disclaimer updated.');
+                      onRefreshPublicData();
+                    } catch {
+                      flash(false, 'Network error saving support settings.');
+                    } finally {
+                      setSavingPolicies(false);
+                    }
+                  }}
+                  className="w-full rounded-lg bg-[#2B40B6] py-2 font-semibold text-white hover:bg-[#0B0B60] cursor-pointer disabled:opacity-50"
+                >
+                  Save Support Contact Info
+                </button>
+              </div>
+
+              <div className="rounded-xl border border-[#E0E0E1] bg-white p-6 lg:col-span-7 space-y-3 text-xs">
+                <h4 className="font-display text-base font-semibold text-[#151515]">
+                  Website Public Policies Editor ({policies.length} Policies)
+                </h4>
+                {policies.length > 0 && (
+                  <>
+                    <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-3">
+                      <select
+                        aria-label="Select website policy"
+                        value={selectedPolicyId}
+                        onChange={(e) => {
+                          const next = policies.find((p) => p.id === e.target.value);
+                          setSelectedPolicyId(e.target.value);
+                          if (next) setPolicyBodyDraft(next.body.join('\n\n'));
+                        }}
+                        className="sm:col-span-2 rounded-lg border border-[#E0E0E1] px-3 py-2 text-[#151515]"
+                      >
+                        {policies.map((p) => (
+                          <option key={p.id} value={p.id}>
+                            {p.title}
+                          </option>
+                        ))}
+                      </select>
+                      <input
+                        type="date"
+                        aria-label="Last reviewed date"
+                        value={policies.find((p) => p.id === selectedPolicyId)?.updated || '2026-09-01'}
+                        onChange={(e) => {
+                          const nextVal = e.target.value;
+                          setPolicies((prev) =>
+                            prev.map((p) => (p.id === selectedPolicyId ? {...p, updated: nextVal} : p))
+                          );
+                        }}
+                        className="rounded-lg border border-[#E0E0E1] px-3 py-2 text-[#151515]"
+                      />
+                    </div>
+                    <input
+                      aria-label="Policy title"
+                      value={policies.find((p) => p.id === selectedPolicyId)?.title || ''}
+                      onChange={(e) => {
+                        const nextTitle = e.target.value;
+                        setPolicies((prev) =>
+                          prev.map((p) => (p.id === selectedPolicyId ? {...p, title: nextTitle} : p))
+                        );
+                      }}
+                      className="w-full rounded-lg border border-[#E0E0E1] px-3 py-2 font-semibold text-[#151515]"
+                    />
+                    <textarea
+                      rows={9}
+                      value={policyBodyDraft}
+                      onChange={(e) => setPolicyBodyDraft(e.target.value)}
+                      placeholder="Separate paragraphs with a blank line..."
+                      className="w-full rounded-lg border border-[#E0E0E1] px-3 py-2 leading-relaxed text-[#151515]"
+                    />
+                    <button
+                      type="button"
+                      disabled={savingPolicies}
+                      onClick={async () => {
+                        const paras = policyBodyDraft
+                          .split(/\n{2,}/)
+                          .map((s) => s.trim())
+                          .filter(Boolean);
+                        if (paras.length === 0) {
+                          return flash(false, 'Policy text must contain at least one paragraph.');
+                        }
+                        const updatedList = policies.map((p) =>
+                          p.id === selectedPolicyId ? {...p, body: paras} : p
+                        );
+                        setPolicies(updatedList);
+                        setSavingPolicies(true);
+                        try {
+                          const res = await authFetch('/api/admin/policies', {
+                            method: 'PUT',
+                            headers: {'Content-Type': 'application/json'},
+                            body: JSON.stringify({policies: updatedList}),
+                          });
+                          const d = await res.json();
+                          if (!res.ok) return flash(false, d.error || 'Could not save policies.');
+                          flash(true, 'Website policy updated publicly.');
+                        } catch {
+                          flash(false, 'Network error saving website policy.');
+                        } finally {
+                          setSavingPolicies(false);
+                        }
+                      }}
+                      className="rounded-lg bg-[#2B40B6] px-4 py-2 font-semibold text-white hover:bg-[#0B0B60] cursor-pointer disabled:opacity-50"
+                    >
+                      Save Policy Updates
+                    </button>
+                  </>
+                )}
+              </div>
+            </div>
+          )}
+
+          {/* Featured Institutions Quick Manager */}
+          {canManageCatalog && (
+            <div className="rounded-xl border border-[#E0E0E1] bg-white p-6 space-y-3 text-xs">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <h4 className="font-display text-base font-semibold text-[#151515]">
+                    Featured Institutions Quick Manager (
+                    {schools.filter((s) => !s.is_archived && Number(s.is_featured) === 1).length})
+                  </h4>
+                  <p className="text-[11px] text-[#5A5A62]">
+                    Highlight verified Ghanaian institutions across the public homepage and directory Featured Only filter.
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setTab('schools');
+                    setAdminFeaturedOnly(false);
+                  }}
+                  className="rounded-lg border border-[#2B40B6] bg-white px-3 py-1.5 font-semibold text-[#2B40B6] hover:bg-[#2B40B6] hover:text-white cursor-pointer"
+                >
+                  Select Institutions in Directory Tab
+                </button>
+              </div>
+              {schools.filter((s) => !s.is_archived && Number(s.is_featured) === 1).length === 0 ? (
+                <p className="text-[#5A5A62]">
+                  No institutions are currently featured. Use the Feature toggle button in the Institutions tab to feature schools.
+                </p>
+              ) : (
+                <div className="grid grid-cols-1 gap-2 sm:grid-cols-2 lg:grid-cols-3">
+                  {schools
+                    .filter((s) => !s.is_archived && Number(s.is_featured) === 1)
+                    .map((s) => (
+                      <div
+                        key={s.id}
+                        className="flex items-center justify-between gap-2 rounded-lg border border-[#E0E0E1] bg-[#F2F2F2] p-3"
+                      >
+                        <div className="min-w-0">
+                          <div className="truncate font-semibold text-[#151515]">{s.name}</div>
+                          <div className="text-[11px] text-[#5A5A62]">
+                            {s.directory_section} · {s.region}
+                          </div>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => handleToggleFeaturedSchool(s)}
+                          className="shrink-0 font-semibold text-amber-800 hover:underline cursor-pointer"
+                        >
+                          Unfeature
+                        </button>
+                      </div>
+                    ))}
+                </div>
+              )}
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* EDIT ADVERTISEMENT CAMPAIGN MODAL */}
+      {editingAd && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4 overflow-y-auto">
+          <form
+            onSubmit={handleSaveAdEdit}
+            className="w-full max-w-2xl max-h-[90vh] overflow-y-auto rounded-xl border border-[#E0E0E1] bg-white p-6 space-y-3 shadow-xl text-xs"
+          >
+            <div className="flex items-center justify-between border-b border-[#E0E0E1] pb-3">
+              <div>
+                <h4 className="font-display text-base font-bold text-[#151515]">Edit Advertisement Campaign</h4>
+                <p className="text-[11px] text-[#5A5A62]">
+                  All campaigns remain strictly labelled Sponsored and never use private student records.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setEditingAd(null)}
+                className="rounded-lg p-1.5 text-[#5A5A62] hover:bg-[#F2F2F2] cursor-pointer"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+
+            <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
+              {adData?.advertisers && adData.advertisers.length > 0 && (
+                <select
+                  aria-label="Edit registered advertiser"
+                  value={editingAd.advertiser_id}
+                  onChange={(e) => {
+                    const adv = adData.advertisers?.find((x) => String(x.id) === e.target.value);
+                    setEditingAd({
+                      ...editingAd,
+                      advertiser_id: e.target.value,
+                      advertiser_name: adv ? String(adv.organization_name) : editingAd.advertiser_name,
+                    });
+                  }}
+                  className="sm:col-span-2 rounded-lg border border-[#E0E0E1] px-3 py-2 text-[#151515]"
+                >
+                  <option value="">Registered Advertiser (Optional — or type below)...</option>
+                  {adData.advertisers.map((adv) => (
+                    <option key={String(adv.id)} value={String(adv.id)}>
+                      {String(adv.organization_name)} ({String(adv.category)})
+                    </option>
+                  ))}
+                </select>
+              )}
+              <input
+                required
+                placeholder="Advertiser Name *"
+                value={editingAd.advertiser_name}
+                onChange={(e) => setEditingAd({...editingAd, advertiser_name: e.target.value})}
+                className="rounded-lg border border-[#E0E0E1] px-3 py-2 text-[#151515]"
+              />
+              <input
+                required
+                placeholder="Campaign Title *"
+                value={editingAd.title}
+                onChange={(e) => setEditingAd({...editingAd, title: e.target.value})}
+                className="rounded-lg border border-[#E0E0E1] px-3 py-2 text-[#151515]"
+              />
+              <select
+                aria-label="Edit campaign format"
+                value={editingAd.format}
+                onChange={(e) => setEditingAd({...editingAd, format: e.target.value})}
+                className="rounded-lg border border-[#E0E0E1] px-3 py-2 text-[#151515]"
+              >
+                <option value="Educational Banner">Educational Banner</option>
+                <option value="Sponsored School Profile">Sponsored School Profile</option>
+                <option value="Admission Announcement">Admission Announcement</option>
+                <option value="Open-Day Promotion">Open-Day Promotion</option>
+                <option value="Sponsored Programme">Sponsored Programme</option>
+                <option value="Product Promotion">Educational Product Promotion</option>
+                <option value="Advertiser Listing">Advertiser Listing</option>
+              </select>
+              <PlacementMultiSelect
+                idPrefix="edit-ad-placement"
+                selected={editingAd.placements}
+                onChange={(placements) => setEditingAd({...editingAd, placements})}
+              />
+              <select
+                aria-label="Edit sponsored institution"
+                value={editingAd.school_id}
+                onChange={(e) => setEditingAd({...editingAd, school_id: e.target.value})}
+                className="sm:col-span-2 rounded-lg border border-[#E0E0E1] px-3 py-2 text-[#151515]"
+              >
+                <option value="">Link Sponsored Institution (Optional)...</option>
+                {schools
+                  .filter((s) => !s.is_archived)
+                  .map((s) => (
+                    <option key={s.id} value={String(s.id)}>
+                      {s.name} ({s.region})
+                    </option>
+                  ))}
+              </select>
+              <select
+                aria-label="Edit approval status"
+                value={editingAd.approval_status}
+                onChange={(e) => setEditingAd({...editingAd, approval_status: e.target.value})}
+                className="rounded-lg border border-[#E0E0E1] px-3 py-2 text-[#151515]"
+              >
+                <option value="Approved">Approved</option>
+                <option value="Pending">Pending</option>
+                <option value="Paused">Paused</option>
+                <option value="Expired">Expired</option>
+                <option value="Rejected">Rejected</option>
+              </select>
+              <input
+                type="number"
+                min="0"
+                step="0.01"
+                placeholder="Fee (GHS)"
+                value={editingAd.fee_ghs}
+                onChange={(e) => setEditingAd({...editingAd, fee_ghs: e.target.value})}
+                className="rounded-lg border border-[#E0E0E1] px-3 py-2 font-mono text-[#151515]"
+              />
+              <div>
+                <label className="block text-[11px] text-[#5A5A62] mb-0.5">Start Date *</label>
+                <input
+                  required
+                  type="date"
+                  value={editingAd.start_date}
+                  onChange={(e) => setEditingAd({...editingAd, start_date: e.target.value})}
+                  className="w-full rounded-lg border border-[#E0E0E1] px-3 py-1.5 text-[#151515]"
+                />
+              </div>
+              <div>
+                <label className="block text-[11px] text-[#5A5A62] mb-0.5">End Date *</label>
+                <input
+                  required
+                  type="date"
+                  value={editingAd.end_date}
+                  onChange={(e) => setEditingAd({...editingAd, end_date: e.target.value})}
+                  className="w-full rounded-lg border border-[#E0E0E1] px-3 py-1.5 text-[#151515]"
+                />
+              </div>
+              <input
+                required
+                type="url"
+                placeholder="Destination URL (https://... or http://...)"
+                value={editingAd.destination_url}
+                onChange={(e) => setEditingAd({...editingAd, destination_url: e.target.value})}
+                className="sm:col-span-2 rounded-lg border border-[#E0E0E1] px-3 py-2 text-[#151515]"
+              />
+              <div className="sm:col-span-2 rounded-lg border border-[#E0E0E1] bg-[#F2F2F2] p-2.5 space-y-2">
+                <div className="flex flex-wrap items-center gap-2">
+                  <input
+                    type="file"
+                    accept=".png,.jpg,.jpeg,.webp"
+                    onChange={handleEditAdBannerUpload}
+                    className="text-[11px]"
+                  />
+                  <input
+                    placeholder="Banner URL"
+                    value={editingAd.banner_url}
+                    onChange={(e) => setEditingAd({...editingAd, banner_url: e.target.value})}
+                    className="flex-1 min-w-[180px] rounded-lg border border-[#E0E0E1] bg-white px-2.5 py-1 text-[#151515]"
+                  />
+                </div>
+                {sanitizeExternalUrl(editingAd.banner_url, false, true) && (
+                  <div className="flex items-center gap-3">
+                    <img
+                      src={sanitizeExternalUrl(editingAd.banner_url, false, true) || undefined}
+                      alt="Campaign banner preview"
+                      referrerPolicy="no-referrer"
+                      className="h-12 w-20 rounded border border-[#E0E0E1] bg-white object-cover"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => setEditingAd({...editingAd, banner_url: ''})}
+                      className="text-[11px] font-medium text-red-700 hover:underline cursor-pointer"
+                    >
+                      Remove Banner
+                    </button>
+                  </div>
+                )}
+              </div>
+            </div>
+
+            <textarea
+              required
+              rows={3}
+              value={editingAd.description}
+              onChange={(e) => setEditingAd({...editingAd, description: e.target.value})}
+              className="w-full rounded-lg border border-[#E0E0E1] px-3 py-2 text-[#151515]"
+            />
+
+            <div className="flex justify-end gap-2 border-t border-[#E0E0E1] pt-3">
+              <button
+                type="button"
+                onClick={() => setEditingAd(null)}
+                className="rounded-lg border border-[#E0E0E1] px-4 py-2 font-semibold text-[#424248] hover:bg-[#F2F2F2] cursor-pointer"
+              >
+                Cancel
+              </button>
+              <button
+                type="submit"
+                className="rounded-lg bg-[#2B40B6] px-4 py-2 font-semibold text-white hover:bg-[#0B0B60] cursor-pointer"
+              >
+                Save Campaign Changes
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
+
+      {/* EDIT ADVERTISER MODAL */}
+      {editingAdvertiser && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4 overflow-y-auto">
+          <form
+            onSubmit={handleSaveAdvertiserEdit}
+            className="w-full max-w-lg rounded-xl border border-[#E0E0E1] bg-white p-6 space-y-3 shadow-xl text-xs"
+          >
+            <div className="flex items-center justify-between border-b border-[#E0E0E1] pb-3">
+              <h4 className="font-display text-base font-bold text-[#151515]">Edit Advertiser Details</h4>
+              <button
+                type="button"
+                onClick={() => setEditingAdvertiser(null)}
+                className="rounded-lg p-1.5 text-[#5A5A62] hover:bg-[#F2F2F2] cursor-pointer"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+            <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
+              <input
+                required
+                placeholder="Organisation Name *"
+                value={editingAdvertiser.organization_name}
+                onChange={(e) => setEditingAdvertiser({...editingAdvertiser, organization_name: e.target.value})}
+                className="sm:col-span-2 rounded-lg border border-[#E0E0E1] px-3 py-2 text-[#151515]"
+              />
+              <select
+                aria-label="Edit advertiser category"
+                value={editingAdvertiser.category}
+                onChange={(e) => setEditingAdvertiser({...editingAdvertiser, category: e.target.value})}
+                className="rounded-lg border border-[#E0E0E1] px-3 py-2 text-[#151515]"
+              >
+                <option value="SHS / School">SHS / School</option>
+                <option value="University">University / Tertiary</option>
+                <option value="TVET Institution">Accredited TVET</option>
+                <option value="Bookshop / Publisher">Publisher / Bookshop</option>
+                <option value="Bookshops & Publishers">Bookshops &amp; Publishers</option>
+                <option value="Tutoring / STEM">Tutoring / STEM</option>
+                <option value="STEM & Tutoring Providers">STEM &amp; Tutoring Providers</option>
+                <option value="TVET Institutions">TVET Institutions</option>
+                <option value="EdTech">Educational Technology</option>
+              </select>
+              <input
+                required
+                placeholder="Contact Person *"
+                value={editingAdvertiser.contact_name}
+                onChange={(e) => setEditingAdvertiser({...editingAdvertiser, contact_name: e.target.value})}
+                className="rounded-lg border border-[#E0E0E1] px-3 py-2 text-[#151515]"
+              />
+              <input
+                required
+                type="email"
+                placeholder="Contact Email *"
+                value={editingAdvertiser.contact_email}
+                onChange={(e) => setEditingAdvertiser({...editingAdvertiser, contact_email: e.target.value})}
+                className="rounded-lg border border-[#E0E0E1] px-3 py-2 text-[#151515]"
+              />
+              <input
+                placeholder="Phone / WhatsApp"
+                value={editingAdvertiser.contact_phone}
+                onChange={(e) => setEditingAdvertiser({...editingAdvertiser, contact_phone: e.target.value})}
+                className="rounded-lg border border-[#E0E0E1] px-3 py-2 text-[#151515]"
+              />
+              <input
+                placeholder="Website (https://...)"
+                value={editingAdvertiser.website}
+                onChange={(e) => setEditingAdvertiser({...editingAdvertiser, website: e.target.value})}
+                className="sm:col-span-2 rounded-lg border border-[#E0E0E1] px-3 py-2 text-[#151515]"
+              />
+              <label className="sm:col-span-2 flex items-center gap-2 text-[#151515]">
+                <input
+                  type="checkbox"
+                  checked={editingAdvertiser.is_verified}
+                  onChange={(e) => setEditingAdvertiser({...editingAdvertiser, is_verified: e.target.checked})}
+                />
+                <span>Verified Advertiser Account</span>
+              </label>
+            </div>
+            <div className="flex justify-end gap-2 border-t border-[#E0E0E1] pt-3">
+              <button
+                type="button"
+                onClick={() => setEditingAdvertiser(null)}
+                className="rounded-lg border border-[#E0E0E1] px-4 py-2 font-semibold text-[#424248] hover:bg-[#F2F2F2] cursor-pointer"
+              >
+                Cancel
+              </button>
+              <button
+                type="submit"
+                className="rounded-lg bg-[#2B40B6] px-4 py-2 font-semibold text-white hover:bg-[#0B0B60] cursor-pointer"
+              >
+                Save Advertiser Changes
               </button>
             </div>
           </form>

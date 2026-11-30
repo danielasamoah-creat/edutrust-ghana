@@ -44,6 +44,7 @@ export interface ExpandedInstitutionSeed {
   verification_status: ExpandedVerificationStatus;
   verified_at?: string;
   description: string;
+  application_info?: string;
   phone?: string;
   alt_phone?: string;
   whatsapp?: string;

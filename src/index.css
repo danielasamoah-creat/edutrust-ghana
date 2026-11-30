@@ -6,26 +6,28 @@
   --font-mono: "IBM Plex Mono", ui-monospace, monospace;
   --color-brand-royal: #2B40B6;
   --color-brand-navy: #0B0B60;
-  --color-brand-soft: #F2F2F2;
-  --color-brand-silver: #E0E0E1;
-  --color-brand-charcoal: #151515;
+  --color-brand-soft: #F5F7FB;
+  --color-brand-silver: #E2E8F0;
+  --color-brand-charcoal: #0F172A;
   --color-brand-gold: #D4AF37;
+  --color-brand-green: #15803D;
 }
 
 @layer base {
   :root {
     --brand-royal: #2B40B6;
     --brand-navy: #0B0B60;
-    --brand-soft-white: #F2F2F2;
-    --brand-silver-grey: #E0E0E1;
-    --brand-charcoal: #151515;
+    --brand-soft-white: #F5F7FB;
+    --brand-silver-grey: #E2E8F0;
+    --brand-charcoal: #0F172A;
     --brand-gold: #D4AF37;
+    --brand-green: #15803D;
   }
 
   html {
     font-family: var(--font-sans);
-    background-color: #F2F2F2;
-    color: #151515;
+    background-color: #F5F7FB;
+    color: #0F172A;
     scroll-behavior: smooth;
   }
 
@@ -41,6 +43,16 @@
 
   .tabular-nums {
     font-variant-numeric: tabular-nums;
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    html {
+      scroll-behavior: auto;
+    }
+    *, *::before, *::after {
+      transition-duration: 0.01ms !important;
+      animation-duration: 0.01ms !important;
+    }
   }
 }
 

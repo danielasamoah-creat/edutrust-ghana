@@ -7,6 +7,7 @@ import {
   type CounsellorPublic,
   type CounsellingBooking,
 } from '../types';
+import {authFetch} from '../utils/authSession';
 
 interface CounsellorWorkspaceProps {
   user: AuthUser;
@@ -42,6 +43,7 @@ export const CounsellorWorkspace: React.FC<CounsellorWorkspaceProps> = ({
   const [profileStatus, setProfileStatus] = useState<string>('Pending');
   const [accraNow, setAccraNow] = useState<{date: string; time: string} | null>(null);
   const [bookingNotesDraft, setBookingNotesDraft] = useState<Record<number, string>>({});
+  const [bookingResponseDraft, setBookingResponseDraft] = useState<Record<number, string>>({});
   const [rescheduleDrafts, setRescheduleDrafts] = useState<Record<number, {availability_id: string; reason: string}>>({});
   const [bookingStatusFilter, setBookingStatusFilter] = useState('All');
 
@@ -60,9 +62,9 @@ export const CounsellorWorkspace: React.FC<CounsellorWorkspaceProps> = ({
   const loadWorkspaceData = useCallback(async () => {
     try {
       const [pRes, aRes, bRes] = await Promise.all([
-        fetch('/api/counsellor/profile'),
-        fetch('/api/counsellor/availability'),
-        fetch('/api/counsellor/bookings'),
+        authFetch('/api/counsellor/profile'),
+        authFetch('/api/counsellor/availability'),
+        authFetch('/api/counsellor/bookings'),
       ]);
       if (pRes.ok) {
         const pd = await pRes.json();
@@ -92,6 +94,9 @@ export const CounsellorWorkspace: React.FC<CounsellorWorkspaceProps> = ({
         setBookingNotesDraft(
           Object.fromEntries(rows.map((b) => [b.id, b.private_notes || '']))
         );
+        setBookingResponseDraft(
+          Object.fromEntries(rows.map((b) => [b.id, b.counsellor_response || '']))
+        );
       }
     } catch {
       // ignore offline
@@ -105,7 +110,7 @@ export const CounsellorWorkspace: React.FC<CounsellorWorkspaceProps> = ({
   const saveProfile = async (e: React.FormEvent) => {
     e.preventDefault();
     try {
-      const res = await fetch('/api/counsellor/profile', {
+      const res = await authFetch('/api/counsellor/profile', {
         method: 'PUT',
         headers: {'Content-Type': 'application/json'},
         body: JSON.stringify({
@@ -132,7 +137,7 @@ export const CounsellorWorkspace: React.FC<CounsellorWorkspaceProps> = ({
   const addAvailabilitySlot = async (e: React.FormEvent) => {
     e.preventDefault();
     try {
-      const res = await fetch('/api/counsellor/availability', {
+      const res = await authFetch('/api/counsellor/availability', {
         method: 'POST',
         headers: {'Content-Type': 'application/json'},
         body: JSON.stringify(newSlot),
@@ -148,7 +153,7 @@ export const CounsellorWorkspace: React.FC<CounsellorWorkspaceProps> = ({
 
   const deleteSlot = async (id: number) => {
     try {
-      const res = await fetch(`/api/counsellor/availability/${id}`, {method: 'DELETE'});
+      const res = await authFetch(`/api/counsellor/availability/${id}`, {method: 'DELETE'});
       const d = await res.json();
       if (!res.ok) return flash(false, d.error || 'Could not delete slot.');
       flash(true, 'Availability slot removed.');
@@ -166,7 +171,7 @@ export const CounsellorWorkspace: React.FC<CounsellorWorkspaceProps> = ({
   ) => {
     try {
       const targetSlot = rescheduleSlotId ? slots.find((s) => s.id === rescheduleSlotId) : undefined;
-      const res = await fetch(`/api/counsellor/bookings/${id}`, {
+      const res = await authFetch(`/api/counsellor/bookings/${id}`, {
         method: 'PATCH',
         headers: {'Content-Type': 'application/json'},
         body: JSON.stringify({
@@ -180,6 +185,7 @@ export const CounsellorWorkspace: React.FC<CounsellorWorkspaceProps> = ({
               }
             : {}),
           private_notes: bookingNotesDraft[id] ?? '',
+          counsellor_response: bookingResponseDraft[id] ?? '',
         }),
       });
       const d = await res.json();
@@ -189,8 +195,8 @@ export const CounsellorWorkspace: React.FC<CounsellorWorkspaceProps> = ({
         targetSlot
           ? `Booking rescheduled to ${targetSlot.available_date} at ${targetSlot.start_time} (Africa/Accra).`
           : status
-            ? `Booking updated (${status}) and private notes saved.`
-            : 'Private session notes saved.'
+            ? `Booking updated (${status}), response and private notes saved.`
+            : 'Student response and private session notes saved.'
       );
       setRescheduleDrafts((prev) => {
         const next = {...prev};
@@ -419,24 +425,41 @@ export const CounsellorWorkspace: React.FC<CounsellorWorkspaceProps> = ({
                     </div>
                   )}
 
-                  <div className="space-y-2 border-t border-[#E0E0E1] pt-3">
-                    <label className="block text-xs font-semibold text-[#151515]">
-                      Confidential Counsellor Private Notes
-                    </label>
-                    <textarea
-                      rows={2}
-                      value={bookingNotesDraft[b.id] ?? ''}
-                      onChange={(e) => setBookingNotesDraft({...bookingNotesDraft, [b.id]: e.target.value})}
-                      placeholder="Private case summary / session follow-up notes..."
-                      className="w-full rounded-lg border border-[#E0E0E1] bg-white px-3 py-2 text-xs text-[#151515] focus:border-[#2B40B6] focus:outline-none"
-                    />
+                  <div className="space-y-3 border-t border-[#E0E0E1] pt-3">
+                    <div>
+                      <label className="block text-xs font-semibold text-[#0B0B60]">
+                        Student-Facing Guidance / Appointment Response
+                      </label>
+                      <p className="text-[11px] text-[#5A5A62] mb-1">
+                        Visible to the student or parent when checking appointment status or notifications.
+                      </p>
+                      <textarea
+                        rows={2}
+                        value={bookingResponseDraft[b.id] ?? ''}
+                        onChange={(e) => setBookingResponseDraft({...bookingResponseDraft, [b.id]: e.target.value})}
+                        placeholder="e.g. Call or link instructions, preparation checklist, or appointment confirmation message..."
+                        className="w-full rounded-lg border border-[#E0E0E1] bg-white px-3 py-2 text-xs text-[#151515] focus:border-[#2B40B6] focus:outline-none"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-xs font-semibold text-[#151515]">
+                        Confidential Counsellor Private Notes (Counsellor-Only)
+                      </label>
+                      <textarea
+                        rows={2}
+                        value={bookingNotesDraft[b.id] ?? ''}
+                        onChange={(e) => setBookingNotesDraft({...bookingNotesDraft, [b.id]: e.target.value})}
+                        placeholder="Private case summary / session follow-up notes (never visible to students, parents, or admins)..."
+                        className="mt-1 w-full rounded-lg border border-[#E0E0E1] bg-white px-3 py-2 text-xs text-[#151515] focus:border-[#2B40B6] focus:outline-none"
+                      />
+                    </div>
                     <div className="flex flex-wrap gap-2">
                       <button
                         type="button"
                         onClick={() => updateBooking(b.id)}
                         className="rounded-lg border border-[#2B40B6] bg-white px-3 py-1.5 text-xs font-semibold text-[#2B40B6] hover:bg-[#2B40B6] hover:text-white cursor-pointer"
                       >
-                        Save Notes Only
+                        Save Response &amp; Notes
                       </button>
                       {!isTerminal && (
                         <>
@@ -666,7 +689,7 @@ export const CounsellorWorkspace: React.FC<CounsellorWorkspaceProps> = ({
             onSubmit={async (e) => {
               e.preventDefault();
               try {
-                const res = await fetch('/api/auth/change-password', {
+                const res = await authFetch('/api/auth/change-password', {
                   method: 'POST',
                   headers: {'Content-Type': 'application/json'},
                   body: JSON.stringify({currentPassword: curPwd, newPassword: newPwd}),
@@ -718,7 +741,7 @@ export const CounsellorWorkspace: React.FC<CounsellorWorkspaceProps> = ({
                 <button
                   type="button"
                   onClick={async () => {
-                    const res = await fetch('/api/auth/mfa/setup', {method: 'POST'});
+                    const res = await authFetch('/api/auth/mfa/setup', {method: 'POST'});
                     if (res.ok) setMfaSetup(await res.json());
                   }}
                   className="rounded-lg border border-[#2B40B6] px-3 py-1.5 text-xs font-semibold text-[#2B40B6] hover:bg-[#2B40B6] hover:text-white cursor-pointer"
@@ -740,7 +763,7 @@ export const CounsellorWorkspace: React.FC<CounsellorWorkspaceProps> = ({
                       <button
                         type="button"
                         onClick={async () => {
-                          const res = await fetch('/api/auth/mfa/enable', {
+                          const res = await authFetch('/api/auth/mfa/enable', {
                             method: 'POST',
                             headers: {'Content-Type': 'application/json'},
                             body: JSON.stringify({code: mfaCode}),
@@ -766,7 +789,7 @@ export const CounsellorWorkspace: React.FC<CounsellorWorkspaceProps> = ({
               <button
                 type="button"
                 onClick={async () => {
-                  const res = await fetch('/api/auth/mfa/disable', {method: 'POST'});
+                  const res = await authFetch('/api/auth/mfa/disable', {method: 'POST'});
                   if (res.ok) {
                     flash(true, 'MFA disabled.');
                     onRefreshUser?.();
@@ -784,7 +807,7 @@ export const CounsellorWorkspace: React.FC<CounsellorWorkspaceProps> = ({
                 if (delText.trim().toUpperCase() !== 'DELETE') {
                   return flash(false, 'Type DELETE to confirm account deletion.');
                 }
-                const res = await fetch('/api/auth/account', {method: 'DELETE'});
+                const res = await authFetch('/api/auth/account', {method: 'DELETE'});
                 if (res.ok) onLogout();
                 else flash(false, 'Could not delete account.');
               }}

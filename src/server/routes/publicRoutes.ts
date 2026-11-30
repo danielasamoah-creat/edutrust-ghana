@@ -1,3 +1,5 @@
+import fs from 'node:fs';
+import path from 'node:path';
 import {Router} from 'express';
 import type Database from 'better-sqlite3';
 import {
@@ -5,13 +7,18 @@ import {
   getAccraNow,
   isAccraDateTimeInPast,
   parseJsonSafe,
+  requireAuth,
   sanitizeExternalUrl,
 } from '../security.ts';
 import {recordBookingHistory} from '../db.ts';
+import {buildLearningResourcePdfBuffer, getLearningMaterialsDir} from '../learningPdfs.ts';
+import {buildSupportInfo, DEFAULT_SUPPORT_INFO, parsePoliciesSetting} from '../policiesDefaults.ts';
+import {ADMISSION_EDUCATION_LEVELS, CAREER_CATEGORIES, SCHOLARSHIP_CATEGORIES} from '../../types.ts';
 
 export function createPublicRouter(db: Database.Database): Router {
   const router = Router();
   const formLimiter = createRateLimiter(15, 15 * 60 * 1000);
+  const adEventLimiter = createRateLimiter(300, 15 * 60 * 1000);
 
   router.get('/overview', (_req, res) => {
     const activeFilter = "is_archived = 0 AND verification_status IN ('Verified', 'Provisional', 'Unverified')";
@@ -86,7 +93,7 @@ export function createPublicRouter(db: Database.Database): Router {
     const today = getAccraNow().date;
     const opportunitiesActive = (
       db
-        .prepare("SELECT COUNT(*) AS cnt FROM opportunities WHERE is_published = 1 AND (deadline = '' OR deadline >= ?)")
+        .prepare("SELECT COUNT(*) AS cnt FROM opportunities WHERE is_published = 1 AND is_archived = 0 AND (deadline = '' OR deadline >= ?)")
         .get(today) as {cnt: number}
     ).cnt;
     const approvedCounsellors = (
@@ -137,6 +144,17 @@ export function createPublicRouter(db: Database.Database): Router {
       )
       .all();
 
+    const featuredSchools = db
+      .prepare(
+        `SELECT id, code, name, region, district, town, directory_section, institution_category, institution_type,
+           category, boarding_status, logo_url, verification_status, verified_at, is_featured
+         FROM schools
+         WHERE ${activeFilter} AND is_featured = 1
+         ORDER BY name ASC
+         LIMIT 8`
+      )
+      .all();
+
     const settingsRows = db.prepare('SELECT key, value FROM app_settings').all() as {key: string; value: string}[];
     const settings = Object.fromEntries(settingsRows.map((r) => [r.key, r.value]));
 
@@ -164,6 +182,7 @@ export function createPublicRouter(db: Database.Database): Router {
       regions: regions.map((r) => r.region),
       regionStats,
       institutionCategoryStats,
+      featuredSchools,
       settings,
     });
   });
@@ -265,6 +284,7 @@ export function createPublicRouter(db: Database.Database): Router {
   router.get('/schools', (req, res) => {
     const {
       q,
+      ids,
       directory_section,
       institution_category,
       region,
@@ -276,7 +296,9 @@ export function createPublicRouter(db: Database.Database): Router {
       programme_id,
       programme_query,
       stem_classification,
+      tvet_filter,
       verification_status,
+      featured,
       sort,
       page,
       limit,
@@ -285,6 +307,27 @@ export function createPublicRouter(db: Database.Database): Router {
     const conditions: string[] = ["s.is_archived = 0 AND s.verification_status IN ('Verified', 'Provisional', 'Unverified')"];
     const params: unknown[] = [];
     let needsProgrammeJoin = false;
+
+    if (typeof ids === 'string' && ids.trim()) {
+      const parsedIds = Array.from(
+        new Set(
+          ids
+            .split(',')
+            .map((x) => Number(x.trim()))
+            .filter((n) => Number.isInteger(n) && n > 0)
+        )
+      ).slice(0, 100);
+      if (parsedIds.length === 0) {
+        conditions.push('1 = 0');
+      } else {
+        conditions.push(`s.id IN (${parsedIds.map(() => '?').join(',')})`);
+        params.push(...parsedIds);
+      }
+    }
+
+    if (featured === '1' || featured === 'true') {
+      conditions.push('s.is_featured = 1');
+    }
 
     if (typeof directory_section === 'string' && directory_section.trim() && directory_section !== 'All') {
       const secRaw = directory_section.trim();
@@ -307,8 +350,25 @@ export function createPublicRouter(db: Database.Database): Router {
     }
 
     if (typeof stem_classification === 'string' && stem_classification.trim() && stem_classification !== 'All') {
-      conditions.push('s.stem_classification = ?');
-      params.push(stem_classification.trim());
+      if (stem_classification.trim() === 'ANY_STEM') {
+        conditions.push("(s.directory_section = 'STEM' OR s.stem_classification != '')");
+      } else {
+        conditions.push('s.stem_classification = ?');
+        params.push(stem_classification.trim());
+      }
+    }
+
+    if (typeof tvet_filter === 'string' && tvet_filter.trim() && tvet_filter !== 'All') {
+      const tv = tvet_filter.trim();
+      if (tv === 'any_tvet') {
+        conditions.push(
+          "(s.directory_section IN ('TVET', 'Technical University') OR s.school_type = 'Technical / Vocational' OR (s.training_programmes_json IS NOT NULL AND s.training_programmes_json != '' AND s.training_programmes_json != '[]'))"
+        );
+      } else if (tv === 'tvet_only') {
+        conditions.push("s.directory_section = 'TVET'");
+      } else if (tv === 'tu_only') {
+        conditions.push("s.directory_section = 'Technical University'");
+      }
     }
 
     if (typeof institution_type === 'string' && institution_type.trim() && institution_type !== 'All') {
@@ -429,7 +489,7 @@ export function createPublicRouter(db: Database.Database): Router {
         s.facilities, s.admission_requirements, s.published_fees, s.application_info, s.gallery_images_json,
         s.physical_address, s.postal_address, s.gps_location, s.phone, s.alt_phone, s.whatsapp, s.email, s.website,
         s.facebook_url, s.instagram_url, s.youtube_url, s.other_url, s.logo_url,
-        s.verification_status, s.verified_at, s.updated_at
+        s.is_featured, s.verification_status, s.verified_at, s.updated_at
       ${fromClause}
       ${whereClause}
       ${orderBy}
@@ -450,6 +510,7 @@ export function createPublicRouter(db: Database.Database): Router {
 
     const schoolIds = schools.map((s) => Number(s.id));
     const bySchool = new Map<number, Array<{id: number; name: string; slug: string}>>();
+    const sponsoredSchoolIds = new Set<number>();
     if (schoolIds.length > 0) {
       const placeholders = schoolIds.map(() => '?').join(',');
       const progLinks = db
@@ -465,6 +526,21 @@ export function createPublicRouter(db: Database.Database): Router {
         const list = bySchool.get(link.school_id) || [];
         list.push({id: link.programme_id, name: link.programme_name, slug: link.slug});
         bySchool.set(link.school_id, list);
+      }
+
+      const todayAccra = getAccraNow().date;
+      const sponsoredRows = db
+        .prepare(
+          `SELECT DISTINCT school_id
+           FROM advertisements
+           WHERE school_id IN (${placeholders})
+             AND approval_status = 'Approved'
+             AND start_date <= ?
+             AND end_date >= ?`
+        )
+        .all(...schoolIds, todayAccra, todayAccra) as Array<{school_id: number}>;
+      for (const sr of sponsoredRows) {
+        sponsoredSchoolIds.add(Number(sr.school_id));
       }
     }
 
@@ -514,6 +590,7 @@ export function createPublicRouter(db: Database.Database): Router {
     res.json({
       schools: schools.map((s) => ({
         ...s,
+        is_sponsored: sponsoredSchoolIds.has(Number(s.id)) ? 1 : 0,
         training_programmes: parseJsonSafe<string[]>(s.training_programmes_json as string, []),
         gallery_images: parseJsonSafe<string[]>(s.gallery_images_json as string, []),
         programmes: bySchool.get(Number(s.id)) || [],
@@ -534,13 +611,16 @@ export function createPublicRouter(db: Database.Database): Router {
     });
   });
 
-  // Side-by-side comparison payload for 2-4 institutions
+  // Side-by-side comparison payload for up to 4 institutions
   router.get('/schools/compare', (req, res) => {
-    const rawIds = String(req.query.ids || '')
-      .split(',')
-      .map((x) => Number(x.trim()))
-      .filter((n) => Number.isInteger(n) && n > 0)
-      .slice(0, 4);
+    const rawIds = Array.from(
+      new Set(
+        String(req.query.ids || '')
+          .split(',')
+          .map((x) => Number(x.trim()))
+          .filter((n) => Number.isInteger(n) && n > 0)
+      )
+    ).slice(0, 4);
     if (rawIds.length === 0) {
       return res.json({institutions: []});
     }
@@ -552,34 +632,51 @@ export function createPublicRouter(db: Database.Database): Router {
           stem_classification, stem_focus, training_programmes_json, qualification_offered,
           accreditation_status, source_of_info, description,
           facilities, admission_requirements, published_fees, application_info, gallery_images_json,
-          phone, email, website, logo_url, verification_status, verified_at
+          physical_address, postal_address, gps_location,
+          phone, alt_phone, whatsapp, email, website,
+          facebook_url, instagram_url, youtube_url, other_url,
+          logo_url, is_featured, verification_status, verified_at, updated_at
          FROM schools WHERE id IN (${placeholders}) AND is_archived = 0 AND verification_status IN ('Verified', 'Provisional', 'Unverified')`
       )
       .all(...rawIds) as Array<Record<string, unknown>>;
 
-    const institutions = rows.map((s) => {
+    const byId = new Map<number, Record<string, unknown>>();
+    for (const s of rows) {
       const id = Number(s.id);
       const programmes = db
         .prepare(
-          `SELECT p.id, p.name, p.slug FROM school_programmes sp
+          `SELECT p.id, p.name, p.slug, p.classification, sp.entry_requirements, sp.cut_off_note
+           FROM school_programmes sp
            JOIN programmes p ON p.id = sp.programme_id
            WHERE sp.school_id = ? AND p.is_archived = 0 AND p.is_published = 1`
         )
         .all(id);
-      const prospectuses = db
+      const prospectusesRows = db
         .prepare(
-          `SELECT id, academic_year, title, version_label, status, pdf_url, fees_summary
+          `SELECT id, school_id, academic_year, title, version_label, status,
+             reporting_date, orientation_info, uniform_notes, rules_notes,
+             admission_requirements, application_procedure, application_deadline, official_portal_url, source_attribution,
+             pdf_url, fees_summary, documents_json, items_json, published_at
            FROM prospectuses WHERE school_id = ? AND status = 'Published' ORDER BY published_at DESC`
         )
-        .all(id);
-      return {
+        .all(id) as Array<Record<string, unknown>>;
+      const prospectuses = prospectusesRows.map((pr) => ({
+        ...pr,
+        documents: parseJsonSafe<string[]>(pr.documents_json as string, []),
+        items: parseJsonSafe<Record<string, unknown>>(pr.items_json as string, {}),
+      }));
+      byId.set(id, {
         ...s,
         training_programmes: parseJsonSafe<string[]>(s.training_programmes_json as string, []),
         gallery_images: parseJsonSafe<string[]>(s.gallery_images_json as string, []),
         programmes,
         prospectuses,
-      };
-    });
+      });
+    }
+
+    const institutions = rawIds
+      .map((id) => byId.get(id))
+      .filter((item): item is Record<string, unknown> => Boolean(item));
 
     return res.json({institutions});
   });
@@ -597,7 +694,7 @@ export function createPublicRouter(db: Database.Database): Router {
           description, facilities, admission_requirements, published_fees, application_info, gallery_images_json,
           physical_address, postal_address, gps_location,
           phone, alt_phone, whatsapp, email, website, facebook_url, instagram_url,
-          youtube_url, other_url, logo_url, verification_status, verified_at, updated_at
+          youtube_url, other_url, logo_url, is_featured, verification_status, verified_at, updated_at
          FROM schools WHERE id = ? AND is_archived = 0 AND verification_status IN ('Verified', 'Provisional', 'Unverified')`
       )
       .get(id) as Record<string, unknown> | undefined;
@@ -612,12 +709,19 @@ export function createPublicRouter(db: Database.Database): Router {
          WHERE sp.school_id = ? AND p.is_archived = 0 AND p.is_published = 1`
       )
       .all(id);
-    const prospectuses = db
+    const rawProspectuses = db
       .prepare(
-        `SELECT id, academic_year, title, version_label, status, reporting_date, orientation_info, uniform_notes, rules_notes, pdf_url, fees_summary, documents_json, items_json, published_at
-         FROM prospectuses WHERE school_id = ? ORDER BY published_at DESC`
+        `SELECT id, academic_year, title, version_label, status, reporting_date, orientation_info, uniform_notes, rules_notes,
+           admission_requirements, application_procedure, application_deadline, official_portal_url, source_attribution,
+           pdf_url, fees_summary, documents_json, items_json, published_at
+         FROM prospectuses WHERE school_id = ? AND status = 'Published' ORDER BY published_at DESC`
       )
-      .all(id);
+      .all(id) as Array<Record<string, unknown>>;
+    const prospectuses = rawProspectuses.map((pr) => ({
+      ...pr,
+      documents: parseJsonSafe<string[]>(pr.documents_json as string, []),
+      items: parseJsonSafe<Record<string, unknown>>(pr.items_json as string, {}),
+    }));
     return res.json({
       school: {
         ...school,
@@ -698,41 +802,435 @@ export function createPublicRouter(db: Database.Database): Router {
     });
   });
 
-  router.get('/careers', (_req, res) => {
+  router.get('/careers', (req, res) => {
     const rows = db.prepare('SELECT * FROM career_pathways WHERE is_published = 1 ORDER BY title ASC').all() as Array<
       Record<string, unknown>
     >;
+    const allCareers = rows.map((c) => ({
+      ...c,
+      title: String(c.title || ''),
+      description: String(c.description || ''),
+      career_category: String(c.career_category || ''),
+      secondary_categories: parseJsonSafe<string[]>(c.secondary_categories_json as string, []),
+      responsibilities: parseJsonSafe<string[]>(c.responsibilities_json as string, []),
+      required_qualifications: String(c.required_qualifications || ''),
+      programmes: parseJsonSafe<string[]>(c.programmes_json as string, []),
+      subjects: parseJsonSafe<string[]>(c.subjects_json as string, []),
+      skills: parseJsonSafe<string[]>(c.skills_json as string, []),
+      tertiary_courses: parseJsonSafe<string[]>(c.tertiary_courses_json as string, []),
+      tvet_pathways: parseJsonSafe<string[]>(c.tvet_pathways_json as string, []),
+      certifications: parseJsonSafe<string[]>(c.certifications_json as string, []),
+      further_study: parseJsonSafe<string[]>(c.further_study_json as string, []),
+      industries: parseJsonSafe<string[]>(c.industries_json as string, []),
+      employment_areas: parseJsonSafe<string[]>(c.employment_areas_json as string, []),
+      entrepreneurship: parseJsonSafe<string[]>(c.entrepreneurship_json as string, []),
+      career_progression: parseJsonSafe<string[]>(c.career_progression_json as string, []),
+    }));
+
+    const categoryCounts: Record<string, number> = {};
+    for (const cat of CAREER_CATEGORIES) {
+      categoryCounts[cat] = allCareers.filter(
+        (c) => c.career_category === cat || c.secondary_categories.includes(cat)
+      ).length;
+    }
+
+    const catFilter = typeof req.query.category === 'string' ? req.query.category.trim() : '';
+    const progFilter = typeof req.query.programme === 'string' ? req.query.programme.trim() : '';
+    const qFilter = typeof req.query.q === 'string' ? req.query.q.trim().toLowerCase() : '';
+
+    const filtered = allCareers.filter((c) => {
+      if (catFilter && catFilter !== 'All') {
+        if (c.career_category !== catFilter && !c.secondary_categories.includes(catFilter)) {
+          return false;
+        }
+      }
+      if (progFilter && progFilter !== 'All' && !c.programmes.includes(progFilter)) {
+        return false;
+      }
+      if (qFilter) {
+        const hay = [
+          String(c.title || ''),
+          String(c.description || ''),
+          c.career_category,
+          c.required_qualifications,
+          ...c.secondary_categories,
+          ...c.responsibilities,
+          ...c.programmes,
+          ...c.subjects,
+          ...c.skills,
+          ...c.tertiary_courses,
+          ...c.tvet_pathways,
+          ...c.certifications,
+          ...c.industries,
+          ...c.employment_areas,
+        ]
+          .join(' ')
+          .toLowerCase();
+        if (!hay.includes(qFilter)) return false;
+      }
+      return true;
+    });
+
     res.json({
-      careers: rows.map((c) => ({
-        ...c,
-        programmes: parseJsonSafe<string[]>(c.programmes_json as string, []),
-        subjects: parseJsonSafe<string[]>(c.subjects_json as string, []),
-        skills: parseJsonSafe<string[]>(c.skills_json as string, []),
-        tertiary_courses: parseJsonSafe<string[]>(c.tertiary_courses_json as string, []),
-        further_study: parseJsonSafe<string[]>(c.further_study_json as string, []),
-        industries: parseJsonSafe<string[]>(c.industries_json as string, []),
-        employment_areas: parseJsonSafe<string[]>(c.employment_areas_json as string, []),
-        entrepreneurship: parseJsonSafe<string[]>(c.entrepreneurship_json as string, []),
-      })),
+      careers: filtered,
+      categoryCounts,
     });
   });
 
-  router.get('/prospectuses', (_req, res) => {
+  const resolveProspectusEducationLevel = (row: Record<string, unknown>): string => {
+    const explicit = String(row.education_level || '').trim();
+    if (ADMISSION_EDUCATION_LEVELS.includes(explicit as (typeof ADMISSION_EDUCATION_LEVELS)[number])) {
+      return explicit;
+    }
+    const tier = String(row.institution_tier || '').trim();
+    const dirSec = String(row.directory_section || '').trim();
+    const cat = String(row.school_category || '').toLowerCase();
+    if (tier === 'STEM' || dirSec === 'STEM') return 'STEM Schools';
+    if (tier === 'TVET' || dirSec === 'TVET') return 'Technical and TVET Institutions';
+    if (tier === 'Technical University' || dirSec === 'Technical University') return 'Technical Universities';
+    if (tier === 'University / Tertiary' || cat.includes('universit')) return 'Traditional Universities';
+    if (
+      tier === 'College of Education' ||
+      tier === 'Health & Nursing Training' ||
+      dirSec === 'Other Institutions'
+    ) {
+      return 'Other Tertiary Institutions';
+    }
+    return 'Senior High Schools (SHS)';
+  };
+
+  const resolveSchoolEducationLevel = (school: Record<string, unknown>): string => {
+    const dirSec = String(school.directory_section || '').trim();
+    const cat = String(school.institution_category || '').toLowerCase();
+    if (dirSec === 'STEM' || cat.includes('stem')) return 'STEM Schools';
+    if (dirSec === 'TVET' || cat.includes('tvet')) return 'Technical and TVET Institutions';
+    if (dirSec === 'Technical University' || cat.includes('technical univers')) return 'Technical Universities';
+    if (cat.includes('public univers') || cat.includes('private univers')) return 'Traditional Universities';
+    if (dirSec === 'Other Institutions') return 'Other Tertiary Institutions';
+    return 'Senior High Schools (SHS)';
+  };
+
+  router.get('/prospectuses', (req, res) => {
+    const {tier, education_level, region, school_id, scope, q, status, featured} = req.query;
+    const conds: string[] = [];
+    const params: unknown[] = [];
+
+    if (typeof status === 'string' && ['Published', 'Archived'].includes(status)) {
+      conds.push('p.status = ?');
+      params.push(status);
+    }
+    if (typeof tier === 'string' && tier.trim() && tier !== 'All') {
+      conds.push('p.institution_tier = ?');
+      params.push(tier.trim());
+    }
+    if (typeof scope === 'string' && scope.trim() && scope !== 'All') {
+      conds.push('p.requirement_scope = ?');
+      params.push(scope.trim());
+    }
+    if (featured === '1' || featured === 'true') {
+      conds.push('p.is_featured = 1');
+    }
+    if (typeof school_id === 'string' && school_id.trim() && school_id !== 'All') {
+      const sid = Number(school_id);
+      if (Number.isInteger(sid)) {
+        conds.push('p.school_id = ?');
+        params.push(sid);
+      }
+    }
+    if (typeof region === 'string' && region.trim() && region !== 'All') {
+      const reg = region.trim();
+      conds.push("(COALESCE(NULLIF(s.region, ''), p.region) = ? OR p.region = 'National (All Regions)')");
+      params.push(reg);
+    }
+    if (typeof q === 'string' && q.trim()) {
+      const like = `%${q.trim()}%`;
+      conds.push(
+        `(p.title LIKE ? OR COALESCE(s.name, '') LIKE ? OR p.institution_tier LIKE ? OR p.education_level LIKE ? OR p.region LIKE ? OR COALESCE(s.region, '') LIKE ? OR p.admission_requirements LIKE ? OR p.minimum_qualifications LIKE ? OR p.required_subjects LIKE ? OR p.application_procedure LIKE ? OR p.contact_info LIKE ?)`
+      );
+      params.push(like, like, like, like, like, like, like, like, like, like, like);
+    }
+
+    const whereClause = conds.length > 0 ? `WHERE ${conds.join(' AND ')}` : '';
+
     const rows = db
       .prepare(
-        `SELECT p.*, s.name AS school_name
+        `SELECT p.*, s.name AS school_name, s.region AS school_region,
+                s.institution_category AS school_category, s.directory_section AS directory_section,
+                s.phone AS school_phone, s.email AS school_email, s.website AS school_website,
+                s.physical_address AS school_address, s.logo_url AS school_logo_url
          FROM prospectuses p
          LEFT JOIN schools s ON s.id = p.school_id
-         ORDER BY CASE WHEN p.status = 'Published' THEN 0 ELSE 1 END, p.academic_year DESC`
+         ${whereClause}
+         ORDER BY CASE WHEN p.status = 'Published' THEN 0 ELSE 1 END,
+                  p.is_featured DESC,
+                  CASE WHEN p.school_id IS NOT NULL THEN 0 ELSE 1 END,
+                  p.academic_year DESC,
+                  p.id ASC`
+      )
+      .all(...params) as Array<Record<string, unknown>>;
+
+    let mapped = rows.map((r) => ({
+      ...r,
+      education_level: resolveProspectusEducationLevel(r),
+      documents: parseJsonSafe<string[]>(r.documents_json as string, []),
+      items: parseJsonSafe<Record<string, unknown>>(r.items_json as string, {}),
+    }));
+
+    if (typeof education_level === 'string' && education_level.trim() && education_level !== 'All') {
+      const targetLevel = education_level.trim();
+      mapped = mapped.filter((item) => item.education_level === targetLevel);
+    }
+
+    // Compute live levelCounts across all published prospectuses
+    const allPublishedRows = db
+      .prepare(
+        `SELECT p.education_level, p.institution_tier, s.directory_section, s.institution_category
+         FROM prospectuses p
+         LEFT JOIN schools s ON s.id = p.school_id
+         WHERE p.status = 'Published'`
       )
       .all() as Array<Record<string, unknown>>;
 
+    const levelCounts: Record<string, number> = {};
+    for (const lvl of ADMISSION_EDUCATION_LEVELS) {
+      levelCounts[lvl] = 0;
+    }
+    for (const row of allPublishedRows) {
+      const lvl = resolveProspectusEducationLevel(row);
+      levelCounts[lvl] = (levelCounts[lvl] || 0) + 1;
+    }
+
+    // Featured & flagship institutions from verified directory across educational levels (zero fabricated records)
+    const featuredCandidates = db
+      .prepare(
+        `SELECT s.id, s.name, s.region, s.district, s.town, s.directory_section, s.institution_category,
+                s.boarding_status, s.category, s.website, s.email, s.phone, s.physical_address, s.logo_url,
+                s.admission_requirements, s.application_info, s.verification_status, s.is_featured,
+                (SELECT COUNT(*) FROM prospectuses pr WHERE pr.school_id = s.id AND pr.status = 'Published') AS prospectus_count
+         FROM schools s
+         WHERE s.is_archived = 0
+         ORDER BY s.is_featured DESC,
+                  prospectus_count DESC,
+                  CASE WHEN trim(s.admission_requirements) != '' THEN 0 ELSE 1 END,
+                  CASE WHEN trim(s.website) != '' THEN 0 ELSE 1 END,
+                  CASE WHEN s.verification_status = 'Verified' THEN 0 ELSE 1 END,
+                  s.id ASC
+         LIMIT 60`
+      )
+      .all() as Array<Record<string, unknown>>;
+
+    // Pick balanced representatives across the 6 levels (up to 12 featured institutions)
+    const featuredInstitutions: Array<Record<string, unknown>> = [];
+    const seenIds = new Set<number>();
+    for (const lvl of ADMISSION_EDUCATION_LEVELS) {
+      const matches = featuredCandidates.filter(
+        (sc) => !seenIds.has(Number(sc.id)) && resolveSchoolEducationLevel(sc) === lvl
+      );
+      for (const sc of matches.slice(0, 2)) {
+        seenIds.add(Number(sc.id));
+        featuredInstitutions.push({
+          ...sc,
+          education_level: resolveSchoolEducationLevel(sc),
+        });
+      }
+    }
+    for (const sc of featuredCandidates) {
+      if (featuredInstitutions.length >= 12) break;
+      if (!seenIds.has(Number(sc.id))) {
+        seenIds.add(Number(sc.id));
+        featuredInstitutions.push({
+          ...sc,
+          education_level: resolveSchoolEducationLevel(sc),
+        });
+      }
+    }
+
     res.json({
-      prospectuses: rows.map((r) => ({
-        ...r,
-        documents: parseJsonSafe<string[]>(r.documents_json as string, []),
-        items: parseJsonSafe<Record<string, unknown>>(r.items_json as string, {}),
-      })),
+      prospectuses: mapped,
+      levelCounts,
+      featuredInstitutions,
+    });
+  });
+
+  router.post('/prospectuses/:id/track', (req, res) => {
+    const id = Number(req.params.id);
+    if (!Number.isInteger(id) || id <= 0) {
+      return res.status(400).json({error: 'Invalid prospectus ID.'});
+    }
+    const existing = db.prepare('SELECT id FROM prospectuses WHERE id = ?').get(id);
+    if (!existing) {
+      return res.status(404).json({error: 'Prospectus not found.'});
+    }
+    db.prepare('UPDATE prospectuses SET view_count = view_count + 1 WHERE id = ?').run(id);
+    const updated = db.prepare('SELECT view_count, download_count FROM prospectuses WHERE id = ?').get(id) as {
+      view_count: number;
+      download_count: number;
+    };
+    res.json({ok: true, view_count: updated.view_count, download_count: updated.download_count});
+  });
+
+  router.get('/prospectuses/:id/file', (req, res) => {
+    const id = Number(req.params.id);
+    if (!Number.isInteger(id) || id <= 0) {
+      return res.status(400).json({error: 'Invalid prospectus ID.'});
+    }
+
+    const row = db
+      .prepare(
+        `SELECT p.*, s.name AS school_name, s.region AS school_region, s.directory_section, s.institution_category
+         FROM prospectuses p
+         LEFT JOIN schools s ON s.id = p.school_id
+         WHERE p.id = ?`
+      )
+      .get(id) as Record<string, unknown> | undefined;
+
+    if (!row) {
+      return res.status(404).json({error: 'Prospectus record not found.'});
+    }
+
+    const copyrightConfirmed = Number(row.copyright_confirmed ?? 1) === 1;
+    const distPerm = String(row.distribution_permission || 'Authorised Download');
+    if (!copyrightConfirmed || distPerm === 'Official Link Only') {
+      return res.status(403).json({
+        error: 'Direct file download is restricted by distribution permissions. Please use the institution’s official portal link.',
+      });
+    }
+
+    const disposition = req.query.disposition === 'attachment' ? 'attachment' : 'inline';
+    const rawUrl = String(row.pdf_url || '').trim();
+    const safeSlug = String(row.title || `edutrust-prospectus-${id}`)
+      .toLowerCase()
+      .replace(/[^a-z0-9]+/g, '-')
+      .replace(/(^-|-$)/g, '')
+      .slice(0, 80);
+    const downloadName = `${safeSlug || `edutrust-prospectus-${id}`}.pdf`;
+
+    const setPdfHeaders = (byteSize?: number) => {
+      res.setHeader('Content-Type', 'application/pdf');
+      res.setHeader('X-Content-Type-Options', 'nosniff');
+      res.setHeader('Content-Disposition', `${disposition}; filename="${downloadName}"`);
+      res.setHeader('Cache-Control', 'public, max-age=1800');
+      if (byteSize && byteSize > 0) {
+        res.setHeader('Content-Length', String(byteSize));
+      }
+    };
+
+    const recordUsage = () => {
+      if (disposition === 'attachment') {
+        db.prepare('UPDATE prospectuses SET download_count = download_count + 1 WHERE id = ?').run(id);
+      } else if (req.query.track === '1') {
+        db.prepare('UPDATE prospectuses SET view_count = view_count + 1 WHERE id = ?').run(id);
+      }
+    };
+
+    // 1. Serve verified local PDF uploaded into /uploads/
+    if (rawUrl.startsWith('/uploads/')) {
+      const uploadsDir = path.resolve(process.cwd(), 'uploads');
+      const fileName = path.basename(rawUrl);
+      const resolvedPath = path.resolve(uploadsDir, fileName);
+
+      if (resolvedPath.startsWith(uploadsDir + path.sep) && fs.existsSync(resolvedPath)) {
+        const fd = fs.openSync(resolvedPath, 'r');
+        const head = Buffer.alloc(5);
+        fs.readSync(fd, head, 0, 5, 0);
+        fs.closeSync(fd);
+        if (head.toString('ascii') === '%PDF-') {
+          const stat = fs.statSync(resolvedPath);
+          recordUsage();
+          setPdfHeaders(stat.size);
+          return res.sendFile(resolvedPath);
+        }
+      }
+      return res.status(404).json({error: 'Uploaded prospectus PDF file could not be found on disk.'});
+    }
+
+    // 2. For EduTrust General Recommended Guidance entries without an external third-party PDF,
+    //    generate a clear, factual EduTrust Summary PDF when requested (never impersonating an official school PDF)
+    const allowSummary =
+      req.query.summary === '1' ||
+      (!rawUrl && String(row.requirement_scope || '') !== 'Official School Requirement');
+
+    if (!rawUrl && allowSummary) {
+      const docs = parseJsonSafe<string[]>(row.documents_json as string, []);
+      const itemsObj = parseJsonSafe<{
+        boarding?: string[];
+        day?: string[];
+        categorized?: Array<{category?: string; mode?: string; scope?: string; items?: string[]}>;
+      }>(row.items_json as string, {});
+
+      const sections: string[] = [
+        `STATUS & SCOPE: ${String(row.requirement_scope || 'General Recommended Guidance')} | Academic Year: ${String(row.academic_year || '')} | Version: ${String(row.version_label || '')}`,
+        `EDUCATIONAL LEVEL: ${resolveProspectusEducationLevel(row)} | Region: ${String(row.school_region || row.region || 'National (All Regions)')}`,
+      ];
+      if (row.admission_requirements) {
+        sections.push(`ADMISSION REQUIREMENTS:\n${String(row.admission_requirements)}`);
+      }
+      if (row.minimum_qualifications) {
+        sections.push(`MINIMUM ENTRY QUALIFICATIONS:\n${String(row.minimum_qualifications)}`);
+      }
+      if (row.required_subjects) {
+        sections.push(`REQUIRED SUBJECTS:\n${String(row.required_subjects)}`);
+      }
+      if (row.application_procedure) {
+        sections.push(`APPLICATION PROCEDURE:\n${String(row.application_procedure)}`);
+      }
+      if (row.application_deadline) {
+        sections.push(`APPLICATION DEADLINE / TIMELINE:\n${String(row.application_deadline)}`);
+      }
+      if (row.reporting_date) {
+        sections.push(`REPORTING WINDOW:\n${String(row.reporting_date)}`);
+      }
+      if (row.official_portal_url) {
+        sections.push(`OFFICIAL APPLICATION PORTAL:\n${String(row.official_portal_url)}`);
+      }
+      if (row.contact_info) {
+        sections.push(`ADMISSIONS CONTACT INFORMATION:\n${String(row.contact_info)}`);
+      }
+      if (docs.length > 0) {
+        sections.push(`REQUIRED DOCUMENTS:\n${docs.map((d) => `- ${d}`).join('\n')}`);
+      }
+      if (Array.isArray(itemsObj.categorized) && itemsObj.categorized.length > 0) {
+        const catBlocks = itemsObj.categorized
+          .map(
+            (g) =>
+              `${g.category || 'Items'} (${g.mode || 'Both'} - ${g.scope || 'General Recommended'}):\n${(g.items || [])
+                .map((it) => `- ${it}`)
+                .join('\n')}`
+          )
+          .join('\n\n');
+        sections.push(`PREPARATION CHECKLIST BY CATEGORY:\n${catBlocks}`);
+      } else if (Array.isArray(itemsObj.boarding) && itemsObj.boarding.length > 0) {
+        sections.push(`BOARDING PREPARATION ITEMS:\n${itemsObj.boarding.map((it) => `- ${it}`).join('\n')}`);
+      }
+      if (row.uniform_notes) {
+        sections.push(`UNIFORM & DRESS GUIDANCE:\n${String(row.uniform_notes)}`);
+      }
+      if (row.rules_notes) {
+        sections.push(`IMPORTANT PREPARATION NOTE:\n${String(row.rules_notes)}`);
+      }
+
+      const pdfBuf = buildLearningResourcePdfBuffer({
+        title: String(row.title || 'EduTrust Ghana Admission & Prospectus Summary'),
+        category: 'Admission & Prospectus Centre',
+        subject: resolveProspectusEducationLevel(row),
+        level_tag: String(row.academic_year || 'Current Cycle'),
+        exam_type: String(row.requirement_scope || 'General Guidance'),
+        summary:
+          'EduTrust Ghana Educational Guidance Summary. Always confirm final uniform rules, fees, and reporting dates directly on your official institutional admission letter or portal.',
+        body: sections.join('\n\n'),
+        copyright_owner: 'EduTrust Ghana Academic & Admissions Guidance',
+        source_attribution: String(row.source_attribution || 'EduTrust Ghana Verified Admission Guidance'),
+        license_type: 'Free Student Reference',
+        mode: 'resource',
+      });
+
+      recordUsage();
+      setPdfHeaders(pdfBuf.length);
+      return res.send(pdfBuf);
+    }
+
+    return res.status(404).json({
+      error: 'No locally hosted PDF document is attached to this entry. Use the official institutional portal link.',
     });
   });
 
@@ -756,7 +1254,56 @@ export function createPublicRouter(db: Database.Database): Router {
   router.put('/checklist/:sessionKey', (req, res) => {
     const key = String(req.params.sessionKey || '').slice(0, 80);
     if (!key) return res.status(400).json({error: 'Session key required.'});
-    const {school_id, boarding_mode, selected_school_use_group, checked_items} = req.body || {};
+    const {school_id, active_prospectus_id, boarding_mode, selected_school_use_group, checked_items} = req.body || {};
+    const mode = boarding_mode === 'Day' ? 'Day' : 'Boarding';
+    const group = ['Group 1', 'Group 2', 'Group 3'].includes(selected_school_use_group)
+      ? selected_school_use_group
+      : 'Group 1';
+    const checkedArr = Array.isArray(checked_items) ? checked_items.map(String) : [];
+    const uid = req.user?.id ?? null;
+
+    db.prepare(
+      `INSERT INTO checklist_progress (session_key, user_id, school_id, active_prospectus_id, boarding_mode, selected_school_use_group, checked_items_json, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, datetime('now'))
+       ON CONFLICT(session_key) DO UPDATE SET
+         user_id = COALESCE(excluded.user_id, checklist_progress.user_id),
+         school_id = excluded.school_id,
+         active_prospectus_id = excluded.active_prospectus_id,
+         boarding_mode = excluded.boarding_mode,
+         selected_school_use_group = excluded.selected_school_use_group,
+         checked_items_json = excluded.checked_items_json,
+         updated_at = datetime('now')`
+    ).run(
+      key,
+      uid,
+      school_id ? Number(school_id) : null,
+      active_prospectus_id ? Number(active_prospectus_id) : null,
+      mode,
+      group,
+      JSON.stringify(checkedArr)
+    );
+
+    res.json({ok: true, saved_at: new Date().toISOString()});
+  });
+
+  router.get('/student/checklist', requireAuth, (req, res) => {
+    const row = db
+      .prepare('SELECT * FROM checklist_progress WHERE user_id = ? ORDER BY updated_at DESC LIMIT 1')
+      .get(req.user!.id) as Record<string, unknown> | undefined;
+    if (!row) {
+      return res.json({progress: null});
+    }
+    return res.json({
+      progress: {
+        ...row,
+        checked_items: parseJsonSafe<string[]>(row.checked_items_json as string, []),
+      },
+    });
+  });
+
+  router.put('/student/checklist', requireAuth, (req, res) => {
+    const userKey = `user-${req.user!.id}`;
+    const {school_id, active_prospectus_id, boarding_mode, selected_school_use_group, checked_items} = req.body || {};
     const mode = boarding_mode === 'Day' ? 'Day' : 'Boarding';
     const group = ['Group 1', 'Group 2', 'Group 3'].includes(selected_school_use_group)
       ? selected_school_use_group
@@ -764,17 +1311,26 @@ export function createPublicRouter(db: Database.Database): Router {
     const checkedArr = Array.isArray(checked_items) ? checked_items.map(String) : [];
 
     db.prepare(
-      `INSERT INTO checklist_progress (session_key, school_id, boarding_mode, selected_school_use_group, checked_items_json, updated_at)
-       VALUES (?, ?, ?, ?, ?, datetime('now'))
+      `INSERT INTO checklist_progress (session_key, user_id, school_id, active_prospectus_id, boarding_mode, selected_school_use_group, checked_items_json, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, datetime('now'))
        ON CONFLICT(session_key) DO UPDATE SET
          school_id = excluded.school_id,
+         active_prospectus_id = excluded.active_prospectus_id,
          boarding_mode = excluded.boarding_mode,
          selected_school_use_group = excluded.selected_school_use_group,
          checked_items_json = excluded.checked_items_json,
          updated_at = datetime('now')`
-    ).run(key, school_id ? Number(school_id) : null, mode, group, JSON.stringify(checkedArr));
+    ).run(
+      userKey,
+      req.user!.id,
+      school_id ? Number(school_id) : null,
+      active_prospectus_id ? Number(active_prospectus_id) : null,
+      mode,
+      group,
+      JSON.stringify(checkedArr)
+    );
 
-    res.json({ok: true});
+    res.json({ok: true, saved_at: new Date().toISOString()});
   });
 
   // School Selection Guidance Checker (NEVER fabricates official CSSPS cut-off points)
@@ -968,37 +1524,81 @@ export function createPublicRouter(db: Database.Database): Router {
 
   // Contextual Advertising Display & Event Tracking (No behavioural or child profiling)
   router.get('/ads', (req, res) => {
-    const placement = typeof req.query.placement === 'string' ? req.query.placement : '';
-    const today = new Date().toISOString().slice(0, 10);
+    const placement = typeof req.query.placement === 'string' ? req.query.placement.trim() : '';
+    const today = getAccraNow().date;
     let sql = `
-      SELECT id, advertiser_name, title, description, format, category, placement, destination_url, banner_url, school_id
-      FROM advertisements
-      WHERE approval_status = 'Approved' AND start_date <= ? AND end_date >= ?
+      SELECT a.id, a.advertiser_name, a.title, a.description, a.format, a.category,
+             a.placement, a.destination_url, a.banner_url, a.school_id, s.name AS school_name
+      FROM advertisements a
+      LEFT JOIN schools s ON s.id = a.school_id
+      WHERE a.approval_status = 'Approved'
+        AND (a.start_date = '' OR a.start_date <= ?)
+        AND (a.end_date = '' OR a.end_date >= ?)
     `;
     const params: unknown[] = [today, today];
     if (placement) {
-      sql += ' AND placement = ?';
-      params.push(placement);
+      sql += ` AND (
+        EXISTS (
+          SELECT 1 FROM advertisement_placements ap
+          WHERE ap.advertisement_id = a.id AND ap.placement = ?
+        )
+        OR (
+          NOT EXISTS (SELECT 1 FROM advertisement_placements ap2 WHERE ap2.advertisement_id = a.id)
+          AND a.placement = ?
+        )
+      )`;
+      params.push(placement, placement);
     }
-    sql += ' ORDER BY id DESC LIMIT 4';
-    const ads = db.prepare(sql).all(...params);
+    sql += ' ORDER BY a.id DESC LIMIT 4';
+    const rawAds = db.prepare(sql).all(...params) as Array<Record<string, unknown>>;
+    const ads = rawAds.map((a) => ({
+      ...a,
+      placement: placement || String(a.placement || ''),
+      destination_url: sanitizeExternalUrl(String(a.destination_url || ''), false) || '',
+    }));
+    res.setHeader('Cache-Control', 'no-store');
     res.json({ads});
   });
 
-  router.post('/ads/:id/event', formLimiter, (req, res) => {
+  router.post('/ads/:id/event', adEventLimiter, (req, res) => {
     const id = Number(req.params.id);
     const {event_type, placement} = req.body || {};
-    if (!Number.isInteger(id) || (event_type !== 'impression' && event_type !== 'click')) {
+    if (!Number.isInteger(id) || id <= 0 || (event_type !== 'impression' && event_type !== 'click')) {
       return res.status(400).json({error: 'Invalid ad event.'});
     }
+    const existingAd = db
+      .prepare('SELECT id, approval_status, start_date, end_date FROM advertisements WHERE id = ?')
+      .get(id) as
+      | {id: number; approval_status: string; start_date: string; end_date: string}
+      | undefined;
+    if (!existingAd) {
+      return res.status(404).json({error: 'Advertisement not found.'});
+    }
+    const today = getAccraNow().date;
+    const isDateEligible =
+      (!existingAd.start_date || existingAd.start_date <= today) &&
+      (!existingAd.end_date || existingAd.end_date >= today);
+    if (existingAd.approval_status !== 'Approved' || !isDateEligible) {
+      return res.json({ok: true, ignored: true});
+    }
     const col = event_type === 'impression' ? 'impressions_count' : 'clicks_count';
-    db.prepare(`UPDATE advertisements SET ${col} = ${col} + 1 WHERE id = ? AND approval_status = 'Approved'`).run(id);
-    db.prepare('INSERT INTO ad_events (advertisement_id, event_type, placement) VALUES (?, ?, ?)').run(
-      id,
-      event_type,
-      String(placement || '').slice(0, 80)
-    );
-    res.json({ok: true});
+    const recordTx = db.transaction(() => {
+      db.prepare(`UPDATE advertisements SET ${col} = ${col} + 1 WHERE id = ?`).run(id);
+      db.prepare('INSERT INTO ad_events (advertisement_id, event_type, placement) VALUES (?, ?, ?)').run(
+        id,
+        event_type,
+        String(placement || '').slice(0, 80)
+      );
+      return db
+        .prepare('SELECT impressions_count, clicks_count FROM advertisements WHERE id = ?')
+        .get(id) as {impressions_count: number; clicks_count: number};
+    });
+    const updated = recordTx();
+    res.json({
+      ok: true,
+      impressions_count: updated.impressions_count,
+      clicks_count: updated.clicks_count,
+    });
   });
 
   // Help & Support Submission (Private — never published)
@@ -1210,37 +1810,308 @@ export function createPublicRouter(db: Database.Database): Router {
 
   router.post('/career-assessment/evaluate', (req, res) => {
     const {
+      educationLevel = 'JHS / BECE',
       favoriteSubjects = [],
       interests = [],
+      strengthsAbilities = [],
       talentsSkills = [],
       preferredActivities = [],
       academicInterests = [],
       workEnvironments = [],
       careerAmbitions = '',
+      saveToAccount = true,
     } = req.body || {};
 
-    const toArr = (v: unknown) => (Array.isArray(v) ? v.map((x) => String(x).trim()) : []);
+    const toArr = (v: unknown) =>
+      Array.isArray(v)
+        ? Array.from(new Set(v.map((x) => String(x).trim()).filter(Boolean))).slice(0, 30)
+        : [];
     const selSubjects = toArr(favoriteSubjects);
     const selInterests = toArr(interests);
-    const selSkills = toArr(talentsSkills);
+    const selStrengthsAbilities = toArr(strengthsAbilities);
+    const selTalentsSkills = toArr(talentsSkills);
+    const selSkills = Array.from(new Set([...selStrengthsAbilities, ...selTalentsSkills]));
     const selActivities = toArr(preferredActivities);
     const selAcademic = toArr(academicInterests);
     const selEnvs = toArr(workEnvironments);
-    const ambitionText = typeof careerAmbitions === 'string' ? careerAmbitions.trim().toLowerCase() : '';
+    const rawAmbitionText =
+      typeof careerAmbitions === 'string' ? careerAmbitions.trim().slice(0, 500) : '';
+    const ambitionText = rawAmbitionText.toLowerCase();
+    const allowedLevels = ['JHS / BECE', 'SHS / WASSCE', 'SHS Graduate / Applicant'];
+    const cleanLevel =
+      typeof educationLevel === 'string' && allowedLevels.includes(educationLevel.trim())
+        ? educationLevel.trim()
+        : 'JHS / BECE';
 
     if (selSubjects.length === 0 && selInterests.length === 0 && selSkills.length === 0) {
       return res.status(400).json({
-        error: 'Please select at least one favourite subject, personal interest, or strength so we can generate tailored career suggestions.',
+        error:
+          'Please select at least one favourite subject, personal interest, or strength so we can generate tailored career suggestions.',
       });
     }
+
+    const STOP_WORDS = new Set([
+      'and',
+      'for',
+      'with',
+      'the',
+      'into',
+      'from',
+      'your',
+      'work',
+      'general',
+      'applied',
+      'studies',
+      'science',
+    ]);
+
+    const DOMAIN_SYNONYMS: Record<string, string[]> = {
+      engineering: [
+        'engineering',
+        'building',
+        'construction',
+        'architecture',
+        'structural',
+        'prototyping',
+        'spatial',
+        'cad',
+        'site',
+        'physics',
+        'technical drawing',
+      ],
+      health: [
+        'medicine',
+        'healthcare',
+        'health',
+        'hospital',
+        'clinic',
+        'nursing',
+        'midwife',
+        'pharmacy',
+        'medical',
+        'biology',
+        'chemistry',
+        'saving lives',
+        'helping people',
+        'patient',
+        'diagnostic',
+        'empathy',
+        'care',
+        'precision',
+        'dietetics',
+        'nutrition',
+      ],
+      computing: [
+        'computing',
+        'coding',
+        'ict',
+        'tech',
+        'technology',
+        'software',
+        'cybersecurity',
+        'digital',
+        'algorithmic',
+        'analytical',
+        'problem solving',
+        'data',
+        'innovation',
+        'network',
+        'systems',
+        'stem',
+      ],
+      business: [
+        'business',
+        'finance',
+        'accounting',
+        'economics',
+        'commerce',
+        'entrepreneurship',
+        'enterprise',
+        'financial',
+        'management',
+        'numbers',
+        'markets',
+        'bank',
+        'leadership',
+        'organising',
+        'negotiation',
+        'decision',
+      ],
+      agriculture: [
+        'agriculture',
+        'agri',
+        'agronomy',
+        'veterinary',
+        'nature',
+        'environment',
+        'environmental',
+        'farm',
+        'forest',
+        'forestry',
+        'greenhouse',
+        'field station',
+        'sustainability',
+        'food security',
+        'animal',
+        'crop',
+        'soil',
+      ],
+      creative: [
+        'creative',
+        'art',
+        'arts',
+        'visual',
+        'media',
+        'design',
+        'storytelling',
+        'music',
+        'literature',
+        'drawing',
+        'journalism',
+        'broadcast',
+        'film',
+        'studio',
+        'communication',
+      ],
+      law: [
+        'law',
+        'legal',
+        'justice',
+        'governance',
+        'policy',
+        'diplomacy',
+        'government',
+        'history',
+        'social studies',
+        'humanities',
+        'debate',
+        'debating',
+        'writing',
+        'persuasion',
+        'advocacy',
+        'public service',
+        'education',
+        'teaching',
+        'classroom',
+        'mentorship',
+        'community',
+      ],
+      tvet: [
+        'tvet',
+        'trades',
+        'craft',
+        'hands-on',
+        'robotics',
+        'workshop',
+        'repair',
+        'repairing',
+        'assembling',
+        'practical making',
+        'electricity',
+        'electronics',
+        'automotive',
+        'hospitality',
+        'culinary',
+        'food',
+        'nutrition',
+        'vocational',
+        'solar',
+      ],
+    };
+
+    const tokenize = (val: string): string[] =>
+      val
+        .toLowerCase()
+        .split(/[^a-z0-9]+/)
+        .filter((w) => w.length >= 3 && !STOP_WORDS.has(w));
+
+    const getDomainBuckets = (val: string): string[] => {
+      const low = val.toLowerCase();
+      return Object.entries(DOMAIN_SYNONYMS)
+        .filter(([, terms]) => terms.some((term) => low.includes(term)))
+        .map(([bucket]) => bucket);
+    };
+
+    const matchStrength = (tag: string, selectedList: string[]): number => {
+      const tagLow = tag.toLowerCase();
+      const tagTokens = tokenize(tag);
+      const tagBuckets = getDomainBuckets(tag);
+      let best = 0;
+
+      for (const sel of selectedList) {
+        const selLow = sel.toLowerCase();
+        if (selLow === tagLow || selLow.includes(tagLow) || tagLow.includes(selLow)) {
+          return 2;
+        }
+        const selTokens = tokenize(sel);
+        const tokenOverlap = tagTokens.some((t) =>
+          selTokens.some((s) => s === t || (s.length >= 4 && t.startsWith(s.slice(0, 4))) || (t.length >= 4 && s.startsWith(t.slice(0, 4))))
+        );
+        if (tokenOverlap) {
+          best = Math.max(best, 1.5);
+          continue;
+        }
+
+        if (tagBuckets.length > 0) {
+          const selBuckets = getDomainBuckets(sel);
+          if (tagBuckets.some((b) => selBuckets.includes(b))) {
+            best = Math.max(best, 1);
+          }
+        }
+      }
+      return best;
+    };
 
     const rows = db
       .prepare('SELECT * FROM career_assessment_tracks WHERE is_published = 1 ORDER BY sort_order ASC, id ASC')
       .all() as Array<Record<string, unknown>>;
 
+    const pathwayRows = db
+      .prepare('SELECT * FROM career_pathways WHERE is_published = 1 ORDER BY id ASC')
+      .all() as Array<Record<string, unknown>>;
+
+    const parsedPathways = pathwayRows.map((c) => ({
+      id: Number(c.id),
+      slug: String(c.slug),
+      title: String(c.title),
+      career_category: String(c.career_category || ''),
+      secondary_categories: parseJsonSafe<string[]>(c.secondary_categories_json as string, []),
+      description: String(c.description),
+      responsibilities: parseJsonSafe<string[]>(c.responsibilities_json as string, []),
+      required_qualifications: String(c.required_qualifications || ''),
+      programmes: parseJsonSafe<string[]>(c.programmes_json as string, []),
+      subjects: parseJsonSafe<string[]>(c.subjects_json as string, []),
+      skills: parseJsonSafe<string[]>(c.skills_json as string, []),
+      tertiary_courses: parseJsonSafe<string[]>(c.tertiary_courses_json as string, []),
+      tvet_pathways: parseJsonSafe<string[]>(c.tvet_pathways_json as string, []),
+      certifications: parseJsonSafe<string[]>(c.certifications_json as string, []),
+      further_study: parseJsonSafe<string[]>(c.further_study_json as string, []),
+      industries: parseJsonSafe<string[]>(c.industries_json as string, []),
+      employment_areas: parseJsonSafe<string[]>(c.employment_areas_json as string, []),
+      entrepreneurship: parseJsonSafe<string[]>(c.entrepreneurship_json as string, []),
+      career_progression: parseJsonSafe<string[]>(c.career_progression_json as string, []),
+    }));
+
+    const TRACK_TO_PATHWAY_SLUGS: Record<string, string[]> = {
+      'engineering-architecture': ['civil-engineer', 'renewable-energy-tech', 'automotive-mechatronics-technician'],
+      'medicine-allied-health': ['medical-doctor', 'registered-nurse-midwife', 'dietitian', 'biomedical-environmental-scientist'],
+      'computing-cybersecurity-ict': ['software-engineer', 'graphic-ui-designer'],
+      'business-finance-entrepreneurship': ['chartered-accountant', 'agri-tech-sme-founder'],
+      'agriculture-vet-environment': ['agronomist', 'biomedical-environmental-scientist', 'agri-tech-sme-founder'],
+      'creative-arts-media-communication': ['graphic-ui-designer', 'educator'],
+      'law-governance-education': ['lawyer', 'educator'],
+      'tvet-applied-trades-hospitality': ['automotive-mechatronics-technician', 'renewable-energy-tech', 'civil-engineer', 'dietitian'],
+    };
+
     const hasSub = (needle: string) =>
       selSubjects.some((s) => s.toLowerCase().includes(needle.toLowerCase())) ||
       selAcademic.some((s) => s.toLowerCase().includes(needle.toLowerCase()));
+
+    const hasInterest = (needle: string) =>
+      selInterests.some((s) => s.toLowerCase().includes(needle.toLowerCase()));
+
+    const dedupe = (items: string[]): string[] =>
+      Array.from(new Set(items.map((x) => x.trim()).filter(Boolean)));
 
     const scored = rows.map((r) => {
       const interestTags = parseJsonSafe<string[]>(r.interest_tags_json as string, []);
@@ -1248,59 +2119,114 @@ export function createPublicRouter(db: Database.Database): Router {
       const skillTriggers = parseJsonSafe<string[]>(r.skill_triggers_json as string, []);
       const envTags = parseJsonSafe<string[]>(r.environment_tags_json as string, []);
       const careerExamples = parseJsonSafe<string[]>(r.career_examples_json as string, []);
+      const shsProgrammes = parseJsonSafe<string[]>(r.shs_programmes_json as string, []);
+      const subjectCombinations = parseJsonSafe<string[]>(r.subject_combinations_json as string, []);
+      const tertiaryQualifications = parseJsonSafe<string[]>(r.tertiary_qualifications_json as string, []);
 
       let score = 0;
       const matchedReasons: string[] = [];
 
-      const subjMatches = subjectTriggers.filter((t) =>
-        [...selSubjects, ...selAcademic].some((s) => s.toLowerCase() === t.toLowerCase() || s.toLowerCase().includes(t.toLowerCase()) || t.toLowerCase().includes(s.toLowerCase()))
-      );
+      const subjMatches: string[] = [];
+      for (const t of subjectTriggers) {
+        const str = matchStrength(t, [...selSubjects, ...selAcademic]);
+        if (str > 0) {
+          subjMatches.push(t);
+          score += Math.round(str * 2.5);
+        }
+      }
       if (subjMatches.length > 0) {
-        score += subjMatches.length * 4;
-        matchedReasons.push(`Favourite subjects aligned: ${subjMatches.join(', ')}`);
+        matchedReasons.push(`Aligned subjects & domains: ${subjMatches.join(', ')}`);
       }
 
-      const intMatches = interestTags.filter((t) =>
-        [...selInterests, ...selActivities].some((i) => i.toLowerCase() === t.toLowerCase() || i.toLowerCase().includes(t.toLowerCase()))
-      );
+      const intMatches: string[] = [];
+      for (const t of interestTags) {
+        const str = matchStrength(t, [...selInterests, ...selActivities]);
+        if (str > 0) {
+          intMatches.push(t);
+          score += Math.round(str * 2);
+        }
+      }
       if (intMatches.length > 0) {
-        score += intMatches.length * 3;
-        matchedReasons.push(`Interests & activities matched: ${intMatches.join(', ')}`);
+        matchedReasons.push(`Matched interests & activities: ${intMatches.join(', ')}`);
       }
 
-      const skillMatches = skillTriggers.filter((t) =>
-        selSkills.some((sk) => sk.toLowerCase() === t.toLowerCase() || sk.toLowerCase().includes(t.toLowerCase()))
-      );
+      const skillMatches: string[] = [];
+      for (const t of skillTriggers) {
+        const str = matchStrength(t, selSkills);
+        if (str > 0) {
+          skillMatches.push(t);
+          score += Math.round(str * 2);
+        }
+      }
       if (skillMatches.length > 0) {
-        score += skillMatches.length * 3;
-        matchedReasons.push(`Personal strengths: ${skillMatches.join(', ')}`);
+        matchedReasons.push(`Personal strengths matched: ${skillMatches.join(', ')}`);
       }
 
-      const envMatches = envTags.filter((t) =>
-        selEnvs.some((e) => e.toLowerCase() === t.toLowerCase() || e.toLowerCase().includes(t.toLowerCase()))
-      );
+      const envMatches: string[] = [];
+      for (const t of envTags) {
+        const str = matchStrength(t, selEnvs);
+        if (str > 0) {
+          envMatches.push(t);
+          score += Math.round(str * 1.5);
+        }
+      }
       if (envMatches.length > 0) {
-        score += envMatches.length * 2;
-        matchedReasons.push(`Preferred work environment: ${envMatches.join(', ')}`);
+        matchedReasons.push(`Work environment fit: ${envMatches.join(', ')}`);
       }
 
-      // Specific Ghanaian subject synergy boosts
+      // Specific Ghanaian subject & interest synergy boosts
       const slug = String(r.slug);
-      if (slug === 'engineering-architecture' && hasSub('math') && hasSub('phys')) score += 5;
-      if (slug === 'medicine-allied-health' && hasSub('biol') && hasSub('chem')) score += 6;
-      if (slug === 'computing-cybersecurity-ict' && (hasSub('comput') || hasSub('ict'))) score += 5;
-      if (slug === 'business-finance-entrepreneurship' && (hasSub('busi') || hasSub('econ') || hasSub('account'))) score += 5;
-      if (slug === 'agriculture-vet-environment' && hasSub('agri')) score += 5;
-      if (slug === 'creative-arts-media-communication' && (hasSub('art') || hasSub('liter') || hasSub('music'))) score += 5;
+      if (slug === 'engineering-architecture' && ((hasSub('math') && hasSub('phys')) || hasInterest('engineering'))) score += 6;
+      if (slug === 'medicine-allied-health' && ((hasSub('biol') && hasSub('chem')) || hasInterest('medicine'))) score += 6;
+      if (slug === 'computing-cybersecurity-ict' && (hasSub('comput') || hasSub('ict') || hasInterest('coding'))) score += 6;
+      if (slug === 'business-finance-entrepreneurship' && (hasSub('busi') || hasSub('econ') || hasSub('account') || hasInterest('business'))) score += 6;
+      if (slug === 'agriculture-vet-environment' && (hasSub('agri') || hasInterest('agriculture'))) score += 6;
+      if (slug === 'creative-arts-media-communication' && (hasSub('art') || hasSub('liter') || hasSub('music') || hasInterest('creative'))) score += 6;
+      if (slug === 'law-governance-education' && (hasSub('govern') || hasSub('histor') || hasSub('liter') || hasSub('social') || hasInterest('law') || hasInterest('teaching'))) score += 6;
+      if (slug === 'tvet-applied-trades-hospitality' && (hasSub('electric') || hasSub('electron') || hasSub('nutrition') || hasSub('tvet') || hasInterest('trades'))) score += 6;
 
       if (ambitionText) {
-        const titleWords = String(r.title).toLowerCase().split(/\W+/).filter((w) => w.length > 3);
-        const exampleMatch = careerExamples.some((c) => ambitionText.includes(c.toLowerCase().split(' ')[0]));
+        const titleWords = String(r.title)
+          .toLowerCase()
+          .split(/\W+/)
+          .filter((w) => w.length > 3);
+        const exampleMatch = careerExamples.some((c) =>
+          c
+            .toLowerCase()
+            .split(/\W+/)
+            .filter((w) => w.length > 3)
+            .some((w) => ambitionText.includes(w))
+        );
         if (exampleMatch || titleWords.some((w) => ambitionText.includes(w))) {
           score += 4;
           matchedReasons.push('Aligned with your stated career ambition');
         }
       }
+
+      const mappedSlugs = TRACK_TO_PATHWAY_SLUGS[slug] || [];
+      let relatedPathways = parsedPathways.filter((p) => mappedSlugs.includes(p.slug));
+      if (relatedPathways.length === 0) {
+        relatedPathways = parsedPathways.filter((p) =>
+          p.programmes.some((prog) => shsProgrammes.includes(prog))
+        );
+      }
+
+      const skillsRequired = dedupe([
+        ...skillTriggers,
+        ...relatedPathways.flatMap((p) => p.skills),
+      ]);
+      const qualificationsRequired = dedupe([
+        ...tertiaryQualifications,
+        ...relatedPathways.flatMap((p) => p.further_study),
+      ]);
+      const universityCourses = dedupe([
+        ...tertiaryQualifications,
+        ...relatedPathways.flatMap((p) => p.tertiary_courses),
+      ]);
+      const employmentOptions = dedupe([
+        ...relatedPathways.flatMap((p) => p.employment_areas),
+        ...relatedPathways.flatMap((p) => p.entrepreneurship.map((e) => `Entrepreneurship: ${e}`)),
+      ]);
 
       return {
         id: r.id,
@@ -1310,9 +2236,19 @@ export function createPublicRouter(db: Database.Database): Router {
         why_suggested: String(r.why_suggested),
         matchedReasons,
         career_examples: careerExamples,
-        shs_programmes: parseJsonSafe<string[]>(r.shs_programmes_json as string, []),
-        subject_combinations: parseJsonSafe<string[]>(r.subject_combinations_json as string, []),
-        tertiary_qualifications: parseJsonSafe<string[]>(r.tertiary_qualifications_json as string, []),
+        shs_programmes: shsProgrammes,
+        subject_combinations: subjectCombinations,
+        tertiary_qualifications: tertiaryQualifications,
+        university_courses: universityCourses,
+        skills_required: skillsRequired,
+        qualifications_required: qualificationsRequired,
+        related_pathways: relatedPathways,
+        progression_stages: {
+          shs: dedupe([...shsProgrammes, ...subjectCombinations]),
+          tertiary: universityCourses,
+          qualifications: dedupe(relatedPathways.flatMap((p) => p.further_study)),
+          employment: employmentOptions,
+        },
       };
     });
 
@@ -1320,69 +2256,1391 @@ export function createPublicRouter(db: Database.Database): Router {
     const topMatches = scored.filter((m) => m.score > 0).slice(0, 4);
     const recommendations = topMatches.length > 0 ? topMatches : scored.slice(0, 3);
 
+    const studentProfileSummary = {
+      educationLevel: cleanLevel,
+      preferredSubjects: selSubjects,
+      identifiedInterests: selInterests,
+      identifiedStrengths: selSkills,
+      identifiedStrengthsAbilities: selStrengthsAbilities,
+      identifiedSkillsTalents: selTalentsSkills,
+      preferredActivities: selActivities,
+      academicDomains: selAcademic,
+      preferredWorkEnvironments: selEnvs,
+      careerAmbitions: rawAmbitionText,
+    };
+
+    let savedAssessmentId: number | null = null;
+    if (req.user && saveToAccount !== false) {
+      const answersSnapshot = {
+        favoriteSubjects: selSubjects,
+        interests: selInterests,
+        strengthsAbilities: selStrengthsAbilities,
+        talentsSkills: selTalentsSkills,
+        workEnvironments: selEnvs,
+        careerAmbitions: rawAmbitionText,
+      };
+      const recSnapshot = recommendations.map((r) => ({
+        slug: r.slug,
+        title: r.title,
+        score: r.score,
+        shs_programmes: r.shs_programmes,
+        career_examples: r.career_examples,
+      }));
+      const info = db
+        .prepare(
+          `INSERT INTO student_career_assessments (
+             user_id, education_level, answers_json, profile_summary_json, recommendations_json
+           ) VALUES (?, ?, ?, ?, ?)`
+        )
+        .run(
+          req.user.id,
+          cleanLevel,
+          JSON.stringify(answersSnapshot),
+          JSON.stringify(studentProfileSummary),
+          JSON.stringify(recSnapshot)
+        );
+      savedAssessmentId = Number(info.lastInsertRowid);
+    }
+
     res.json({
       disclaimer:
-        'EDUCATIONAL GUIDANCE ONLY: This assessment highlights suggested career clusters based on your stated interests and subjects. It is not a psychological test and does not guarantee admission or employment. Discuss options with a parent/guardian and a registered guidance counsellor.',
+        'EDUCATIONAL GUIDANCE ONLY: This assessment highlights suggested career clusters based on your stated interests and subjects. It is not a psychological test and does not guarantee admission or employment. Official admission criteria must be verified directly with each institution and GES/CSSPS.',
+      privacyNotice: savedAssessmentId
+        ? 'Private & Confidential: This assessment is saved exclusively to your signed-in student account so you can review past sessions privately. It is never shared with advertisers, schools, or other users.'
+        : 'Privacy Protected: Your questionnaire selections and career ambitions are evaluated only in real time for your screen and are not saved to our database.',
+      savedAssessmentId,
+      studentProfileSummary,
       recommendations,
     });
   });
 
+  const learningTrackLimiter = createRateLimiter(300, 15 * 60 * 1000);
+
+  const resolveLocalLearningFileSize = (rawUrl: string): number => {
+    const cleaned = String(rawUrl || '').trim();
+    if (!cleaned.startsWith('/uploads/') && !cleaned.startsWith('/learning-materials/')) return 0;
+    const baseDir = cleaned.startsWith('/uploads/')
+      ? path.resolve(process.cwd(), 'uploads')
+      : getLearningMaterialsDir();
+    const resolved = path.resolve(baseDir, path.basename(cleaned));
+    if (!resolved.startsWith(baseDir + path.sep)) return 0;
+    try {
+      const stat = fs.statSync(resolved);
+      return stat.isFile() ? stat.size : 0;
+    } catch {
+      return 0;
+    }
+  };
+
+  const enrichLearningResource = (row: Record<string, unknown>) => {
+    const storedMainSize = Number(row.file_size_bytes || 0);
+    const storedGuideSize = Number(row.answer_guide_size_bytes || 0);
+    const mainSize = storedMainSize > 0 ? storedMainSize : resolveLocalLearningFileSize(String(row.file_url || ''));
+    const guideSize = storedGuideSize > 0 ? storedGuideSize : resolveLocalLearningFileSize(String(row.answer_guide_url || ''));
+    return {
+      ...row,
+      file_size_bytes: mainSize,
+      answer_guide_size_bytes: guideSize,
+    };
+  };
+
   // --- EDUCATIONAL LEARNING CENTRE ---
   router.get('/learning-resources', (req, res) => {
-    const {category, q, resource_type} = req.query;
-    const conds: string[] = ['is_published = 1'];
+    const {category, subject, level, resource_type, exam_type, has_answer_guide, featured, ids, sort, q} = req.query;
+    const conds: string[] = ['is_published = 1', 'copyright_confirmed = 1'];
     const params: unknown[] = [];
+
+    if (typeof ids === 'string' && ids.trim()) {
+      const parsedIds = Array.from(
+        new Set(
+          ids
+            .split(',')
+            .map((x) => Number(x.trim()))
+            .filter((n) => Number.isInteger(n) && n > 0)
+        )
+      ).slice(0, 100);
+      if (parsedIds.length === 0) {
+        conds.push('1 = 0');
+      } else {
+        conds.push(`id IN (${parsedIds.map(() => '?').join(',')})`);
+        params.push(...parsedIds);
+      }
+    }
+    if (featured === '1' || featured === 'true') {
+      conds.push('is_featured = 1');
+    }
     if (typeof category === 'string' && category.trim() && category !== 'All') {
       conds.push('category = ?');
       params.push(category.trim());
+    }
+    if (typeof subject === 'string' && subject.trim() && subject !== 'All') {
+      conds.push('subject = ?');
+      params.push(subject.trim());
+    }
+    if (typeof level === 'string' && level.trim() && level !== 'All') {
+      const lvl = level.trim();
+      conds.push('(education_level = ? OR level_tag LIKE ?)');
+      params.push(lvl, `%${lvl}%`);
     }
     if (typeof resource_type === 'string' && resource_type.trim() && resource_type !== 'All') {
       conds.push('resource_type = ?');
       params.push(resource_type.trim());
     }
+    if (typeof exam_type === 'string' && exam_type.trim() && exam_type !== 'All') {
+      conds.push('exam_type LIKE ?');
+      params.push(`%${exam_type.trim()}%`);
+    }
+    if (has_answer_guide === 'true' || has_answer_guide === '1') {
+      conds.push("(TRIM(answer_guide_url) != '' OR TRIM(answer_guide_body) != '')");
+    }
     if (typeof q === 'string' && q.trim()) {
       const like = `%${q.trim()}%`;
-      conds.push('(title LIKE ? OR subject LIKE ? OR summary LIKE ? OR category LIKE ?)');
-      params.push(like, like, like, like);
+      conds.push(
+        '(title LIKE ? OR subject LIKE ? OR summary LIKE ? OR category LIKE ? OR level_tag LIKE ? OR exam_type LIKE ?)'
+      );
+      params.push(like, like, like, like, like, like);
     }
 
-    const rows = db
-      .prepare(`SELECT * FROM learning_resources WHERE ${conds.join(' AND ')} ORDER BY id DESC`)
-      .all(...params);
-    res.json({resources: rows});
+    let orderClause =
+      "ORDER BY is_featured DESC, CASE WHEN resource_type = 'PDF' THEN 0 WHEN resource_type = 'Article' THEN 1 ELSE 2 END ASC, id DESC";
+    if (sort === 'recent') {
+      orderClause = 'ORDER BY datetime(created_at) DESC, id DESC';
+    } else if (sort === 'popular') {
+      orderClause = 'ORDER BY (view_count + download_count) DESC, download_count DESC, id DESC';
+    } else if (sort === 'title_asc') {
+      orderClause = 'ORDER BY title COLLATE NOCASE ASC';
+    }
+
+    const rows = (
+      db
+        .prepare(`SELECT * FROM learning_resources WHERE ${conds.join(' AND ')} ${orderClause}`)
+        .all(...params) as Array<Record<string, unknown>>
+    ).map(enrichLearningResource);
+
+    const allPublishedRows = db
+      .prepare('SELECT * FROM learning_resources WHERE is_published = 1 AND copyright_confirmed = 1')
+      .all() as Array<Record<string, unknown>>;
+
+    const subjects = Array.from(new Set(allPublishedRows.map((r) => String(r.subject || '')).filter(Boolean))).sort();
+    const levels = Array.from(new Set(allPublishedRows.map((r) => String(r.education_level || '')).filter(Boolean))).sort();
+    const categories = Array.from(new Set(allPublishedRows.map((r) => String(r.category || '')).filter(Boolean))).sort();
+    const formats = Array.from(new Set(allPublishedRows.map((r) => String(r.resource_type || '')).filter(Boolean)));
+    const examTypes = Array.from(
+      new Set(allPublishedRows.map((r) => String(r.exam_type || '')).filter((v) => Boolean(v) && v !== 'General'))
+    ).sort();
+
+    const categoryCounts: Record<string, number> = {};
+    for (const r of allPublishedRows) {
+      const cat = String(r.category || '');
+      if (cat) categoryCounts[cat] = (categoryCounts[cat] || 0) + 1;
+    }
+
+    const featuredRows = allPublishedRows
+      .filter((r) => Number(r.is_featured) === 1)
+      .sort((a, b) => Number(b.id) - Number(a.id))
+      .slice(0, 6)
+      .map(enrichLearningResource);
+
+    const recentRows = [...allPublishedRows]
+      .sort((a, b) => {
+        const dateCmp = String(b.created_at || '').localeCompare(String(a.created_at || ''));
+        return dateCmp !== 0 ? dateCmp : Number(b.id) - Number(a.id);
+      })
+      .slice(0, 6)
+      .map(enrichLearningResource);
+
+    const popularRows = allPublishedRows
+      .filter((r) => Number(r.view_count || 0) + Number(r.download_count || 0) > 0)
+      .sort((a, b) => {
+        const usageA = Number(a.view_count || 0) + Number(a.download_count || 0);
+        const usageB = Number(b.view_count || 0) + Number(b.download_count || 0);
+        if (usageB !== usageA) return usageB - usageA;
+        return Number(b.download_count || 0) - Number(a.download_count || 0);
+      })
+      .slice(0, 6)
+      .map(enrichLearningResource);
+
+    res.json({
+      resources: rows,
+      facets: {subjects, levels, categories, formats, examTypes},
+      dashboard: {
+        totalPublished: allPublishedRows.length,
+        categoryCounts,
+        featured: featuredRows,
+        recent: recentRows,
+        popular: popularRows,
+      },
+    });
+  });
+
+  // Record genuine preview / video / external resource open events
+  router.post('/learning-resources/:id/track', learningTrackLimiter, (req, res) => {
+    const id = Number(req.params.id);
+    if (!Number.isInteger(id) || id <= 0) {
+      return res.status(400).json({error: 'Invalid learning resource ID.'});
+    }
+    const action = req.body?.action === 'external' ? 'external' : 'preview';
+    const existing = db
+      .prepare('SELECT id FROM learning_resources WHERE id = ? AND is_published = 1 AND copyright_confirmed = 1')
+      .get(id) as {id: number} | undefined;
+    if (!existing) {
+      return res.status(404).json({error: 'Learning resource not found.'});
+    }
+    db.prepare('UPDATE learning_resources SET view_count = view_count + 1 WHERE id = ?').run(id);
+    const updated = db
+      .prepare('SELECT view_count, download_count FROM learning_resources WHERE id = ?')
+      .get(id) as {view_count: number; download_count: number};
+    res.json({ok: true, action, view_count: updated.view_count, download_count: updated.download_count});
+  });
+
+  // Serve or generate downloadable/previewable PDFs for published, copyright-confirmed Learning Centre resources
+  router.get('/learning-resources/:id/file', (req, res) => {
+    const id = Number(req.params.id);
+    if (!Number.isInteger(id) || id <= 0) {
+      return res.status(400).json({error: 'Invalid learning resource ID.'});
+    }
+
+    const row = db
+      .prepare('SELECT * FROM learning_resources WHERE id = ? AND is_published = 1 AND copyright_confirmed = 1')
+      .get(id) as Record<string, unknown> | undefined;
+    if (!row) {
+      return res.status(404).json({error: 'Learning resource not found.'});
+    }
+
+    const target = req.query.target === 'answer_guide' ? 'answer_guide' : 'main';
+    const disposition = req.query.disposition === 'attachment' ? 'attachment' : 'inline';
+    const rawUrl = String(target === 'answer_guide' ? row.answer_guide_url || '' : row.file_url || '').trim();
+    const safeSlug = String(row.slug || `edutrust-resource-${id}`)
+      .replace(/[^a-zA-Z0-9._-]/g, '-')
+      .slice(0, 90);
+    const downloadName = target === 'answer_guide' ? `${safeSlug}-marking-scheme.pdf` : `${safeSlug}.pdf`;
+
+    const setPdfHeaders = (byteSize?: number) => {
+      res.setHeader('Content-Type', 'application/pdf');
+      res.setHeader('X-Content-Type-Options', 'nosniff');
+      res.setHeader('Content-Disposition', `${disposition}; filename="${downloadName}"`);
+      res.setHeader('Cache-Control', 'public, max-age=3600');
+      if (byteSize && byteSize > 0) {
+        res.setHeader('Content-Length', String(byteSize));
+      }
+    };
+
+    const recordUsage = (byteSize: number) => {
+      if (disposition === 'attachment') {
+        db.prepare('UPDATE learning_resources SET download_count = download_count + 1 WHERE id = ?').run(id);
+      } else if (req.query.track === '1') {
+        db.prepare('UPDATE learning_resources SET view_count = view_count + 1 WHERE id = ?').run(id);
+      }
+      if (byteSize > 0) {
+        if (target === 'answer_guide' && Number(row.answer_guide_size_bytes || 0) === 0) {
+          db.prepare('UPDATE learning_resources SET answer_guide_size_bytes = ? WHERE id = ?').run(byteSize, id);
+        } else if (target === 'main' && Number(row.file_size_bytes || 0) === 0) {
+          db.prepare('UPDATE learning_resources SET file_size_bytes = ? WHERE id = ?').run(byteSize, id);
+        }
+      }
+    };
+
+    // 1. Serve local confined file from /uploads/ or /learning-materials/ when present
+    if (rawUrl.startsWith('/uploads/') || rawUrl.startsWith('/learning-materials/')) {
+      const isUpload = rawUrl.startsWith('/uploads/');
+      const baseDir = isUpload
+        ? path.resolve(process.cwd(), 'uploads')
+        : getLearningMaterialsDir();
+      const fileName = path.basename(rawUrl);
+      const resolvedPath = path.resolve(baseDir, fileName);
+
+      if (resolvedPath.startsWith(baseDir + path.sep) && fs.existsSync(resolvedPath)) {
+        const fd = fs.openSync(resolvedPath, 'r');
+        const head = Buffer.alloc(5);
+        fs.readSync(fd, head, 0, 5, 0);
+        fs.closeSync(fd);
+        if (head.toString('ascii') === '%PDF-') {
+          const stat = fs.statSync(resolvedPath);
+          recordUsage(stat.size);
+          setPdfHeaders(stat.size);
+          return res.sendFile(resolvedPath);
+        }
+      }
+    }
+
+    // 2. Fallback: generate clean PDF on-the-fly from study notes or marking scheme text
+    const bodyText = String(target === 'answer_guide' ? row.answer_guide_body || '' : row.content_body || '').trim();
+    if (!bodyText) {
+      return res.status(404).json({error: 'PDF file is not available for this resource.'});
+    }
+
+    const pdfBuf = buildLearningResourcePdfBuffer({
+      title: String(row.title || 'EduTrust Study Resource'),
+      category: String(row.category || 'Study Notes'),
+      subject: String(row.subject || 'General'),
+      level_tag: String(row.level_tag || 'JHS & SHS'),
+      exam_type: String(row.exam_type || 'General'),
+      summary: String(row.summary || ''),
+      body: bodyText,
+      copyright_owner: String(row.copyright_owner || 'EduTrust Ghana Academic Panel'),
+      source_attribution: String(row.source_attribution || 'EduTrust Ghana Open Learning Centre'),
+      license_type: String(row.license_type || 'Free for Students'),
+      mode: target === 'answer_guide' ? 'answer_guide' : 'resource',
+    });
+
+    recordUsage(pdfBuf.length);
+    setPdfHeaders(pdfBuf.length);
+    return res.send(pdfBuf);
+  });
+
+  // --- BECE & WASSCE EXAMINATION SUPPORT CENTRE ---
+  const WAEC_REGIONAL_OFFICES = [
+    {
+      region: 'Greater Accra (National Head Office)',
+      office_name: 'WAEC Ghana National Head Office — Accra',
+      location: 'Examination Loop, Ridge, Accra (Behind Ridge Hospital)',
+      telephone: '+233 302 208201-9',
+      digital_address: 'GA-028-4961',
+      postal_address: 'P. O. Box GP 917, Accra',
+      email: 'info@waecgh.org',
+    },
+    {
+      region: 'Ashanti',
+      office_name: 'WAEC Kumasi Branch Office',
+      location: 'Near Kumasi Technical Institute (KTI), Kumasi',
+      telephone: '0322-034452 / 0322-026064 / 0322-034453',
+      digital_address: 'AK-021-2220',
+    },
+    {
+      region: 'Eastern',
+      office_name: 'WAEC Koforidua Branch Office',
+      location: 'Old Estate Road, Nsukwao, Koforidua',
+      telephone: '0342-020075 / 0342-020921 / 0342-020922',
+      digital_address: 'EN-004-7100',
+    },
+    {
+      region: 'Central',
+      office_name: 'WAEC Cape Coast Branch Office',
+      location: 'Mempeasem, Off Jukwa Road, Cape Coast',
+      telephone: '0332-032878 / 0332-037086 / 0332-037085',
+      digital_address: 'CC-260-5684',
+    },
+    {
+      region: 'Western',
+      office_name: 'WAEC Sekondi Branch Office',
+      location: 'Adjacent to Sekondi Anglican Cathedral, Sekondi',
+      telephone: '0312-046334 / 0312-046041',
+      digital_address: 'WS-001-6065',
+    },
+    {
+      region: 'Bono / Bono East / Ahafo',
+      office_name: 'WAEC Sunyani Branch Office',
+      location: 'Behind Ghana Legion & District Assembly Offices, Sunyani',
+      telephone: '0352-024462 / 0352-027016',
+      digital_address: 'BS-0022-8262',
+    },
+    {
+      region: 'Volta / Oti',
+      office_name: 'WAEC Ho Branch Office',
+      location: 'Opposite Roads and Highways Offices, Ho',
+      telephone: '0362-026164 / 0362-028254',
+      digital_address: 'VH-0004-6862',
+    },
+    {
+      region: 'Northern / Savannah / North East',
+      office_name: 'WAEC Tamale Branch Office',
+      location: 'Near GNAT Hostel, Tamale',
+      telephone: '0372-022854 / 0372-023092',
+      digital_address: 'NS-046-2300',
+    },
+    {
+      region: 'Upper East',
+      office_name: 'WAEC Bolgatanga Branch Office',
+      location: 'SOE Residential Area (Near Catering Rest House), Bolgatanga',
+      telephone: '0382-023232 / 0382-024267',
+      digital_address: 'Check www.waecgh.org',
+    },
+    {
+      region: 'Upper West',
+      office_name: 'WAEC Wa Branch Office',
+      location: 'Regional Administration Area, Wa',
+      telephone: 'Check www.waecgh.org',
+      digital_address: 'Check www.waecgh.org',
+    },
+  ];
+
+  const EXAM_PRACTICE_QUESTIONS = [
+    {
+      id: 'bece-math-1',
+      exam_type: 'BECE',
+      subject: 'Core Mathematics',
+      topic: 'Linear Equations & Ratio',
+      question: 'Ama shares GHS 180 between Kwame and Efua in the ratio 4 : 5. How much does Efua receive?',
+      options: ['GHS 80', 'GHS 90', 'GHS 100', 'GHS 120'],
+      correct_index: 2,
+      explanation: 'Total parts = 4 + 5 = 9. Efua’s share = (5 / 9) × 180 = 5 × 20 = GHS 100.',
+    },
+    {
+      id: 'bece-math-2',
+      exam_type: 'BECE',
+      subject: 'Core Mathematics',
+      topic: 'Sets & Venn Diagrams',
+      question: 'If P = {2, 4, 6, 8, 10} and Q = {4, 8, 12}, what is n(P ∩ Q)?',
+      options: ['1', '2', '5', '6'],
+      correct_index: 1,
+      explanation: 'P ∩ Q contains elements common to both sets: {4, 8}. Therefore n(P ∩ Q) = 2.',
+    },
+    {
+      id: 'bece-eng-1',
+      exam_type: 'BECE',
+      subject: 'English Language',
+      topic: 'Subject-Verb Agreement',
+      question: 'Neither the headteacher nor the students _____ absent from morning assembly.',
+      options: ['was', 'is', 'were', 'has been'],
+      correct_index: 2,
+      explanation: 'With "neither ... nor", the verb agrees with the nearer subject ("the students", plural), so "were" is correct.',
+    },
+    {
+      id: 'bece-sci-1',
+      exam_type: 'BECE',
+      subject: 'Integrated Science',
+      topic: 'Matter & Separation Techniques',
+      question: 'Which separation technique is best used to obtain pure water from salty water?',
+      options: ['Filtration', 'Decantation', 'Simple distillation', 'Winnowing'],
+      correct_index: 2,
+      explanation: 'Simple distillation evaporates water and condenses the vapour to leave dissolved salt behind, yielding pure liquid water.',
+    },
+    {
+      id: 'bece-ict-1',
+      exam_type: 'BECE',
+      subject: 'Computing / ICT',
+      topic: 'Number Systems',
+      question: 'What is the decimal (base 10) equivalent of the binary number 1011₂?',
+      options: ['9', '10', '11', '13'],
+      correct_index: 2,
+      explanation: '1011₂ = (1 × 8) + (0 × 4) + (1 × 2) + (1 × 1) = 8 + 0 + 2 + 1 = 11.',
+    },
+    {
+      id: 'bece-soc-1',
+      exam_type: 'BECE',
+      subject: 'Social Studies',
+      topic: 'Ghanaian Constitution & Governance',
+      question: 'Which arm of Ghana’s government is constitutionally responsible for interpreting the 1992 Constitution?',
+      options: ['The Executive', 'The Legislature', 'The Judiciary', 'The Council of State'],
+      correct_index: 2,
+      explanation: 'Under the 1992 Constitution of Ghana, the Judiciary (headed by the Supreme Court) interprets the Constitution and adjudicates disputes.',
+    },
+    {
+      id: 'wassce-math-1',
+      exam_type: 'WASSCE',
+      subject: 'Core Mathematics',
+      topic: 'Indices & Logarithms',
+      question: 'Solve for x if 2^(2x − 1) = 32.',
+      options: ['x = 2', 'x = 3', 'x = 4', 'x = 5'],
+      correct_index: 1,
+      explanation: '32 = 2⁵, so 2^(2x − 1) = 2⁵. Equating exponents gives 2x − 1 = 5 → 2x = 6 → x = 3.',
+    },
+    {
+      id: 'wassce-emath-1',
+      exam_type: 'WASSCE',
+      subject: 'Elective Mathematics',
+      topic: 'Differentiation & Gradient',
+      question: 'Find the gradient of the curve y = 3x² − 4x + 7 at the point where x = 2.',
+      options: ['4', '8', '10', '12'],
+      correct_index: 1,
+      explanation: 'dy/dx = 6x − 4. Evaluating at x = 2 gives 6(2) − 4 = 12 − 4 = 8.',
+    },
+    {
+      id: 'wassce-eng-1',
+      exam_type: 'WASSCE',
+      subject: 'English Language',
+      topic: 'Summary & Register Precision',
+      question: 'In WASSCE English Paper 2 Summary Writing, what earns full content marks without deduction?',
+      options: [
+        'Copying whole paragraphs verbatim',
+        'Writing concise, grammatically complete sentences in your own words',
+        'Using informal slang abbreviations',
+        'Listing phrases without finite verbs',
+      ],
+      correct_index: 1,
+      explanation: 'WAEC summary rubrics require concise, grammatically complete sentences written in your own words without mindless lifting or incomplete phrases.',
+    },
+    {
+      id: 'wassce-sci-1',
+      exam_type: 'WASSCE',
+      subject: 'Integrated Science',
+      topic: 'Acids, Bases & Salts',
+      question: 'Which observation occurs when blue litmus paper is dipped into dilute ethanoic acid?',
+      options: [
+        'It turns green',
+        'It turns red',
+        'It remains blue',
+        'It bleaches white',
+      ],
+      correct_index: 1,
+      explanation: 'Ethanoic acid is an acid (pH < 7), which turns moist blue litmus paper red.',
+    },
+    {
+      id: 'wassce-ict-1',
+      exam_type: 'WASSCE',
+      subject: 'Computing / ICT',
+      topic: 'Spreadsheets & Logic',
+      question: 'Which spreadsheet formula calculates the average of cells B2 through B10 only if values exceed 50?',
+      options: [
+        '=COUNTIF(B2:B10, ">50")',
+        '=AVERAGEIF(B2:B10, ">50")',
+        '=SUM(B2:B10)/9',
+        '=IF(B2>50, AVERAGE(B2:B10), 0)',
+      ],
+      correct_index: 1,
+      explanation: '=AVERAGEIF(range, criteria) computes the arithmetic mean of cells in B2:B10 satisfying ">50".',
+    },
+    {
+      id: 'wassce-soc-1',
+      exam_type: 'WASSCE',
+      subject: 'Social Studies',
+      topic: 'Sustainable National Development',
+      question: 'Which factor best promotes long-term youth self-reliance and reduced graduate unemployment in Ghana?',
+      options: [
+        'Rote memorisation without practical skills',
+        'Linking TVET, entrepreneurship, and STEM competencies to industry needs',
+        'Relying solely on public-sector clerical jobs',
+        'Avoiding financial literacy training',
+      ],
+      correct_index: 1,
+      explanation: 'Integrating TVET, STEM problem-solving, and entrepreneurship equips graduates to create value and meet real industry demands.',
+    },
+  ];
+
+  router.get('/exam-support', (req, res) => {
+    const examTypeFilter = typeof req.query.exam_type === 'string' ? req.query.exam_type.trim().toUpperCase() : '';
+
+    const scheduleRows =
+      examTypeFilter === 'BECE' || examTypeFilter === 'WASSCE'
+        ? (db
+            .prepare(
+              `SELECT * FROM exam_schedules WHERE is_published = 1 AND exam_type = ? ORDER BY candidate_category ASC, id ASC`
+            )
+            .all(examTypeFilter) as Array<Record<string, unknown>>)
+        : (db
+            .prepare(`SELECT * FROM exam_schedules WHERE is_published = 1 ORDER BY exam_type ASC, candidate_category ASC, id ASC`)
+            .all() as Array<Record<string, unknown>>);
+
+    const schedules = scheduleRows.map((row) => ({
+      id: Number(row.id),
+      exam_type: row.exam_type,
+      candidate_category: row.candidate_category,
+      sitting_label: row.sitting_label,
+      academic_year: row.academic_year,
+      start_date: row.start_date,
+      end_date: row.end_date,
+      is_date_verified: Number(row.is_date_verified || 0),
+      timetable_status: row.timetable_status,
+      timetable_pdf_url: row.timetable_pdf_url,
+      official_source_url: row.official_source_url,
+      registration_window: row.registration_window,
+      registration_guidance: row.registration_guidance,
+      papers: parseJsonSafe<Array<Record<string, unknown>>>(row.papers_json as string, []),
+      source_attribution: row.source_attribution,
+      is_published: Number(row.is_published || 0),
+      updated_at: row.updated_at,
+    }));
+
+    const resourceCond =
+      examTypeFilter === 'BECE'
+        ? "(exam_type LIKE '%BECE%' OR category = 'Examination Preparation')"
+        : examTypeFilter === 'WASSCE'
+        ? "(exam_type LIKE '%WASSCE%' OR category = 'Examination Preparation')"
+        : "(exam_type LIKE '%BECE%' OR exam_type LIKE '%WASSCE%' OR category = 'Examination Preparation')";
+
+    const resources = db
+      .prepare(
+        `SELECT * FROM learning_resources
+         WHERE is_published = 1 AND ${resourceCond}
+         ORDER BY CASE WHEN category = 'Past Questions' THEN 0 WHEN resource_type = 'PDF' THEN 1 ELSE 2 END, id ASC`
+      )
+      .all();
+
+    const practiceQuestions =
+      examTypeFilter === 'BECE' || examTypeFilter === 'WASSCE'
+        ? EXAM_PRACTICE_QUESTIONS.filter((q) => q.exam_type === examTypeFilter)
+        : EXAM_PRACTICE_QUESTIONS;
+
+    const settingsRows = db.prepare('SELECT key, value FROM app_settings').all() as {key: string; value: string}[];
+    const settings = Object.fromEntries(settingsRows.map((r) => [r.key, r.value]));
+    const supportInfo = buildSupportInfo(settings);
+    const examSettings = {
+      waec_direct_url:
+        sanitizeExternalUrl(supportInfo.waec_direct_url, false, false) || DEFAULT_SUPPORT_INFO.waec_direct_url,
+      waec_eresults_url:
+        sanitizeExternalUrl(supportInfo.waec_eresults_url, false, false) || DEFAULT_SUPPORT_INFO.waec_eresults_url,
+      waec_portal_url:
+        sanitizeExternalUrl(supportInfo.waec_portal_url, false, false) || DEFAULT_SUPPORT_INFO.waec_portal_url,
+      cssps_portal_url:
+        sanitizeExternalUrl(supportInfo.cssps_portal_url, false, false) || DEFAULT_SUPPORT_INFO.cssps_portal_url,
+      exam_guidance_notice: supportInfo.exam_guidance_notice,
+      bece_guidance_note: supportInfo.bece_guidance_note,
+      wassce_guidance_note: supportInfo.wassce_guidance_note,
+    };
+
+    res.json({
+      schedules,
+      resources,
+      regionalOffices: WAEC_REGIONAL_OFFICES,
+      practiceQuestions,
+      examSettings,
+    });
   });
 
   // --- SCHOLARSHIPS & EDUCATIONAL OPPORTUNITIES ---
+  const classifyOpportunityDeadline = (deadlineRaw: unknown, today: string, openingDateRaw?: unknown) => {
+    const deadline = typeof deadlineRaw === 'string' ? deadlineRaw.trim() : '';
+    const openingDate = typeof openingDateRaw === 'string' ? openingDateRaw.trim() : '';
+    const hasValidDeadline = Boolean(deadline && /^\d{4}-\d{2}-\d{2}$/.test(deadline));
+    const hasValidOpening = Boolean(openingDate && /^\d{4}-\d{2}-\d{2}$/.test(openingDate));
+
+    const daysRemaining = hasValidDeadline
+      ? Math.round((Date.parse(`${deadline}T00:00:00Z`) - Date.parse(`${today}T00:00:00Z`)) / 86400000)
+      : null;
+
+    if (daysRemaining !== null && daysRemaining < 0) {
+      return {
+        deadline_status: 'Closed' as const,
+        is_expired: true,
+        days_remaining: daysRemaining,
+        days_until_open: null as number | null,
+      };
+    }
+
+    if (hasValidOpening && openingDate > today) {
+      const daysUntilOpen = Math.round(
+        (Date.parse(`${openingDate}T00:00:00Z`) - Date.parse(`${today}T00:00:00Z`)) / 86400000
+      );
+      return {
+        deadline_status: 'Opening Soon' as const,
+        is_expired: false,
+        days_remaining: daysRemaining,
+        days_until_open: daysUntilOpen,
+      };
+    }
+
+    if (daysRemaining !== null && daysRemaining <= 30) {
+      return {
+        deadline_status: 'Closing Soon' as const,
+        is_expired: false,
+        days_remaining: daysRemaining,
+        days_until_open: null as number | null,
+      };
+    }
+
+    return {
+      deadline_status: 'Open' as const,
+      is_expired: false,
+      days_remaining: daysRemaining,
+      days_until_open: null as number | null,
+    };
+  };
+
+  const matchesScholarshipCategory = (row: Record<string, unknown>, targetCategory: string): boolean => {
+    const storedCategory = String(row.scholarship_category || '').trim();
+    if (storedCategory === targetCategory) return true;
+
+    const title = String(row.title || '').toLowerCase();
+    const provider = String(row.provider || '').toLowerCase();
+    const oppType = String(row.opportunity_type || '');
+    const level = String(row.education_level || '').toLowerCase();
+    const loc = String(row.location_scope || '');
+    const subj = String(row.subject_focus || '').toLowerCase();
+
+    switch (targetCategory) {
+      case 'Ghanaian Government Scholarships':
+        return (
+          provider.includes('ghana scholarships') ||
+          provider.includes('getfund') ||
+          provider.includes('government of ghana')
+        );
+      case 'International Scholarships':
+        return (
+          (loc === 'International' || loc === 'Local & International' || oppType === 'Study Abroad') &&
+          ['Scholarship', 'Study Abroad', 'Bursary'].includes(oppType)
+        );
+      case 'University Scholarships':
+        return (
+          title.includes('university') ||
+          title.includes('tertiary') ||
+          title.includes('knust') ||
+          provider.includes('university') ||
+          provider.includes('knust')
+        );
+      case 'Undergraduate Scholarships':
+        return level.includes('undergraduate') && ['Scholarship', 'Bursary'].includes(oppType);
+      case 'Postgraduate Scholarships':
+        return level.includes('postgraduate') && ['Scholarship', 'Study Abroad', 'Bursary'].includes(oppType);
+      case 'TVET and Vocational Scholarships':
+        return level.includes('tvet') || level.includes('vocational') || subj.includes('vocational');
+      case 'STEM Scholarships':
+        return subj.includes('stem') || title.includes('stem') || title.includes('science & maths');
+      case 'Educational Grants and Financial Aid':
+        return ['Grant', 'Bursary'].includes(oppType);
+      case 'Internships and Graduate Programmes':
+        return ['Internship', 'Apprenticeship', 'Educational Programme', 'Career Fair', 'Professional Training'].includes(
+          oppType
+        );
+      case 'Competitions and Educational Awards':
+        return ['Educational Competition', 'Educational Event'].includes(oppType);
+      default:
+        return false;
+    }
+  };
+
   router.get('/opportunities', (req, res) => {
-    const {opportunity_type, q, include_expired} = req.query;
+    const {
+      opportunity_type,
+      scholarship_category,
+      funding_type,
+      education_level,
+      location_scope,
+      country_region,
+      subject_focus,
+      deadline_status,
+      closing_before,
+      featured,
+      ids,
+      sort,
+      q,
+      include_expired,
+    } = req.query;
     const today = getAccraNow().date;
-    const conds: string[] = ['is_published = 1'];
+    const conds: string[] = ['is_published = 1', 'is_archived = 0'];
     const params: unknown[] = [];
+
+    if (typeof ids === 'string' && ids.trim()) {
+      const parsedIds = Array.from(
+        new Set(
+          ids
+            .split(',')
+            .map((x) => Number(x.trim()))
+            .filter((n) => Number.isInteger(n) && n > 0)
+        )
+      ).slice(0, 150);
+      if (parsedIds.length === 0) {
+        conds.push('1 = 0');
+      } else {
+        conds.push(`id IN (${parsedIds.map(() => '?').join(',')})`);
+        params.push(...parsedIds);
+      }
+    }
+
+    if (featured === '1' || featured === 'true') {
+      conds.push('is_featured = 1');
+    }
 
     if (typeof opportunity_type === 'string' && opportunity_type.trim() && opportunity_type !== 'All') {
       conds.push('opportunity_type = ?');
       params.push(opportunity_type.trim());
     }
+
+    if (typeof funding_type === 'string' && funding_type.trim() && funding_type !== 'All') {
+      conds.push('funding_type = ?');
+      params.push(funding_type.trim());
+    }
+
+    if (typeof education_level === 'string' && education_level.trim() && education_level !== 'All') {
+      const lvl = education_level.trim();
+      if (lvl === 'SHS / Pre-Tertiary') {
+        conds.push("(education_level LIKE '%SHS%' OR education_level LIKE '%Pre-Tertiary%' OR education_level = 'All Levels')");
+      } else if (lvl === 'Vocational / TVET') {
+        conds.push("(education_level LIKE '%Vocational%' OR education_level LIKE '%TVET%' OR education_level = 'All Levels')");
+      } else if (lvl === 'Undergraduate') {
+        conds.push("(education_level LIKE '%Undergraduate%' OR education_level = 'All Levels')");
+      } else if (lvl === 'Postgraduate') {
+        conds.push("(education_level LIKE '%Postgraduate%' OR education_level LIKE '%Graduate%' OR education_level = 'All Levels')");
+      } else {
+        conds.push("(education_level = ? OR education_level = 'All Levels')");
+        params.push(lvl);
+      }
+    }
+
+    if (typeof location_scope === 'string' && location_scope.trim() && location_scope !== 'All') {
+      const loc = location_scope.trim();
+      if (loc === 'Local (Ghana)') {
+        conds.push("location_scope IN ('Local (Ghana)', 'Local & International')");
+      } else if (loc === 'International') {
+        conds.push("location_scope IN ('International', 'Local & International')");
+      } else {
+        conds.push('location_scope = ?');
+        params.push(loc);
+      }
+    }
+
+    if (typeof country_region === 'string' && country_region.trim() && country_region !== 'All') {
+      conds.push('country_region = ?');
+      params.push(country_region.trim());
+    }
+
+    if (typeof subject_focus === 'string' && subject_focus.trim() && subject_focus !== 'All') {
+      const subj = subject_focus.trim();
+      conds.push('(subject_focus = ? OR subject_focus LIKE ?)');
+      params.push(subj, `%${subj}%`);
+    }
+
+    if (typeof closing_before === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(closing_before.trim())) {
+      conds.push("deadline != '' AND deadline >= ? AND deadline <= ?");
+      params.push(today, closing_before.trim());
+    }
+
     if (typeof q === 'string' && q.trim()) {
       const like = `%${q.trim()}%`;
-      conds.push('(title LIKE ? OR provider LIKE ? OR description LIKE ? OR eligibility LIKE ?)');
-      params.push(like, like, like, like);
+      conds.push(
+        '(title LIKE ? OR provider LIKE ? OR description LIKE ? OR benefits LIKE ? OR eligibility LIKE ? OR requirements LIKE ? OR country_region LIKE ? OR subject_focus LIKE ? OR scholarship_category LIKE ? OR funding_type LIKE ?)'
+      );
+      params.push(like, like, like, like, like, like, like, like, like, like);
     }
+
     if (include_expired === 'false') {
       conds.push("(deadline = '' OR deadline >= ?)");
       params.push(today);
     }
 
+    let orderClause = `ORDER BY
+      CASE
+        WHEN deadline != '' AND deadline < ? THEN 2
+        WHEN deadline != '' AND deadline >= ? THEN 0
+        ELSE 1
+      END ASC,
+      is_featured DESC,
+      CASE WHEN deadline != '' AND deadline >= ? THEN deadline END ASC,
+      CASE WHEN deadline != '' AND deadline < ? THEN deadline END DESC,
+      id DESC`;
+    let orderParams: unknown[] = [today, today, today, today];
+
+    if (sort === 'recent') {
+      orderClause = 'ORDER BY datetime(created_at) DESC, id DESC';
+      orderParams = [];
+    } else if (sort === 'deadline') {
+      orderClause = `ORDER BY
+        CASE WHEN deadline != '' AND deadline >= ? THEN 0 WHEN deadline = '' THEN 1 ELSE 2 END ASC,
+        CASE WHEN deadline != '' AND deadline >= ? THEN deadline END ASC,
+        id DESC`;
+      orderParams = [today, today];
+    } else if (sort === 'popular') {
+      orderClause = 'ORDER BY (view_count + click_count) DESC, click_count DESC, is_featured DESC, id DESC';
+      orderParams = [];
+    } else if (sort === 'title_asc') {
+      orderClause = 'ORDER BY title COLLATE NOCASE ASC';
+      orderParams = [];
+    }
+
     const rows = db
-      .prepare(`SELECT * FROM opportunities WHERE ${conds.join(' AND ')} ORDER BY CASE WHEN deadline != '' AND deadline < ? THEN 1 ELSE 0 END ASC, deadline ASC, id DESC`)
-      .all(...params, today) as Array<Record<string, unknown>>;
+      .prepare(`SELECT * FROM opportunities WHERE ${conds.join(' AND ')} ${orderClause}`)
+      .all(...params, ...orderParams) as Array<Record<string, unknown>>;
+
+    const enriched = rows
+      .map((r) => ({
+        ...r,
+        ...classifyOpportunityDeadline(r.deadline, today, r.opening_date),
+      }))
+      .filter((r) => {
+        if (typeof scholarship_category === 'string' && scholarship_category.trim() && scholarship_category !== 'All') {
+          if (!matchesScholarshipCategory(r, scholarship_category.trim())) return false;
+        }
+        if (typeof deadline_status === 'string' && deadline_status.trim() && deadline_status !== 'All') {
+          return r.deadline_status === deadline_status.trim();
+        }
+        return true;
+      });
+
+    const allPublishedRows = db
+      .prepare('SELECT * FROM opportunities WHERE is_published = 1 AND is_archived = 0')
+      .all() as Array<Record<string, unknown>>;
+
+    let openCount = 0;
+    let closingSoonCount = 0;
+    let openingSoonCount = 0;
+    let closedCount = 0;
+    const typeSet = new Set<string>();
+    const levelSet = new Set<string>();
+    const locSet = new Set<string>();
+    const countrySet = new Set<string>();
+    const subjSet = new Set<string>();
+    const fundingSet = new Set<string>();
+
+    const categoryCounts: Record<string, number> = {};
+    for (const cat of SCHOLARSHIP_CATEGORIES) {
+      categoryCounts[cat] = 0;
+    }
+
+    const enrichedAll = allPublishedRows.map((item) => {
+      const cls = classifyOpportunityDeadline(item.deadline, today, item.opening_date);
+      if (cls.deadline_status === 'Closing Soon') closingSoonCount += 1;
+      else if (cls.deadline_status === 'Opening Soon') openingSoonCount += 1;
+      else if (cls.deadline_status === 'Closed') closedCount += 1;
+      else openCount += 1;
+
+      if (item.opportunity_type) typeSet.add(String(item.opportunity_type));
+      if (item.education_level) levelSet.add(String(item.education_level));
+      if (item.location_scope) locSet.add(String(item.location_scope));
+      if (item.country_region) countrySet.add(String(item.country_region));
+      if (item.subject_focus) subjSet.add(String(item.subject_focus));
+      if (item.funding_type) fundingSet.add(String(item.funding_type));
+
+      for (const cat of SCHOLARSHIP_CATEGORIES) {
+        if (matchesScholarshipCategory(item, cat)) {
+          categoryCounts[cat] = (categoryCounts[cat] || 0) + 1;
+        }
+      }
+
+      return {...item, ...cls};
+    });
+
+    const featuredRows = enrichedAll
+      .filter((r) => Number((r as Record<string, unknown>).is_featured) === 1 && !r.is_expired)
+      .sort((a, b) => Number((b as Record<string, unknown>).id) - Number((a as Record<string, unknown>).id))
+      .slice(0, 6);
+
+    const recentRows = [...enrichedAll]
+      .filter((r) => !r.is_expired)
+      .sort((a, b) => {
+        const dc = String((b as Record<string, unknown>).created_at || '').localeCompare(
+          String((a as Record<string, unknown>).created_at || '')
+        );
+        return dc !== 0 ? dc : Number((b as Record<string, unknown>).id) - Number((a as Record<string, unknown>).id);
+      })
+      .slice(0, 6);
+
+    const upcomingDeadlineRows = enrichedAll
+      .filter((r) => !r.is_expired && typeof (r as Record<string, unknown>).deadline === 'string' && String((r as Record<string, unknown>).deadline).trim() !== '')
+      .sort((a, b) =>
+        String((a as Record<string, unknown>).deadline).localeCompare(String((b as Record<string, unknown>).deadline))
+      )
+      .slice(0, 6);
+
+    const popularRows = enrichedAll
+      .filter(
+        (r) =>
+          !r.is_expired &&
+          Number((r as Record<string, unknown>).view_count || 0) + Number((r as Record<string, unknown>).click_count || 0) > 0
+      )
+      .sort((a, b) => {
+        const usageA =
+          Number((a as Record<string, unknown>).view_count || 0) + Number((a as Record<string, unknown>).click_count || 0);
+        const usageB =
+          Number((b as Record<string, unknown>).view_count || 0) + Number((b as Record<string, unknown>).click_count || 0);
+        if (usageB !== usageA) return usageB - usageA;
+        return Number((b as Record<string, unknown>).click_count || 0) - Number((a as Record<string, unknown>).click_count || 0);
+      })
+      .slice(0, 6);
 
     res.json({
-      opportunities: rows.map((r) => ({
-        ...r,
-        is_expired: Boolean(r.deadline && String(r.deadline) < today),
+      today,
+      opportunities: enriched,
+      counts: {
+        total: allPublishedRows.length,
+        open: openCount,
+        closingSoon: closingSoonCount,
+        openingSoon: openingSoonCount,
+        closed: closedCount,
+      },
+      facets: {
+        types: Array.from(typeSet).sort(),
+        categories: [...SCHOLARSHIP_CATEGORIES],
+        educationLevels: Array.from(levelSet).sort(),
+        locationScopes: Array.from(locSet).sort(),
+        countries: Array.from(countrySet).sort(),
+        subjects: Array.from(subjSet).sort(),
+        fundingTypes: Array.from(fundingSet).sort(),
+      },
+      dashboard: {
+        totalPublished: allPublishedRows.length,
+        categoryCounts,
+        featured: featuredRows,
+        recent: recentRows,
+        upcomingDeadlines: upcomingDeadlineRows,
+        popular: popularRows,
+      },
+    });
+  });
+
+  // Record genuine opportunity detail views and official application link clicks
+  router.post('/opportunities/:id/track', adEventLimiter, (req, res) => {
+    const id = Number(req.params.id);
+    if (!Number.isInteger(id) || id <= 0) {
+      return res.status(400).json({error: 'Invalid opportunity ID.'});
+    }
+    const action = req.body?.action === 'apply_click' ? 'apply_click' : 'view';
+    const existing = db
+      .prepare('SELECT id FROM opportunities WHERE id = ? AND is_published = 1 AND is_archived = 0')
+      .get(id) as {id: number} | undefined;
+    if (!existing) {
+      return res.status(404).json({error: 'Opportunity not found.'});
+    }
+    if (action === 'apply_click') {
+      db.prepare('UPDATE opportunities SET click_count = click_count + 1 WHERE id = ?').run(id);
+    } else {
+      db.prepare('UPDATE opportunities SET view_count = view_count + 1 WHERE id = ?').run(id);
+    }
+    const updated = db
+      .prepare('SELECT view_count, click_count FROM opportunities WHERE id = ?')
+      .get(id) as {view_count: number; click_count: number};
+    res.json({ok: true, action, view_count: updated.view_count, click_count: updated.click_count});
+  });
+
+  // --- AUTHENTICATED STUDENT OPPORTUNITY SAVING, APPLICATION TRACKING & DEADLINE ALERTS ---
+  const buildStudentOpportunityNotifications = (userId: number, today: string) => {
+    const trackedRows = db
+      .prepare(
+        `SELECT o.id, o.title, o.provider, o.deadline, o.opening_date,
+                COALESCE(t.status, '') AS tracking_status,
+                CASE WHEN s.id IS NOT NULL THEN 1 ELSE 0 END AS is_saved
+         FROM opportunities o
+         LEFT JOIN student_saved_items s
+           ON s.item_type = 'opportunity' AND s.item_id = o.id AND s.user_id = ?
+         LEFT JOIN student_opportunity_tracking t
+           ON t.opportunity_id = o.id AND t.user_id = ?
+         WHERE o.is_published = 1 AND o.is_archived = 0 AND o.deadline != ''
+           AND (s.id IS NOT NULL OR t.id IS NOT NULL)
+         ORDER BY o.deadline ASC`
+      )
+      .all(userId, userId) as Array<{
+      id: number;
+      title: string;
+      provider: string;
+      deadline: string;
+      opening_date: string;
+      tracking_status: string;
+      is_saved: number;
+    }>;
+
+    const readRows = db
+      .prepare("SELECT notification_key FROM student_notification_reads WHERE user_id = ? AND notification_key LIKE 'opp_deadline_%'")
+      .all(userId) as Array<{notification_key: string}>;
+    const readKeys = new Set(readRows.map((r) => r.notification_key));
+
+    const alerts: Array<{
+      key: string;
+      opportunity_id: number;
+      title: string;
+      provider: string;
+      deadline: string;
+      deadline_status: 'Open' | 'Closing Soon' | 'Opening Soon' | 'Closed';
+      days_remaining: number | null;
+      tracking_status: 'Saved' | 'Interested' | 'Applied';
+      is_read: boolean;
+    }> = [];
+
+    for (const row of trackedRows) {
+      const cls = classifyOpportunityDeadline(row.deadline, today, row.opening_date);
+      if (cls.deadline_status === 'Closing Soon') {
+        const key = `opp_deadline_${row.id}_${row.deadline}`;
+        const trackingLabel =
+          row.tracking_status === 'Applied'
+            ? 'Applied'
+            : row.tracking_status === 'Interested'
+              ? 'Interested'
+              : 'Saved';
+        alerts.push({
+          key,
+          opportunity_id: row.id,
+          title: row.title,
+          provider: row.provider,
+          deadline: row.deadline,
+          deadline_status: cls.deadline_status,
+          days_remaining: cls.days_remaining,
+          tracking_status: trackingLabel,
+          is_read: readKeys.has(key),
+        });
+      }
+    }
+    return alerts;
+  };
+
+  router.get('/student/opportunities/state', requireAuth, (req, res) => {
+    const userId = req.user!.id;
+    const today = getAccraNow().date;
+
+    const savedRows = db
+      .prepare(
+        `SELECT s.item_id
+         FROM student_saved_items s
+         JOIN opportunities o ON o.id = s.item_id
+         WHERE s.user_id = ? AND s.item_type = 'opportunity' AND o.is_published = 1 AND o.is_archived = 0
+         ORDER BY s.created_at DESC`
+      )
+      .all(userId) as Array<{item_id: number}>;
+
+    const trackRows = db
+      .prepare(
+        `SELECT t.opportunity_id, t.status, t.updated_at
+         FROM student_opportunity_tracking t
+         JOIN opportunities o ON o.id = t.opportunity_id
+         WHERE t.user_id = ? AND o.is_published = 1 AND o.is_archived = 0`
+      )
+      .all(userId) as Array<{opportunity_id: number; status: 'Interested' | 'Applied'; updated_at: string}>;
+
+    const tracking: Record<number, {status: 'Interested' | 'Applied'; updated_at: string}> = {};
+    for (const row of trackRows) {
+      tracking[row.opportunity_id] = {status: row.status, updated_at: row.updated_at};
+    }
+
+    const notifications = buildStudentOpportunityNotifications(userId, today);
+    res.json({
+      savedIds: savedRows.map((r) => r.item_id),
+      tracking,
+      notifications,
+    });
+  });
+
+  router.post('/student/opportunities/:id/save', requireAuth, (req, res) => {
+    const userId = req.user!.id;
+    const id = Number(req.params.id);
+    if (!Number.isInteger(id) || id <= 0) {
+      return res.status(400).json({error: 'Invalid opportunity ID.'});
+    }
+    const existingOpp = db
+      .prepare('SELECT id FROM opportunities WHERE id = ? AND is_published = 1 AND is_archived = 0')
+      .get(id);
+    if (!existingOpp) {
+      return res.status(404).json({error: 'Opportunity not found.'});
+    }
+
+    const currentlySaved = db
+      .prepare("SELECT id FROM student_saved_items WHERE user_id = ? AND item_type = 'opportunity' AND item_id = ?")
+      .get(userId, id);
+
+    const desiredSaved = typeof req.body?.saved === 'boolean' ? req.body.saved : !currentlySaved;
+    if (desiredSaved) {
+      db.prepare(
+        "INSERT OR IGNORE INTO student_saved_items (user_id, item_type, item_id) VALUES (?, 'opportunity', ?)"
+      ).run(userId, id);
+    } else {
+      db.prepare(
+        "DELETE FROM student_saved_items WHERE user_id = ? AND item_type = 'opportunity' AND item_id = ?"
+      ).run(userId, id);
+    }
+
+    const savedRows = db
+      .prepare("SELECT item_id FROM student_saved_items WHERE user_id = ? AND item_type = 'opportunity'")
+      .all(userId) as Array<{item_id: number}>;
+
+    res.json({
+      ok: true,
+      saved: desiredSaved,
+      savedIds: savedRows.map((r) => r.item_id),
+      notifications: buildStudentOpportunityNotifications(userId, getAccraNow().date),
+    });
+  });
+
+  router.put('/student/opportunities/:id/tracking', requireAuth, (req, res) => {
+    const userId = req.user!.id;
+    const id = Number(req.params.id);
+    if (!Number.isInteger(id) || id <= 0) {
+      return res.status(400).json({error: 'Invalid opportunity ID.'});
+    }
+    const existingOpp = db
+      .prepare('SELECT id FROM opportunities WHERE id = ? AND is_published = 1 AND is_archived = 0')
+      .get(id);
+    if (!existingOpp) {
+      return res.status(404).json({error: 'Opportunity not found.'});
+    }
+
+    const status = req.body?.status;
+    if (status === null || status === '' || status === 'Clear') {
+      db.prepare('DELETE FROM student_opportunity_tracking WHERE user_id = ? AND opportunity_id = ?').run(userId, id);
+    } else if (status === 'Interested' || status === 'Applied') {
+      db.prepare(
+        `INSERT INTO student_opportunity_tracking (user_id, opportunity_id, status, updated_at)
+         VALUES (?, ?, ?, datetime('now'))
+         ON CONFLICT(user_id, opportunity_id) DO UPDATE SET status = excluded.status, updated_at = datetime('now')`
+      ).run(userId, id, status);
+    } else {
+      return res.status(400).json({error: 'Status must be Interested, Applied, or null.'});
+    }
+
+    const trackRows = db
+      .prepare('SELECT opportunity_id, status, updated_at FROM student_opportunity_tracking WHERE user_id = ?')
+      .all(userId) as Array<{opportunity_id: number; status: 'Interested' | 'Applied'; updated_at: string}>;
+
+    const tracking: Record<number, {status: 'Interested' | 'Applied'; updated_at: string}> = {};
+    for (const row of trackRows) {
+      tracking[row.opportunity_id] = {status: row.status, updated_at: row.updated_at};
+    }
+
+    res.json({
+      ok: true,
+      tracking,
+      notifications: buildStudentOpportunityNotifications(userId, getAccraNow().date),
+    });
+  });
+
+  router.post('/student/notifications/read', requireAuth, (req, res) => {
+    const userId = req.user!.id;
+    const keysRaw = Array.isArray(req.body?.keys)
+      ? req.body.keys
+      : typeof req.body?.key === 'string'
+        ? [req.body.key]
+        : [];
+    const cleanKeys = keysRaw
+      .map((k: unknown) => String(k || '').trim())
+      .filter(
+        (k: string) =>
+          (k.startsWith('opp_deadline_') || k.startsWith('counsel_booking_')) && k.length <= 120
+      )
+      .slice(0, 100);
+
+    const stmt = db.prepare(
+      'INSERT OR IGNORE INTO student_notification_reads (user_id, notification_key) VALUES (?, ?)'
+    );
+    for (const k of cleanKeys) {
+      stmt.run(userId, k);
+    }
+    res.json({ok: true, readKeys: cleanKeys});
+  });
+
+  // --- PRIVATE AUTHENTICATED STUDENT CAREER & COUNSELLING ENDPOINTS ---
+  router.get('/student/careers/state', requireAuth, (req, res) => {
+    const userId = req.user!.id;
+    const savedRows = db
+      .prepare('SELECT career_id FROM student_saved_careers WHERE user_id = ? ORDER BY created_at DESC')
+      .all(userId) as Array<{career_id: number}>;
+
+    const assessmentRows = db
+      .prepare(
+        `SELECT id, education_level, answers_json, profile_summary_json, recommendations_json, created_at
+         FROM student_career_assessments
+         WHERE user_id = ?
+         ORDER BY id DESC
+         LIMIT 25`
+      )
+      .all(userId) as Array<Record<string, unknown>>;
+
+    res.json({
+      savedIds: savedRows.map((r) => Number(r.career_id)),
+      assessments: assessmentRows.map((a) => ({
+        id: Number(a.id),
+        education_level: String(a.education_level || 'JHS / BECE'),
+        answers: parseJsonSafe(a.answers_json as string, {
+          favoriteSubjects: [],
+          interests: [],
+          strengthsAbilities: [],
+          talentsSkills: [],
+          workEnvironments: [],
+          careerAmbitions: '',
+        }),
+        profile_summary: parseJsonSafe<Record<string, unknown>>(a.profile_summary_json as string, {}),
+        recommendations: parseJsonSafe(a.recommendations_json as string, []),
+        created_at: String(a.created_at || ''),
       })),
     });
+  });
+
+  router.post('/student/careers/:id/save', requireAuth, (req, res) => {
+    const userId = req.user!.id;
+    const careerId = Number(req.params.id);
+    if (!Number.isInteger(careerId) || careerId <= 0) {
+      return res.status(400).json({error: 'Invalid career pathway ID.'});
+    }
+    const exists = db
+      .prepare('SELECT id FROM career_pathways WHERE id = ? AND is_published = 1')
+      .get(careerId);
+    if (!exists) {
+      return res.status(404).json({error: 'Career pathway not found.'});
+    }
+
+    const currentlySaved = db
+      .prepare('SELECT id FROM student_saved_careers WHERE user_id = ? AND career_id = ?')
+      .get(userId, careerId);
+
+    const desired = typeof req.body?.saved === 'boolean' ? req.body.saved : !currentlySaved;
+    if (desired) {
+      db.prepare('INSERT OR IGNORE INTO student_saved_careers (user_id, career_id) VALUES (?, ?)').run(
+        userId,
+        careerId
+      );
+    } else {
+      db.prepare('DELETE FROM student_saved_careers WHERE user_id = ? AND career_id = ?').run(userId, careerId);
+    }
+
+    const savedRows = db
+      .prepare('SELECT career_id FROM student_saved_careers WHERE user_id = ? ORDER BY created_at DESC')
+      .all(userId) as Array<{career_id: number}>;
+
+    res.json({
+      ok: true,
+      saved: desired,
+      savedIds: savedRows.map((r) => Number(r.career_id)),
+    });
+  });
+
+  router.delete('/student/career-assessments/:id', requireAuth, (req, res) => {
+    const userId = req.user!.id;
+    const assessmentId = Number(req.params.id);
+    if (!Number.isInteger(assessmentId) || assessmentId <= 0) {
+      return res.status(400).json({error: 'Invalid assessment ID.'});
+    }
+    const info = db
+      .prepare('DELETE FROM student_career_assessments WHERE id = ? AND user_id = ?')
+      .run(assessmentId, userId);
+    if (info.changes === 0) {
+      return res.status(404).json({error: 'Saved assessment not found.'});
+    }
+    res.json({ok: true});
+  });
+
+  router.get('/student/counselling/state', requireAuth, (req, res) => {
+    const userId = req.user!.id;
+    const rows = db
+      .prepare(
+        `SELECT b.id, b.booking_ref, b.category, b.counsellor_id, c.display_name AS counsellor_name,
+                b.availability_id, b.appointment_date, b.appointment_time, b.mode,
+                b.client_name, b.client_role, b.topic_summary, b.status,
+                b.counsellor_response, b.reschedule_reason, b.created_at, b.updated_at
+         FROM counselling_bookings b
+         LEFT JOIN counsellors c ON c.id = b.counsellor_id
+         WHERE b.student_user_id = ?
+         ORDER BY b.updated_at DESC, b.id DESC`
+      )
+      .all(userId) as Array<Record<string, unknown>>;
+
+    const appointments = rows.map((b) => ({
+      ...b,
+      counsellor_response: String(b.counsellor_response || ''),
+      history: db
+        .prepare(
+          `SELECT id, action, previous_status, new_status, previous_date, previous_time,
+                  new_date, new_time, mode, reason, actor_type, created_at
+           FROM counselling_booking_history
+           WHERE booking_id = ?
+           ORDER BY id DESC`
+        )
+        .all(b.id),
+    }));
+
+    const readRows = db
+      .prepare(
+        "SELECT notification_key FROM student_notification_reads WHERE user_id = ? AND notification_key LIKE 'counsel_booking_%'"
+      )
+      .all(userId) as Array<{notification_key: string}>;
+    const readSet = new Set(readRows.map((r) => r.notification_key));
+
+    const notifications = rows
+      .filter((b) => String(b.status) !== 'Pending' || Boolean(String(b.counsellor_response || '').trim()))
+      .map((b) => {
+        const stamp = String(b.updated_at || '')
+          .replace(/[^0-9]/g, '')
+          .slice(0, 14);
+        const key = `counsel_booking_${b.id}_${String(b.status || '').toLowerCase()}_${stamp}`.slice(0, 120);
+        return {
+          key,
+          booking_id: Number(b.id),
+          booking_ref: String(b.booking_ref),
+          category: String(b.category),
+          status: String(b.status),
+          counsellor_name: String(b.counsellor_name || 'EduTrust Guidance Team'),
+          appointment_date: String(b.appointment_date),
+          appointment_time: String(b.appointment_time),
+          mode: String(b.mode),
+          counsellor_response: String(b.counsellor_response || ''),
+          updated_at: String(b.updated_at || ''),
+          is_read: readSet.has(key),
+        };
+      });
+
+    res.json({appointments, notifications});
   });
 
   // --- APPROVED COUNSELLORS & AVAILABLE SLOTS (ONLY REAL ADMIN-APPROVED COUNSELLORS) ---
@@ -1530,8 +3788,8 @@ export function createPublicRouter(db: Database.Database): Router {
             `INSERT INTO counselling_bookings (
               booking_ref, category, counsellor_id, availability_id, appointment_date, appointment_time,
               mode, client_name, client_role, is_minor, guardian_consent_given, guardian_name, guardian_phone,
-              contact_phone, contact_email, topic_summary, status
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'Pending')`
+              contact_phone, contact_email, topic_summary, student_user_id, status
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'Pending')`
           )
           .run(
             bookingRef,
@@ -1549,7 +3807,8 @@ export function createPublicRouter(db: Database.Database): Router {
             guardianPhone,
             contactPhone,
             contactEmail,
-            topicSummary.slice(0, 800)
+            topicSummary.slice(0, 800),
+            req.user?.id ?? null
           );
 
         recordBookingHistory(db, {
@@ -1624,7 +3883,7 @@ export function createPublicRouter(db: Database.Database): Router {
       .prepare(
         `SELECT b.id, b.booking_ref, b.category, b.counsellor_id, b.availability_id, c.display_name AS counsellor_name,
                 b.appointment_date, b.appointment_time, b.mode, b.client_name, b.client_role,
-                b.status, b.reschedule_reason, b.contact_phone, b.contact_email, b.created_at, b.updated_at
+                b.status, b.counsellor_response, b.reschedule_reason, b.contact_phone, b.contact_email, b.created_at, b.updated_at
          FROM counselling_bookings b
          LEFT JOIN counsellors c ON c.id = b.counsellor_id
          WHERE upper(b.booking_ref) = ?`
@@ -1867,6 +4126,40 @@ export function createPublicRouter(db: Database.Database): Router {
     }
 
     return res.status(400).json({error: 'Unsupported booking action.'});
+  });
+
+  // Public published educational announcements
+  router.get('/announcements', (_req, res) => {
+    const announcements = db
+      .prepare(
+        `SELECT id, title, category, summary, action_label, action_target, external_url, source_attribution, is_published, published_at
+         FROM platform_announcements
+         WHERE is_published = 1
+         ORDER BY published_at DESC, id DESC
+         LIMIT 20`
+      )
+      .all();
+    res.json({announcements});
+  });
+
+  // Public website policies & official support channels
+  router.get('/policies', (_req, res) => {
+    const rows = db.prepare('SELECT key, value FROM app_settings').all() as {key: string; value: string}[];
+    const settings = Object.fromEntries(rows.map((r) => [r.key, r.value]));
+    const policies = parsePoliciesSetting(settings.public_policies_json);
+    const rawInfo = buildSupportInfo(settings);
+    const supportInfo = {
+      ...rawInfo,
+      waec_direct_url:
+        sanitizeExternalUrl(rawInfo.waec_direct_url, false, false) || DEFAULT_SUPPORT_INFO.waec_direct_url,
+      waec_eresults_url:
+        sanitizeExternalUrl(rawInfo.waec_eresults_url, false, false) || DEFAULT_SUPPORT_INFO.waec_eresults_url,
+      waec_portal_url:
+        sanitizeExternalUrl(rawInfo.waec_portal_url, false, false) || DEFAULT_SUPPORT_INFO.waec_portal_url,
+      cssps_portal_url:
+        sanitizeExternalUrl(rawInfo.cssps_portal_url, false, false) || DEFAULT_SUPPORT_INFO.cssps_portal_url,
+    };
+    res.json({policies, supportInfo});
   });
 
   return router;

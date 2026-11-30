@@ -1,5 +1,7 @@
 import crypto from 'node:crypto';
+import dns from 'node:dns/promises';
 import fs from 'node:fs';
+import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
 import {Router} from 'express';
@@ -26,7 +28,83 @@ import {
 } from '../security.ts';
 import {getSmtpStatus, verifySmtpConnection} from '../email.ts';
 import {checkpointDb, recordBookingHistory} from '../db.ts';
-import {LEARNING_CATEGORIES, OPPORTUNITY_TYPES} from '../../types.ts';
+import {
+  ADMISSION_EDUCATION_LEVELS,
+  LEARNING_CATEGORIES,
+  OPPORTUNITY_FUNDING_TYPES,
+  OPPORTUNITY_TYPES,
+  PROSPECTUS_DISTRIBUTION_PERMISSIONS,
+  SCHOLARSHIP_CATEGORIES,
+} from '../../types.ts';
+import {buildSupportInfo, DEFAULT_SUPPORT_INFO, parsePoliciesSetting, type PolicyItem} from '../policiesDefaults.ts';
+import {getLearningMaterialsDir} from '../learningPdfs.ts';
+
+function isBlockedPrivateIp(rawIp: string): boolean {
+  const ip = rawIp.trim().toLowerCase();
+  if (!ip) return true;
+  if (ip.startsWith('::ffff:')) {
+    return isBlockedPrivateIp(ip.slice(7));
+  }
+  const family = net.isIP(ip);
+  if (family === 4) {
+    const parts = ip.split('.').map(Number);
+    if (parts.length !== 4 || parts.some((n) => Number.isNaN(n) || n < 0 || n > 255)) return true;
+    const [a, b] = parts;
+    if (a === 0 || a === 10 || a === 127) return true;
+    if (a === 169 && b === 254) return true;
+    if (a === 172 && b >= 16 && b <= 31) return true;
+    if (a === 192 && b === 168) return true;
+    if (a === 100 && b >= 64 && b <= 127) return true;
+    if (a >= 224) return true;
+    return false;
+  }
+  if (family === 6) {
+    if (ip === '::' || ip === '::1') return true;
+    if (ip.startsWith('fc') || ip.startsWith('fd')) return true;
+    if (ip.startsWith('fe8') || ip.startsWith('fe9') || ip.startsWith('fea') || ip.startsWith('feb')) return true;
+    if (ip.startsWith('ff')) return true;
+    return false;
+  }
+  return true;
+}
+
+async function assertSafePublicHttpUrl(rawUrl: string): Promise<URL> {
+  const safe = sanitizeExternalUrl(rawUrl, false, false);
+  if (!safe) {
+    throw new Error('Only public http:// or https:// URLs are permitted.');
+  }
+  const parsed = new URL(safe);
+  if (parsed.username || parsed.password) {
+    throw new Error('Embedded credentials in verification URLs are not allowed.');
+  }
+  const host = parsed.hostname.toLowerCase().replace(/^\[|\]$/g, '');
+  if (
+    !host ||
+    host === 'localhost' ||
+    host.endsWith('.localhost') ||
+    host.endsWith('.local') ||
+    host.endsWith('.internal') ||
+    host.endsWith('.arpa')
+  ) {
+    throw new Error('Local or internal hostnames cannot be verified.');
+  }
+  if (net.isIP(host) !== 0) {
+    if (isBlockedPrivateIp(host)) {
+      throw new Error('Private, loopback, or link-local IP addresses are blocked.');
+    }
+    return parsed;
+  }
+  const resolved = await dns.lookup(host, {all: true});
+  if (!resolved || resolved.length === 0) {
+    throw new Error('Hostname did not resolve to any public address.');
+  }
+  for (const entry of resolved) {
+    if (isBlockedPrivateIp(entry.address)) {
+      throw new Error('URL resolves to a blocked private or internal network address.');
+    }
+  }
+  return parsed;
+}
 
 const ADMIN_ROLES: UserRole[] = ['super_admin', 'admin'];
 const CATALOG_MANAGE_ROLES: UserRole[] = ['super_admin', 'admin', 'content_manager'];
@@ -57,11 +135,11 @@ const upload = multer({
       cb(null, `${Date.now()}-${crypto.randomBytes(8).toString('hex')}${ext}`);
     },
   }),
-  limits: {fileSize: 5 * 1024 * 1024, files: 1},
+  limits: {fileSize: 15 * 1024 * 1024, files: 1},
   fileFilter: (_req, file, cb) => {
     const ext = path.extname(file.originalname).toLowerCase();
     if (!ALLOWED_EXT.has(ext) || !ALLOWED_MIME.has(file.mimetype)) {
-      return cb(new Error('Unsupported file type. Allowed: PDF, PNG, JPG, WEBP, CSV (max 5MB).'));
+      return cb(new Error('Unsupported file type. Allowed: PDF, PNG, JPG, WEBP, CSV (max 15MB).'));
     }
     return cb(null, true);
   },
@@ -163,7 +241,7 @@ export function createAdminRouter(db: Database.Database): Router {
     const today = new Date().toISOString().slice(0, 10);
     const opportunitiesActiveCount = (
       db
-        .prepare("SELECT COUNT(*) AS cnt FROM opportunities WHERE is_published = 1 AND (deadline = '' OR deadline >= ?)")
+        .prepare("SELECT COUNT(*) AS cnt FROM opportunities WHERE is_published = 1 AND is_archived = 0 AND (deadline = '' OR deadline >= ?)")
         .get(today) as {cnt: number}
     ).cnt;
     const opportunitiesExpiredCount = (
@@ -192,6 +270,21 @@ export function createAdminRouter(db: Database.Database): Router {
     const registeredUsers = isAdmin
       ? (db.prepare('SELECT COUNT(*) AS cnt FROM users').get() as {cnt: number}).cnt
       : 0;
+    const registeredStudents = isAdmin
+      ? (db.prepare("SELECT COUNT(*) AS cnt FROM users WHERE role = 'public_user'").get() as {cnt: number}).cnt
+      : 0;
+    const staffUsersCount = isAdmin
+      ? (db.prepare("SELECT COUNT(*) AS cnt FROM users WHERE role != 'public_user'").get() as {cnt: number}).cnt
+      : 0;
+    const totalOpportunitiesCount = (
+      db.prepare('SELECT COUNT(*) AS cnt FROM opportunities').get() as {cnt: number}
+    ).cnt;
+    const announcementsPublishedCount = (
+      db.prepare('SELECT COUNT(*) AS cnt FROM platform_announcements WHERE is_published = 1').get() as {cnt: number}
+    ).cnt;
+    const announcementsTotalCount = (
+      db.prepare('SELECT COUNT(*) AS cnt FROM platform_announcements').get() as {cnt: number}
+    ).cnt;
     const approvedCounsellorsCount = isAdmin
       ? (db.prepare("SELECT COUNT(*) AS cnt FROM counsellors WHERE status = 'Approved'").get() as {cnt: number}).cnt
       : 0;
@@ -205,17 +298,68 @@ export function createAdminRouter(db: Database.Database): Router {
       ? (db.prepare('SELECT COUNT(*) AS cnt FROM counselling_bookings').get() as {cnt: number}).cnt
       : 0;
 
+    const accraToday = getAccraNow().date;
     const activeAds = (
-      db.prepare("SELECT COUNT(*) AS cnt FROM advertisements WHERE approval_status = 'Approved'").get() as {cnt: number}
+      db
+        .prepare(
+          "SELECT COUNT(*) AS cnt FROM advertisements WHERE approval_status = 'Approved' AND (start_date = '' OR start_date <= ?) AND (end_date = '' OR end_date >= ?)"
+        )
+        .get(accraToday, accraToday) as {cnt: number}
     ).cnt;
 
     const sponsoredSchools = (
       db
         .prepare(
-          "SELECT COUNT(*) AS cnt FROM advertisements WHERE approval_status = 'Approved' AND format IN ('Sponsored School Profile', 'Open-Day Promotion', 'Admission Announcement')"
+          "SELECT COUNT(*) AS cnt FROM advertisements WHERE approval_status = 'Approved' AND (start_date = '' OR start_date <= ?) AND (end_date = '' OR end_date >= ?) AND (school_id IS NOT NULL OR format IN ('Sponsored School Profile', 'Open-Day Promotion', 'Admission Announcement'))"
         )
-        .get() as {cnt: number}
+        .get(accraToday, accraToday) as {cnt: number}
     ).cnt;
+
+    const adTotals = db
+      .prepare(
+        'SELECT COUNT(*) AS total_ads, COALESCE(SUM(impressions_count), 0) AS total_impressions, COALESCE(SUM(clicks_count), 0) AS total_clicks FROM advertisements'
+      )
+      .get() as {total_ads: number; total_impressions: number; total_clicks: number};
+    const adCtrPercent =
+      adTotals.total_impressions > 0
+        ? Number(((adTotals.total_clicks / adTotals.total_impressions) * 100).toFixed(2))
+        : 0;
+    const rawTopAds = isAdmin
+      ? (db
+          .prepare(
+            `SELECT id, advertiser_name, title, placement, format, approval_status, start_date, end_date,
+               impressions_count, clicks_count, fee_ghs
+             FROM advertisements
+             ORDER BY impressions_count DESC, clicks_count DESC, id DESC
+             LIMIT 6`
+          )
+          .all() as Array<Record<string, unknown>>)
+      : [];
+    const topAdPlacementsMap = new Map<number, string[]>();
+    if (rawTopAds.length > 0) {
+      const topIds = rawTopAds.map((a) => Number(a.id)).filter((id) => Number.isInteger(id));
+      if (topIds.length > 0) {
+        const placeholders = topIds.map(() => '?').join(', ');
+        const rows = db
+          .prepare(`SELECT advertisement_id, placement FROM advertisement_placements WHERE advertisement_id IN (${placeholders}) ORDER BY id ASC`)
+          .all(...topIds) as Array<{advertisement_id: number; placement: string}>;
+        for (const r of rows) {
+          const list = topAdPlacementsMap.get(r.advertisement_id) || [];
+          if (!list.includes(r.placement)) list.push(r.placement);
+          topAdPlacementsMap.set(r.advertisement_id, list);
+        }
+      }
+    }
+    const topAds = rawTopAds.map((a) => {
+      const saved = topAdPlacementsMap.get(Number(a.id));
+      const legacy = String(a.placement || '').trim();
+      const placements = saved && saved.length > 0 ? saved : legacy ? [legacy] : [];
+      return {
+        ...a,
+        placement: placements[0] || legacy,
+        placements,
+      };
+    });
 
     const openSupportTickets = isAdmin
       ? (db.prepare("SELECT COUNT(*) AS cnt FROM support_requests WHERE status != 'Resolved'").get() as {cnt: number}).cnt
@@ -227,6 +371,47 @@ export function createAdminRouter(db: Database.Database): Router {
             .prepare("SELECT COALESCE(SUM(amount_ghs), 0) AS total FROM ad_payments WHERE status IN ('Verified', 'Recorded')")
             .get() as {total: number}
         ).total)
+      : 0;
+
+    const featuredSchoolsCount = (
+      db.prepare('SELECT COUNT(*) AS cnt FROM schools WHERE is_archived = 0 AND is_featured = 1').get() as {
+        cnt: number;
+      }
+    ).cnt;
+    const activityLast7Days = (
+      db
+        .prepare("SELECT COUNT(*) AS cnt FROM activity_logs WHERE created_at >= datetime('now', '-7 days')")
+        .get() as {cnt: number}
+    ).cnt;
+    const activityLast30Days = (
+      db
+        .prepare("SELECT COUNT(*) AS cnt FROM activity_logs WHERE created_at >= datetime('now', '-30 days')")
+        .get() as {cnt: number}
+    ).cnt;
+    const adEventsLast7Days = (
+      db
+        .prepare("SELECT COUNT(*) AS cnt FROM ad_events WHERE created_at >= datetime('now', '-7 days')")
+        .get() as {cnt: number}
+    ).cnt;
+    const adImpressionsLast7Days = (
+      db
+        .prepare(
+          "SELECT COUNT(*) AS cnt FROM ad_events WHERE event_type = 'impression' AND created_at >= datetime('now', '-7 days')"
+        )
+        .get() as {cnt: number}
+    ).cnt;
+    const adClicksLast7Days = (
+      db
+        .prepare(
+          "SELECT COUNT(*) AS cnt FROM ad_events WHERE event_type = 'click' AND created_at >= datetime('now', '-7 days')"
+        )
+        .get() as {cnt: number}
+    ).cnt;
+    const checklistSessionsCount = (
+      db.prepare('SELECT COUNT(*) AS cnt FROM checklist_progress').get() as {cnt: number}
+    ).cnt;
+    const supportTotalCount = isAdmin
+      ? (db.prepare('SELECT COUNT(*) AS cnt FROM support_requests').get() as {cnt: number}).cnt
       : 0;
 
     const schoolsByRegion = db
@@ -250,6 +435,7 @@ export function createAdminRouter(db: Database.Database): Router {
     res.json({
       stats: {
         totalSchools,
+        featuredSchoolsCount,
         shsCount,
         tvetCount,
         technicalUniversitiesCount,
@@ -269,16 +455,33 @@ export function createAdminRouter(db: Database.Database): Router {
         learningResourcesCount,
         opportunitiesActiveCount,
         opportunitiesExpiredCount,
+        totalOpportunitiesCount,
+        announcementsPublishedCount,
+        announcementsTotalCount,
         approvedCounsellorsCount,
         pendingCounsellorsCount,
         pendingBookingsCount,
         totalBookingsCount,
         registeredUsers,
+        registeredStudents,
+        staffUsersCount,
+        totalAdsCount: adTotals.total_ads,
+        totalAdImpressions: adTotals.total_impressions,
+        totalAdClicks: adTotals.total_clicks,
+        adCtrPercent,
         activeAds,
         sponsoredSchools,
         openSupportTickets,
+        supportTotalCount,
         adRevenueGhs,
+        activityLast7Days,
+        activityLast30Days,
+        adEventsLast7Days,
+        adImpressionsLast7Days,
+        adClicksLast7Days,
+        checklistSessionsCount,
       },
+      topAds,
       charts: {
         schoolsByRegion,
         schoolsByCategory,
@@ -404,8 +607,8 @@ export function createAdminRouter(db: Database.Database): Router {
             description, facilities, admission_requirements, published_fees, application_info, gallery_images_json,
             physical_address, postal_address, gps_location,
             phone, alt_phone, whatsapp, email, website, facebook_url, instagram_url,
-            youtube_url, other_url, logo_url, verification_status, verified_at, is_archived
-          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+            youtube_url, other_url, logo_url, is_featured, verification_status, verified_at, is_archived
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
         )
         .run(
           cleanCode,
@@ -456,6 +659,7 @@ export function createAdminRouter(db: Database.Database): Router {
           sanitizeExternalUrl(body.youtube_url),
           sanitizeExternalUrl(body.other_url),
           safeLogoUrl,
+          body.is_featured === true || body.is_featured === 1 ? 1 : 0,
           safeVer,
           safeVerifiedAt,
           safeVer === 'Archived' ? 1 : 0
@@ -593,6 +797,7 @@ export function createAdminRouter(db: Database.Database): Router {
           youtube_url = COALESCE(?, youtube_url),
           other_url = COALESCE(?, other_url),
           logo_url = COALESCE(?, logo_url),
+          is_featured = COALESCE(?, is_featured),
           verification_status = COALESCE(?, verification_status),
           is_archived = COALESCE(?, is_archived),
           verified_at = COALESCE(?, verified_at),
@@ -637,6 +842,11 @@ export function createAdminRouter(db: Database.Database): Router {
         typeof body.youtube_url === 'string' ? sanitizeExternalUrl(body.youtube_url) : null,
         typeof body.other_url === 'string' ? sanitizeExternalUrl(body.other_url) : null,
         nextLogoUrl,
+        typeof body.is_featured === 'boolean' || body.is_featured === 0 || body.is_featured === 1
+          ? body.is_featured
+            ? 1
+            : 0
+          : null,
         nextVerification,
         nextIsArchived,
         explicitVerifiedAt,
@@ -1377,12 +1587,18 @@ export function createAdminRouter(db: Database.Database): Router {
         `SELECT er.*, p.name AS programme_name FROM eligibility_rules er LEFT JOIN programmes p ON p.id = er.programme_id ORDER BY er.id ASC`
       )
       .all();
-    const prospectuses = db
+    const prospectusesRows = db
       .prepare(
-        `SELECT p.id, p.school_id, p.academic_year, p.title, p.version_label, p.status, p.reporting_date, p.pdf_url, p.fees_summary, p.published_at, s.name AS school_name
+        `SELECT p.*, s.name AS school_name, s.region AS school_region, s.institution_category AS school_category,
+                s.phone AS school_phone, s.email AS school_email, s.website AS school_website
          FROM prospectuses p LEFT JOIN schools s ON s.id = p.school_id ORDER BY p.id DESC`
       )
-      .all();
+      .all() as Array<Record<string, unknown>>;
+    const prospectuses = prospectusesRows.map((r) => ({
+      ...r,
+      documents: parseJsonSafe<string[]>(r.documents_json as string, []),
+      items: parseJsonSafe<Record<string, unknown>>(r.items_json as string, {}),
+    }));
     res.json({programmes, subjects, combinations, rules, prospectuses});
   });
 
@@ -1554,6 +1770,22 @@ export function createAdminRouter(db: Database.Database): Router {
     res.json({ok: true});
   });
 
+  const deriveAdminEducationLevel = (rawLevel: unknown, rawTier: unknown): string => {
+    const lvl = typeof rawLevel === 'string' ? rawLevel.trim() : '';
+    if (ADMISSION_EDUCATION_LEVELS.includes(lvl as (typeof ADMISSION_EDUCATION_LEVELS)[number])) {
+      return lvl;
+    }
+    const tier = typeof rawTier === 'string' ? rawTier.trim() : '';
+    if (tier === 'STEM') return 'STEM Schools';
+    if (tier === 'TVET') return 'Technical and TVET Institutions';
+    if (tier === 'Technical University') return 'Technical Universities';
+    if (tier === 'University / Tertiary') return 'Traditional Universities';
+    if (tier === 'College of Education' || tier === 'Health & Nursing Training') {
+      return 'Other Tertiary Institutions';
+    }
+    return 'Senior High Schools (SHS)';
+  };
+
   router.post('/prospectuses', requireRole(...CATALOG_MANAGE_ROLES), (req, res) => {
     const b = req.body || {};
     if (!b.academic_year || !b.title || !b.version_label) {
@@ -1564,27 +1796,77 @@ export function createAdminRouter(db: Database.Database): Router {
       'Completed School Admission & Bio-Data Forms',
       'Passport-size photographs',
     ];
-    const safePdfUrl = sanitizeExternalUrl(b.pdf_url, false, true);
+    const rawPdfUrl = typeof b.pdf_url === 'string' ? b.pdf_url.trim() : '';
+    const safePdfUrl = rawPdfUrl ? sanitizeExternalUrl(rawPdfUrl, false, true) : '';
+    if (rawPdfUrl && !safePdfUrl) {
+      return res.status(400).json({error: 'Prospectus PDF URL must be an uploaded /uploads/... path or a valid https:// / http:// link.'});
+    }
+    const rawPortalUrl = typeof b.official_portal_url === 'string' ? b.official_portal_url.trim() : '';
+    const safePortalUrl = rawPortalUrl ? sanitizeExternalUrl(rawPortalUrl, false, false) : '';
+    if (rawPortalUrl && !safePortalUrl) {
+      return res.status(400).json({error: 'Official admission portal URL must be a valid https:// or http:// link.'});
+    }
+
+    const docsArr = Array.isArray(b.documents)
+      ? b.documents.map((d: unknown) => String(d).trim()).filter(Boolean)
+      : typeof b.documents_text === 'string'
+      ? b.documents_text
+          .split(/\r?\n/)
+          .map((d: string) => d.trim())
+          .filter(Boolean)
+      : [];
+
+    const tierStr = String(b.institution_tier || 'SHS').trim();
+    const eduLevelStr = deriveAdminEducationLevel(b.education_level, tierStr);
+    const distPerm = PROSPECTUS_DISTRIBUTION_PERMISSIONS.includes(b.distribution_permission)
+      ? b.distribution_permission
+      : 'Authorised Download';
+    const copyrightConfirmed = b.copyright_confirmed === false || b.copyright_confirmed === 0 ? 0 : 1;
+    const isFeatured = b.is_featured === true || b.is_featured === 1 ? 1 : 0;
+
     const info = db
       .prepare(
         `INSERT INTO prospectuses (
-          school_id, academic_year, title, version_label, status, reporting_date,
-          orientation_info, uniform_notes, rules_notes, pdf_url, fees_summary, documents_json, items_json
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+          school_id, institution_tier, education_level, requirement_scope, region,
+          academic_year, title, version_label, status, reporting_date,
+          orientation_info, uniform_notes, rules_notes,
+          admission_requirements, minimum_qualifications, required_subjects,
+          application_procedure, application_deadline,
+          official_portal_url, contact_info, source_attribution,
+          pdf_url, distribution_permission, copyright_confirmed, is_featured,
+          fees_summary, documents_json, items_json
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
       )
       .run(
         b.school_id ? Number(b.school_id) : null,
+        tierStr,
+        eduLevelStr,
+        b.requirement_scope === 'Official School Requirement'
+          ? 'Official School Requirement'
+          : 'General Recommended Guidance',
+        String(b.region || 'National (All Regions)').trim(),
         String(b.academic_year).trim(),
         String(b.title).trim(),
         String(b.version_label).trim(),
         b.status === 'Archived' ? 'Archived' : 'Published',
-        String(b.reporting_date || ''),
-        String(b.orientation_info || ''),
-        String(b.uniform_notes || ''),
-        String(b.rules_notes || ''),
+        String(b.reporting_date || '').trim(),
+        String(b.orientation_info || '').trim(),
+        String(b.uniform_notes || '').trim(),
+        String(b.rules_notes || '').trim(),
+        String(b.admission_requirements || '').trim(),
+        String(b.minimum_qualifications || '').trim(),
+        String(b.required_subjects || '').trim(),
+        String(b.application_procedure || '').trim(),
+        String(b.application_deadline || '').trim(),
+        safePortalUrl,
+        String(b.contact_info || '').trim(),
+        String(b.source_attribution || '').trim(),
         safePdfUrl,
-        String(b.fees_summary || ''),
-        JSON.stringify(Array.isArray(b.documents) && b.documents.length > 0 ? b.documents : defaultDocs),
+        distPerm,
+        copyrightConfirmed,
+        isFeatured,
+        String(b.fees_summary || '').trim(),
+        JSON.stringify(docsArr.length > 0 ? docsArr : defaultDocs),
         JSON.stringify(b.items || {})
       );
     logActivity(db, {
@@ -1604,28 +1886,147 @@ export function createAdminRouter(db: Database.Database): Router {
     const id = Number(req.params.id);
     if (!Number.isInteger(id)) return res.status(400).json({error: 'Invalid prospectus ID.'});
     const b = req.body || {};
+
+    let safePdfUrlUpdate: string | null = null;
+    if (typeof b.pdf_url === 'string') {
+      const trimmed = b.pdf_url.trim();
+      if (trimmed === '') safePdfUrlUpdate = '';
+      else {
+        const sanitized = sanitizeExternalUrl(trimmed, false, true);
+        if (!sanitized) {
+          return res.status(400).json({error: 'Prospectus PDF URL must be an uploaded /uploads/... path or a valid https:// / http:// link.'});
+        }
+        safePdfUrlUpdate = sanitized;
+      }
+    }
+
+    let safePortalUrlUpdate: string | null = null;
+    if (typeof b.official_portal_url === 'string') {
+      const trimmed = b.official_portal_url.trim();
+      if (trimmed === '') safePortalUrlUpdate = '';
+      else {
+        const sanitized = sanitizeExternalUrl(trimmed, false, false);
+        if (!sanitized) {
+          return res.status(400).json({error: 'Official admission portal URL must be a valid https:// or http:// link.'});
+        }
+        safePortalUrlUpdate = sanitized;
+      }
+    }
+
+    let docsJsonUpdate: string | null = null;
+    if (Array.isArray(b.documents)) {
+      docsJsonUpdate = JSON.stringify(b.documents.map((d: unknown) => String(d).trim()).filter(Boolean));
+    }
+
+    let itemsJsonUpdate: string | null = null;
+    if (b.items && typeof b.items === 'object') {
+      itemsJsonUpdate = JSON.stringify(b.items);
+    }
+
+    const schoolIdUpdate =
+      b.school_id === null || b.school_id === ''
+        ? null
+        : b.school_id !== undefined && Number.isInteger(Number(b.school_id))
+        ? Number(b.school_id)
+        : undefined;
+
+    const eduLevelUpdate =
+      typeof b.education_level === 'string' &&
+      ADMISSION_EDUCATION_LEVELS.includes(b.education_level.trim() as (typeof ADMISSION_EDUCATION_LEVELS)[number])
+        ? b.education_level.trim()
+        : typeof b.institution_tier === 'string' && b.institution_tier.trim()
+        ? deriveAdminEducationLevel('', b.institution_tier.trim())
+        : null;
+
+    const distPermUpdate = PROSPECTUS_DISTRIBUTION_PERMISSIONS.includes(b.distribution_permission)
+      ? b.distribution_permission
+      : null;
+
+    const copyrightUpdate =
+      b.copyright_confirmed === undefined ? null : b.copyright_confirmed === false || b.copyright_confirmed === 0 ? 0 : 1;
+
+    const featuredUpdate =
+      b.is_featured === undefined ? null : b.is_featured === true || b.is_featured === 1 ? 1 : 0;
+
     const info = db
       .prepare(
         `UPDATE prospectuses SET
+          school_id = CASE WHEN ? = 1 THEN ? ELSE school_id END,
+          institution_tier = COALESCE(?, institution_tier),
+          education_level = COALESCE(?, education_level),
+          requirement_scope = COALESCE(?, requirement_scope),
+          region = COALESCE(?, region),
+          academic_year = COALESCE(?, academic_year),
+          title = COALESCE(?, title),
+          version_label = COALESCE(?, version_label),
+          status = COALESCE(?, status),
           pdf_url = COALESCE(?, pdf_url),
+          distribution_permission = COALESCE(?, distribution_permission),
+          copyright_confirmed = COALESCE(?, copyright_confirmed),
+          is_featured = COALESCE(?, is_featured),
           fees_summary = COALESCE(?, fees_summary),
           reporting_date = COALESCE(?, reporting_date),
           orientation_info = COALESCE(?, orientation_info),
           uniform_notes = COALESCE(?, uniform_notes),
           rules_notes = COALESCE(?, rules_notes),
+          admission_requirements = COALESCE(?, admission_requirements),
+          minimum_qualifications = COALESCE(?, minimum_qualifications),
+          required_subjects = COALESCE(?, required_subjects),
+          application_procedure = COALESCE(?, application_procedure),
+          application_deadline = COALESCE(?, application_deadline),
+          official_portal_url = COALESCE(?, official_portal_url),
+          contact_info = COALESCE(?, contact_info),
+          source_attribution = COALESCE(?, source_attribution),
+          documents_json = COALESCE(?, documents_json),
+          items_json = COALESCE(?, items_json),
           updated_at = datetime('now')
          WHERE id = ?`
       )
       .run(
-        typeof b.pdf_url === 'string' ? sanitizeExternalUrl(b.pdf_url, false, true) : null,
+        schoolIdUpdate !== undefined ? 1 : 0,
+        schoolIdUpdate ?? null,
+        typeof b.institution_tier === 'string' && b.institution_tier.trim() ? b.institution_tier.trim() : null,
+        eduLevelUpdate,
+        b.requirement_scope === 'Official School Requirement' || b.requirement_scope === 'General Recommended Guidance'
+          ? b.requirement_scope
+          : null,
+        typeof b.region === 'string' && b.region.trim() ? b.region.trim() : null,
+        typeof b.academic_year === 'string' && b.academic_year.trim() ? b.academic_year.trim() : null,
+        typeof b.title === 'string' && b.title.trim() ? b.title.trim() : null,
+        typeof b.version_label === 'string' && b.version_label.trim() ? b.version_label.trim() : null,
+        b.status === 'Archived' || b.status === 'Published' ? b.status : null,
+        safePdfUrlUpdate,
+        distPermUpdate,
+        copyrightUpdate,
+        featuredUpdate,
         typeof b.fees_summary === 'string' ? b.fees_summary.trim() : null,
         typeof b.reporting_date === 'string' ? b.reporting_date.trim() : null,
         typeof b.orientation_info === 'string' ? b.orientation_info.trim() : null,
         typeof b.uniform_notes === 'string' ? b.uniform_notes.trim() : null,
         typeof b.rules_notes === 'string' ? b.rules_notes.trim() : null,
+        typeof b.admission_requirements === 'string' ? b.admission_requirements.trim() : null,
+        typeof b.minimum_qualifications === 'string' ? b.minimum_qualifications.trim() : null,
+        typeof b.required_subjects === 'string' ? b.required_subjects.trim() : null,
+        typeof b.application_procedure === 'string' ? b.application_procedure.trim() : null,
+        typeof b.application_deadline === 'string' ? b.application_deadline.trim() : null,
+        safePortalUrlUpdate,
+        typeof b.contact_info === 'string' ? b.contact_info.trim() : null,
+        typeof b.source_attribution === 'string' ? b.source_attribution.trim() : null,
+        docsJsonUpdate,
+        itemsJsonUpdate,
         id
       );
     if (info.changes === 0) return res.status(404).json({error: 'Prospectus not found.'});
+    logActivity(db, {
+      actorUserId: req.user?.id,
+      actorEmail: req.user?.email,
+      actorRole: req.user?.role,
+      action: 'UPDATE_PROSPECTUS',
+      targetType: 'prospectus',
+      targetId: id,
+      details: typeof b.title === 'string' && b.title.trim() ? b.title.trim() : `Updated prospectus #${id}`,
+      ipAddress: req.ip || '',
+    });
     res.json({ok: true});
   });
 
@@ -1643,6 +2044,268 @@ export function createAdminRouter(db: Database.Database): Router {
       targetType: 'prospectus',
       targetId: id,
       details: `Status -> ${status}`,
+      ipAddress: req.ip || '',
+    });
+    res.json({ok: true});
+  });
+
+  router.delete('/prospectuses/:id', requireRole(...CATALOG_MANAGE_ROLES), (req, res) => {
+    const id = Number(req.params.id);
+    if (!Number.isInteger(id)) return res.status(400).json({error: 'Invalid prospectus ID.'});
+    const info = db.prepare('DELETE FROM prospectuses WHERE id = ?').run(id);
+    if (info.changes === 0) return res.status(404).json({error: 'Prospectus not found.'});
+    logActivity(db, {
+      actorUserId: req.user?.id,
+      actorEmail: req.user?.email,
+      actorRole: req.user?.role,
+      action: 'DELETE_PROSPECTUS',
+      targetType: 'prospectus',
+      targetId: id,
+      ipAddress: req.ip || '',
+    });
+    res.json({ok: true});
+  });
+
+  // --- BECE & WASSCE EXAM SCHEDULES & TIMETABLES ---
+  router.get('/exam-schedules', requireRole(...STAFF_VIEW_ROLES), (_req, res) => {
+    const rows = db
+      .prepare('SELECT * FROM exam_schedules ORDER BY exam_type ASC, candidate_category ASC, id DESC')
+      .all() as Array<Record<string, unknown>>;
+    res.json({
+      schedules: rows.map((r) => ({
+        ...r,
+        papers: parseJsonSafe<Array<Record<string, unknown>>>(r.papers_json as string, []),
+      })),
+    });
+  });
+
+  router.post('/exam-schedules', requireRole(...CATALOG_MANAGE_ROLES), (req, res) => {
+    const b = req.body || {};
+    const examType = b.exam_type === 'WASSCE' ? 'WASSCE' : b.exam_type === 'BECE' ? 'BECE' : '';
+    const candidateCategory = b.candidate_category === 'Private' ? 'Private' : b.candidate_category === 'School' ? 'School' : '';
+    const sittingLabel = String(b.sitting_label || '').trim();
+    const academicYear = String(b.academic_year || '').trim();
+    if (!examType || !candidateCategory || !sittingLabel || !academicYear) {
+      return res.status(400).json({error: 'Exam type (BECE/WASSCE), candidate category (School/Private), sitting label, and academic year are required.'});
+    }
+
+    const startDate = String(b.start_date || '').trim();
+    const endDate = String(b.end_date || '').trim();
+    if (startDate && !/^\d{4}-\d{2}-\d{2}$/.test(startDate)) {
+      return res.status(400).json({error: 'Start date must use YYYY-MM-DD format.'});
+    }
+    if (endDate && !/^\d{4}-\d{2}-\d{2}$/.test(endDate)) {
+      return res.status(400).json({error: 'End date must use YYYY-MM-DD format.'});
+    }
+
+    const rawPdfUrl = typeof b.timetable_pdf_url === 'string' ? b.timetable_pdf_url.trim() : '';
+    const safePdfUrl = rawPdfUrl ? sanitizeExternalUrl(rawPdfUrl, false, true) : '';
+    if (rawPdfUrl && !safePdfUrl) {
+      return res.status(400).json({error: 'Timetable PDF URL must be an uploaded /uploads/... path or a valid https:// / http:// link.'});
+    }
+
+    const rawSourceUrl = typeof b.official_source_url === 'string' ? b.official_source_url.trim() : 'https://www.waecgh.org';
+    const safeSourceUrl = rawSourceUrl ? sanitizeExternalUrl(rawSourceUrl, false, false) : 'https://www.waecgh.org';
+    if (rawSourceUrl && !safeSourceUrl) {
+      return res.status(400).json({error: 'Official WAEC source URL must be a valid https:// or http:// link.'});
+    }
+
+    const papers = Array.isArray(b.papers)
+      ? b.papers
+          .filter((p: unknown) => p && typeof p === 'object')
+          .map((p: Record<string, unknown>) => ({
+            date: String(p.date || '').trim(),
+            time: String(p.time || '').trim(),
+            paper_code: String(p.paper_code || '').trim(),
+            subject: String(p.subject || '').trim(),
+            duration: String(p.duration || '').trim(),
+          }))
+          .filter((p: {subject: string}) => p.subject)
+      : [];
+
+    const isDateVerified = Boolean(b.is_date_verified && startDate) ? 1 : 0;
+
+    const info = db
+      .prepare(
+        `INSERT INTO exam_schedules (
+          exam_type, candidate_category, sitting_label, academic_year,
+          start_date, end_date, is_date_verified, timetable_status,
+          timetable_pdf_url, official_source_url, registration_window,
+          registration_guidance, papers_json, source_attribution, is_published
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+      )
+      .run(
+        examType,
+        candidateCategory,
+        sittingLabel,
+        academicYear,
+        startDate,
+        endDate,
+        isDateVerified,
+        String(b.timetable_status || (isDateVerified ? 'Official WAEC Timetable Published' : 'Awaiting Official WAEC Release')).trim(),
+        safePdfUrl,
+        safeSourceUrl,
+        String(b.registration_window || '').trim(),
+        String(b.registration_guidance || '').trim(),
+        JSON.stringify(papers),
+        String(b.source_attribution || 'WAEC Ghana (Official Portal)').trim(),
+        b.is_published === 0 || b.is_published === false ? 0 : 1
+      );
+
+    logActivity(db, {
+      actorUserId: req.user?.id,
+      actorEmail: req.user?.email,
+      actorRole: req.user?.role,
+      action: 'CREATE_EXAM_SCHEDULE',
+      targetType: 'exam_schedule',
+      targetId: Number(info.lastInsertRowid),
+      details: `${examType} (${candidateCategory}) — ${sittingLabel}`,
+      ipAddress: req.ip || '',
+    });
+
+    res.status(201).json({id: Number(info.lastInsertRowid)});
+  });
+
+  router.put('/exam-schedules/:id', requireRole(...CATALOG_MANAGE_ROLES), (req, res) => {
+    const id = Number(req.params.id);
+    if (!Number.isInteger(id)) return res.status(400).json({error: 'Invalid exam schedule ID.'});
+    const b = req.body || {};
+
+    const existing = db.prepare('SELECT * FROM exam_schedules WHERE id = ?').get(id) as Record<string, unknown> | undefined;
+    if (!existing) return res.status(404).json({error: 'Exam schedule not found.'});
+
+    const startDate = typeof b.start_date === 'string' ? b.start_date.trim() : String(existing.start_date || '');
+    const endDate = typeof b.end_date === 'string' ? b.end_date.trim() : String(existing.end_date || '');
+    if (startDate && !/^\d{4}-\d{2}-\d{2}$/.test(startDate)) {
+      return res.status(400).json({error: 'Start date must use YYYY-MM-DD format.'});
+    }
+    if (endDate && !/^\d{4}-\d{2}-\d{2}$/.test(endDate)) {
+      return res.status(400).json({error: 'End date must use YYYY-MM-DD format.'});
+    }
+
+    let safePdfUrl = String(existing.timetable_pdf_url || '');
+    if (typeof b.timetable_pdf_url === 'string') {
+      const trimmed = b.timetable_pdf_url.trim();
+      if (trimmed === '') safePdfUrl = '';
+      else {
+        const sanitized = sanitizeExternalUrl(trimmed, false, true);
+        if (!sanitized) {
+          return res.status(400).json({error: 'Timetable PDF URL must be an uploaded /uploads/... path or a valid https:// / http:// link.'});
+        }
+        safePdfUrl = sanitized;
+      }
+    }
+
+    let safeSourceUrl = String(existing.official_source_url || 'https://www.waecgh.org');
+    if (typeof b.official_source_url === 'string') {
+      const trimmed = b.official_source_url.trim();
+      if (trimmed === '') safeSourceUrl = 'https://www.waecgh.org';
+      else {
+        const sanitized = sanitizeExternalUrl(trimmed, false, false);
+        if (!sanitized) {
+          return res.status(400).json({error: 'Official WAEC source URL must be a valid https:// or http:// link.'});
+        }
+        safeSourceUrl = sanitized;
+      }
+    }
+
+    const papersJson = Array.isArray(b.papers)
+      ? JSON.stringify(
+          b.papers
+            .filter((p: unknown) => p && typeof p === 'object')
+            .map((p: Record<string, unknown>) => ({
+              date: String(p.date || '').trim(),
+              time: String(p.time || '').trim(),
+              paper_code: String(p.paper_code || '').trim(),
+              subject: String(p.subject || '').trim(),
+              duration: String(p.duration || '').trim(),
+            }))
+            .filter((p: {subject: string}) => p.subject)
+        )
+      : String(existing.papers_json || '[]');
+
+    const examType = b.exam_type === 'WASSCE' || b.exam_type === 'BECE' ? b.exam_type : existing.exam_type;
+    const candidateCategory =
+      b.candidate_category === 'Private' || b.candidate_category === 'School'
+        ? b.candidate_category
+        : existing.candidate_category;
+    const isDateVerified =
+      b.is_date_verified !== undefined
+        ? Boolean(b.is_date_verified && startDate)
+          ? 1
+          : 0
+        : startDate
+        ? Number(existing.is_date_verified || 0)
+        : 0;
+
+    db.prepare(
+      `UPDATE exam_schedules SET
+        exam_type = ?,
+        candidate_category = ?,
+        sitting_label = ?,
+        academic_year = ?,
+        start_date = ?,
+        end_date = ?,
+        is_date_verified = ?,
+        timetable_status = ?,
+        timetable_pdf_url = ?,
+        official_source_url = ?,
+        registration_window = ?,
+        registration_guidance = ?,
+        papers_json = ?,
+        source_attribution = ?,
+        is_published = ?,
+        updated_at = datetime('now')
+       WHERE id = ?`
+    ).run(
+      examType,
+      candidateCategory,
+      typeof b.sitting_label === 'string' && b.sitting_label.trim() ? b.sitting_label.trim() : existing.sitting_label,
+      typeof b.academic_year === 'string' && b.academic_year.trim() ? b.academic_year.trim() : existing.academic_year,
+      startDate,
+      endDate,
+      isDateVerified,
+      typeof b.timetable_status === 'string' && b.timetable_status.trim()
+        ? b.timetable_status.trim()
+        : existing.timetable_status,
+      safePdfUrl,
+      safeSourceUrl,
+      typeof b.registration_window === 'string' ? b.registration_window.trim() : existing.registration_window,
+      typeof b.registration_guidance === 'string' ? b.registration_guidance.trim() : existing.registration_guidance,
+      papersJson,
+      typeof b.source_attribution === 'string' && b.source_attribution.trim()
+        ? b.source_attribution.trim()
+        : existing.source_attribution,
+      b.is_published !== undefined ? (b.is_published ? 1 : 0) : existing.is_published,
+      id
+    );
+
+    logActivity(db, {
+      actorUserId: req.user?.id,
+      actorEmail: req.user?.email,
+      actorRole: req.user?.role,
+      action: 'UPDATE_EXAM_SCHEDULE',
+      targetType: 'exam_schedule',
+      targetId: id,
+      details: `${examType} (${candidateCategory}) updated`,
+      ipAddress: req.ip || '',
+    });
+
+    res.json({ok: true});
+  });
+
+  router.delete('/exam-schedules/:id', requireRole(...CATALOG_MANAGE_ROLES), (req, res) => {
+    const id = Number(req.params.id);
+    if (!Number.isInteger(id)) return res.status(400).json({error: 'Invalid exam schedule ID.'});
+    const info = db.prepare('DELETE FROM exam_schedules WHERE id = ?').run(id);
+    if (info.changes === 0) return res.status(404).json({error: 'Exam schedule not found.'});
+    logActivity(db, {
+      actorUserId: req.user?.id,
+      actorEmail: req.user?.email,
+      actorRole: req.user?.role,
+      action: 'DELETE_EXAM_SCHEDULE',
+      targetType: 'exam_schedule',
+      targetId: id,
       ipAddress: req.ip || '',
     });
     res.json({ok: true});
@@ -1721,9 +2384,14 @@ export function createAdminRouter(db: Database.Database): Router {
     if (kind === 'career') {
       const description = String(b.description || '').trim();
       if (!description) return res.status(400).json({error: 'Description is required for career pathway.'});
+      const careerCategory = typeof b.career_category === 'string' ? b.career_category.trim() : '';
+      const requiredQualifications =
+        typeof b.required_qualifications === 'string' ? b.required_qualifications.trim() : '';
       const info = db
-        .prepare('INSERT INTO career_pathways (slug, title, description, is_published) VALUES (?, ?, ?, 1)')
-        .run(slug, title, description);
+        .prepare(
+          'INSERT INTO career_pathways (slug, title, career_category, description, required_qualifications, is_published) VALUES (?, ?, ?, ?, ?, 1)'
+        )
+        .run(slug, title, careerCategory, description, requiredQualifications);
       logActivity(db, {
         actorUserId: req.user?.id,
         actorEmail: req.user?.email,
@@ -1762,6 +2430,166 @@ export function createAdminRouter(db: Database.Database): Router {
       ipAddress: req.ip || '',
     });
     res.json({ok: true});
+  });
+
+  router.patch('/schools/:id/featured', requireRole(...CATALOG_MANAGE_ROLES), (req, res) => {
+    const id = Number(req.params.id);
+    if (!Number.isInteger(id)) return res.status(400).json({error: 'Invalid school ID.'});
+    const existing = db.prepare('SELECT id, name, is_archived FROM schools WHERE id = ?').get(id) as
+      | {id: number; name: string; is_archived: number}
+      | undefined;
+    if (!existing) return res.status(404).json({error: 'Institution not found.'});
+    const nextFeatured = req.body?.is_featured ? 1 : 0;
+    if (nextFeatured === 1 && existing.is_archived === 1) {
+      return res.status(400).json({error: 'Archived institutions cannot be featured.'});
+    }
+    db.prepare("UPDATE schools SET is_featured = ?, updated_at = datetime('now') WHERE id = ?").run(nextFeatured, id);
+    checkpointDb(db);
+    logActivity(db, {
+      actorUserId: req.user?.id,
+      actorEmail: req.user?.email,
+      actorRole: req.user?.role,
+      action: 'TOGGLE_FEATURED_SCHOOL',
+      targetType: 'school',
+      targetId: id,
+      details: `${existing.name}: is_featured -> ${nextFeatured}`,
+      ipAddress: req.ip || '',
+    });
+    res.json({ok: true, is_featured: nextFeatured});
+  });
+
+  router.put('/content/:kind/:id', requireRole(...CATALOG_MANAGE_ROLES), (req, res) => {
+    const kind = String(req.params.kind || '').toLowerCase();
+    const id = Number(req.params.id);
+    if (!Number.isInteger(id)) return res.status(400).json({error: 'Invalid content ID.'});
+    const b = req.body || {};
+    const title = typeof b.title === 'string' ? b.title.trim() : '';
+    if (!title) return res.status(400).json({error: 'Title is required.'});
+    const isPub = b.is_published === 0 || b.is_published === false ? 0 : 1;
+
+    switch (kind) {
+      case 'stem': {
+        const domain = typeof b.domain === 'string' && b.domain.trim() ? b.domain.trim() : 'STEM & Applied Science';
+        const explanation = typeof b.explanation === 'string' ? b.explanation.trim() : '';
+        if (!explanation) return res.status(400).json({error: 'Explanation is required for STEM topic.'});
+        const info = db
+          .prepare(
+            "UPDATE stem_topics SET title = ?, domain = ?, explanation = ?, is_published = ?, updated_at = datetime('now') WHERE id = ?"
+          )
+          .run(title, domain, explanation, isPub, id);
+        if (info.changes === 0) return res.status(404).json({error: 'STEM topic not found.'});
+        logActivity(db, {
+          actorUserId: req.user?.id,
+          actorEmail: req.user?.email,
+          actorRole: req.user?.role,
+          action: 'UPDATE_STEM_TOPIC',
+          targetType: 'stem_topics',
+          targetId: id,
+          details: title,
+          ipAddress: req.ip || '',
+        });
+        checkpointDb(db);
+        return res.json({ok: true});
+      }
+      case 'tvet': {
+        const category = typeof b.category === 'string' && b.category.trim() ? b.category.trim() : 'Engineering & Trades';
+        const overview = typeof b.overview === 'string' ? b.overview.trim() : '';
+        if (!overview) return res.status(400).json({error: 'Overview is required for TVET field.'});
+        const certInfo =
+          typeof b.certification_info === 'string' && b.certification_info.trim()
+            ? b.certification_info.trim()
+            : 'National Certificate I & II / CTVET';
+        const info = db
+          .prepare(
+            "UPDATE tvet_fields SET title = ?, category = ?, overview = ?, certification_info = ?, is_published = ?, updated_at = datetime('now') WHERE id = ?"
+          )
+          .run(title, category, overview, certInfo, isPub, id);
+        if (info.changes === 0) return res.status(404).json({error: 'TVET field not found.'});
+        logActivity(db, {
+          actorUserId: req.user?.id,
+          actorEmail: req.user?.email,
+          actorRole: req.user?.role,
+          action: 'UPDATE_TVET_FIELD',
+          targetType: 'tvet_fields',
+          targetId: id,
+          details: title,
+          ipAddress: req.ip || '',
+        });
+        checkpointDb(db);
+        return res.json({ok: true});
+      }
+      case 'career': {
+        const description = typeof b.description === 'string' ? b.description.trim() : '';
+        if (!description) return res.status(400).json({error: 'Description is required for career pathway.'});
+        const careerCategory = typeof b.career_category === 'string' ? b.career_category.trim() : null;
+        const requiredQualifications =
+          typeof b.required_qualifications === 'string' ? b.required_qualifications.trim() : null;
+        const info = db
+          .prepare(
+            `UPDATE career_pathways SET
+               title = ?,
+               career_category = COALESCE(?, career_category),
+               description = ?,
+               required_qualifications = COALESCE(?, required_qualifications),
+               is_published = ?,
+               updated_at = datetime('now')
+             WHERE id = ?`
+          )
+          .run(title, careerCategory, description, requiredQualifications, isPub, id);
+        if (info.changes === 0) return res.status(404).json({error: 'Career pathway not found.'});
+        logActivity(db, {
+          actorUserId: req.user?.id,
+          actorEmail: req.user?.email,
+          actorRole: req.user?.role,
+          action: 'UPDATE_CAREER_PATHWAY',
+          targetType: 'career_pathways',
+          targetId: id,
+          details: title,
+          ipAddress: req.ip || '',
+        });
+        checkpointDb(db);
+        return res.json({ok: true});
+      }
+      default:
+        return res.status(400).json({error: 'Unsupported content type.'});
+    }
+  });
+
+  router.delete('/content/:kind/:id', requireRole(...CATALOG_MANAGE_ROLES), (req, res) => {
+    const kind = String(req.params.kind || '').toLowerCase();
+    const id = Number(req.params.id);
+    if (!Number.isInteger(id)) return res.status(400).json({error: 'Invalid content ID.'});
+
+    let info: {changes: number};
+    let targetType = '';
+    switch (kind) {
+      case 'stem':
+        targetType = 'stem_topics';
+        info = db.prepare('DELETE FROM stem_topics WHERE id = ?').run(id);
+        break;
+      case 'tvet':
+        targetType = 'tvet_fields';
+        info = db.prepare('DELETE FROM tvet_fields WHERE id = ?').run(id);
+        break;
+      case 'career':
+        targetType = 'career_pathways';
+        info = db.prepare('DELETE FROM career_pathways WHERE id = ?').run(id);
+        break;
+      default:
+        return res.status(400).json({error: 'Unsupported content type.'});
+    }
+    if (info.changes === 0) return res.status(404).json({error: 'Content record not found.'});
+    checkpointDb(db);
+    logActivity(db, {
+      actorUserId: req.user?.id,
+      actorEmail: req.user?.email,
+      actorRole: req.user?.role,
+      action: 'DELETE_EDUCATIONAL_CONTENT',
+      targetType,
+      targetId: id,
+      ipAddress: req.ip || '',
+    });
+    return res.json({ok: true});
   });
 
   // --- CANDIDATES MANAGEMENT (STRICTLY PRIVATE: Super Admin, Admin & Teacher ONLY) ---
@@ -2083,29 +2911,208 @@ export function createAdminRouter(db: Database.Database): Router {
 
   // --- ADVERTISING & PAYMENTS (ADMIN ONLY) ---
   router.get('/ads', requireRole(...ADMIN_ROLES), (_req, res) => {
-    const ads = db
+    const today = getAccraNow().date;
+    const rawAds = db
       .prepare(
-        `SELECT a.*, s.name AS school_name
+        `SELECT a.*, s.name AS school_name, s.region AS school_region, adv.is_verified AS advertiser_verified
          FROM advertisements a
          LEFT JOIN schools s ON s.id = a.school_id
+         LEFT JOIN advertisers adv ON adv.id = a.advertiser_id
          ORDER BY a.id DESC`
       )
-      .all();
+      .all() as Array<Record<string, unknown>>;
+
+    const placementRows = db
+      .prepare('SELECT advertisement_id, placement FROM advertisement_placements ORDER BY id ASC')
+      .all() as Array<{advertisement_id: number; placement: string}>;
+    const placementsByAd = new Map<number, string[]>();
+    for (const pr of placementRows) {
+      const list = placementsByAd.get(pr.advertisement_id) || [];
+      if (!list.includes(pr.placement)) list.push(pr.placement);
+      placementsByAd.set(pr.advertisement_id, list);
+    }
+
+    const ads: Array<Record<string, unknown>> = rawAds.map((a) => {
+      const adId = Number(a.id);
+      const approvalStatus = String(a.approval_status || 'Pending');
+      const startDate = String(a.start_date || '');
+      const endDate = String(a.end_date || '');
+      const isDateExpired = approvalStatus === 'Expired' || (Boolean(endDate) && endDate < today);
+      const isScheduled = approvalStatus === 'Approved' && Boolean(startDate) && startDate > today;
+      const isCurrentlyLive =
+        approvalStatus === 'Approved' &&
+        (!startDate || startDate <= today) &&
+        (!endDate || endDate >= today);
+      const savedPlacements = placementsByAd.get(adId);
+      const legacyPlacement = String(a.placement || '').trim();
+      const placements =
+        savedPlacements && savedPlacements.length > 0
+          ? savedPlacements
+          : legacyPlacement
+            ? [legacyPlacement]
+            : [];
+      return {
+        ...a,
+        placement: placements[0] || legacyPlacement,
+        placements,
+        is_currently_live: isCurrentlyLive,
+        is_scheduled: isScheduled,
+        is_date_expired: isDateExpired,
+      };
+    });
+
     const advertisers = db.prepare('SELECT * FROM advertisers ORDER BY id DESC').all();
     const enquiries = db.prepare('SELECT * FROM ad_enquiries ORDER BY id DESC').all();
     const payments = db
       .prepare(
-        `SELECT p.*, a.title AS ad_title, a.advertiser_name
+        `SELECT p.*, COALESCE(a.title, 'Campaign #' || p.advertisement_id) AS ad_title,
+                COALESCE(a.advertiser_name, 'Unknown Advertiser') AS advertiser_name
          FROM ad_payments p
-         JOIN advertisements a ON a.id = p.advertisement_id
+         LEFT JOIN advertisements a ON a.id = p.advertisement_id
          ORDER BY p.id DESC`
       )
-      .all();
+      .all() as Array<Record<string, unknown>>;
+
+    let activeCount = 0;
+    let scheduledCount = 0;
+    let pendingCount = 0;
+    let pausedCount = 0;
+    let expiredCount = 0;
+    let rejectedCount = 0;
+    let sponsoredSchoolsCount = 0;
+    let totalImpressions = 0;
+    let totalClicks = 0;
+
+    const eventRowsByPlacement = db
+      .prepare(
+        `SELECT advertisement_id, placement, event_type, COUNT(*) AS cnt
+         FROM ad_events
+         WHERE trim(placement) != ''
+         GROUP BY advertisement_id, placement, event_type`
+      )
+      .all() as Array<{advertisement_id: number; placement: string; event_type: string; cnt: number}>;
+
+    const trackedTotalsByAd = new Map<number, {imp: number; clk: number}>();
+    const byPlacement = new Map<
+      string,
+      {placement: string; campaigns: number; active: number; impressions: number; clicks: number}
+    >();
+
+    for (const ev of eventRowsByPlacement) {
+      const adSum = trackedTotalsByAd.get(ev.advertisement_id) || {imp: 0, clk: 0};
+      const entry = byPlacement.get(ev.placement) || {
+        placement: ev.placement,
+        campaigns: 0,
+        active: 0,
+        impressions: 0,
+        clicks: 0,
+      };
+      if (ev.event_type === 'impression') {
+        entry.impressions += ev.cnt;
+        adSum.imp += ev.cnt;
+      } else if (ev.event_type === 'click') {
+        entry.clicks += ev.cnt;
+        adSum.clk += ev.cnt;
+      }
+      trackedTotalsByAd.set(ev.advertisement_id, adSum);
+      byPlacement.set(ev.placement, entry);
+    }
+
+    for (const a of ads) {
+      const adId = Number(a.id);
+      const status = String(a.approval_status || 'Pending');
+      const imp = Number(a.impressions_count || 0);
+      const clk = Number(a.clicks_count || 0);
+      totalImpressions += imp;
+      totalClicks += clk;
+
+      if (a.school_id !== null && a.school_id !== undefined) {
+        sponsoredSchoolsCount += 1;
+      } else if (String(a.format || '') === 'Sponsored School Profile') {
+        sponsoredSchoolsCount += 1;
+      }
+
+      if (status === 'Pending') pendingCount += 1;
+      else if (status === 'Paused') pausedCount += 1;
+      else if (status === 'Rejected') rejectedCount += 1;
+      else if (status === 'Expired' || a.is_date_expired) expiredCount += 1;
+      else if (a.is_scheduled) scheduledCount += 1;
+      else if (a.is_currently_live) activeCount += 1;
+
+      const adPlacements = Array.isArray(a.placements) && a.placements.length > 0
+        ? (a.placements as string[])
+        : [String(a.placement || 'Unassigned')];
+
+      for (const pl of adPlacements) {
+        const entry = byPlacement.get(pl) || {placement: pl, campaigns: 0, active: 0, impressions: 0, clicks: 0};
+        entry.campaigns += 1;
+        if (a.is_currently_live) entry.active += 1;
+        byPlacement.set(pl, entry);
+      }
+
+      // Attribute any unattributed baseline counts cleanly to the campaign's primary placement
+      const tracked = trackedTotalsByAd.get(adId) || {imp: 0, clk: 0};
+      const unattributedImp = Math.max(0, imp - tracked.imp);
+      const unattributedClk = Math.max(0, clk - tracked.clk);
+      if (unattributedImp > 0 || unattributedClk > 0) {
+        const primaryPl = adPlacements[0] || String(a.placement || 'Unassigned');
+        const entry = byPlacement.get(primaryPl) || {
+          placement: primaryPl,
+          campaigns: 0,
+          active: 0,
+          impressions: 0,
+          clicks: 0,
+        };
+        entry.impressions += unattributedImp;
+        entry.clicks += unattributedClk;
+        byPlacement.set(primaryPl, entry);
+      }
+    }
+
+    let recordedRevenueGhs = 0;
+    let recordedPaymentsCount = 0;
+    let pendingPaymentsGhs = 0;
+    for (const p of payments) {
+      const st = String(p.status || '');
+      const amt = Number(p.amount_ghs || 0);
+      if (st === 'Verified' || st === 'Recorded') {
+        recordedRevenueGhs += amt;
+        recordedPaymentsCount += 1;
+      } else if (st === 'Pending') {
+        pendingPaymentsGhs += amt;
+      }
+    }
+
+    const placementBreakdown = Array.from(byPlacement.values())
+      .map((item) => ({
+        ...item,
+        ctrPercent: item.impressions > 0 ? Number(((item.clicks / item.impressions) * 100).toFixed(2)) : 0,
+      }))
+      .sort((a, b) => b.impressions - a.impressions || b.campaigns - a.campaigns);
+
     res.json({
+      today,
       ads,
       advertisers,
       enquiries,
       payments,
+      summary: {
+        totalAds: ads.length,
+        activeCount,
+        scheduledCount,
+        pendingCount,
+        pausedCount,
+        expiredCount,
+        rejectedCount,
+        sponsoredSchoolsCount,
+        totalImpressions,
+        totalClicks,
+        ctrPercent: totalImpressions > 0 ? Number(((totalClicks / totalImpressions) * 100).toFixed(2)) : 0,
+        recordedRevenueGhs: Number(recordedRevenueGhs.toFixed(2)),
+        recordedPaymentsCount,
+        pendingPaymentsGhs: Number(pendingPaymentsGhs.toFixed(2)),
+      },
+      placementBreakdown,
       gatewayConfig: {
         paystackConfigured: isValidPaymentSecret(process.env.PAYSTACK_SECRET_KEY),
         flutterwaveConfigured: isValidPaymentSecret(process.env.FLUTTERWAVE_SECRET_KEY),
@@ -2154,24 +3161,63 @@ export function createAdminRouter(db: Database.Database): Router {
     res.status(201).json({id: Number(info.lastInsertRowid)});
   });
 
-  router.patch('/advertisers/:id', requireRole(...ADMIN_ROLES), (req, res) => {
+  const handleUpdateAdvertiser = (req: Parameters<Router['patch']>[1] extends (req: infer R, ...args: never[]) => unknown ? R : never, res: Parameters<Router['patch']>[1] extends (req: never, res: infer S, ...args: never[]) => unknown ? S : never) => {
     const id = Number(req.params.id);
     if (!Number.isInteger(id)) return res.status(400).json({error: 'Invalid advertiser ID.'});
-    const verified = req.body?.is_verified ? 1 : 0;
-    const info = db.prepare('UPDATE advertisers SET is_verified = ? WHERE id = ?').run(verified, id);
-    if (info.changes === 0) return res.status(404).json({error: 'Advertiser not found.'});
+    const existing = db.prepare('SELECT * FROM advertisers WHERE id = ?').get(id) as
+      | Record<string, unknown>
+      | undefined;
+    if (!existing) return res.status(404).json({error: 'Advertiser not found.'});
+
+    const b = req.body || {};
+    let safeEmail: string | null = null;
+    if (b.contact_email !== undefined) {
+      const candidate = String(b.contact_email).trim();
+      if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(candidate)) {
+        return res.status(400).json({error: 'Valid advertiser contact email is required.'});
+      }
+      safeEmail = candidate;
+    }
+
+    const nextOrg =
+      typeof b.organization_name === 'string' && b.organization_name.trim() ? b.organization_name.trim() : null;
+    const nextCat = typeof b.category === 'string' && b.category.trim() ? b.category.trim() : null;
+    const nextContact =
+      typeof b.contact_name === 'string' && b.contact_name.trim() ? b.contact_name.trim() : null;
+    const nextPhone =
+      b.contact_phone !== undefined ? String(b.contact_phone || '').trim() : null;
+    const nextWebsite =
+      b.website !== undefined ? sanitizeExternalUrl(b.website) : null;
+    const nextVerified =
+      b.is_verified === undefined ? null : b.is_verified ? 1 : 0;
+
+    db.prepare(
+      `UPDATE advertisers SET
+        organization_name = COALESCE(?, organization_name),
+        category = COALESCE(?, category),
+        contact_name = COALESCE(?, contact_name),
+        contact_email = COALESCE(?, contact_email),
+        contact_phone = COALESCE(?, contact_phone),
+        website = COALESCE(?, website),
+        is_verified = COALESCE(?, is_verified)
+       WHERE id = ?`
+    ).run(nextOrg, nextCat, nextContact, safeEmail, nextPhone, nextWebsite, nextVerified, id);
+
     logActivity(db, {
       actorUserId: req.user?.id,
       actorEmail: req.user?.email,
       actorRole: req.user?.role,
-      action: 'VERIFY_ADVERTISER',
+      action: b.organization_name !== undefined ? 'UPDATE_ADVERTISER' : 'VERIFY_ADVERTISER',
       targetType: 'advertiser',
       targetId: id,
-      details: `is_verified -> ${verified}`,
+      details: `${nextOrg || String(existing.organization_name)} (verified=${nextVerified ?? existing.is_verified})`,
       ipAddress: req.ip || '',
     });
     res.json({ok: true});
-  });
+  };
+
+  router.patch('/advertisers/:id', requireRole(...ADMIN_ROLES), handleUpdateAdvertiser);
+  router.put('/advertisers/:id', requireRole(...ADMIN_ROLES), handleUpdateAdvertiser);
 
   const ALLOWED_AD_FORMATS = [
     'Sponsored School Profile',
@@ -2185,13 +3231,52 @@ export function createAdminRouter(db: Database.Database): Router {
   const ALLOWED_AD_PLACEMENTS = [
     'Dashboard',
     'School Directory',
+    'Learning Centre',
+    'Scholarships & Opportunities',
+    'Career Guidance',
+    'Admission Prospectus',
+    'BECE & WASSCE Support',
     'Programme Guide',
     'STEM',
     'TVET',
-    'Admission Prospectus',
-    'Career Guidance',
     'Footer',
   ];
+  const LEGACY_AD_PLACEMENT_MAP: Record<string, string> = {
+    Dashboard: 'Dashboard',
+    'School Directory': 'School Directory',
+    'Learning Centre': 'Programme Guide',
+    'Scholarships & Opportunities': 'Career Guidance',
+    'Career Guidance': 'Career Guidance',
+    'Admission Prospectus': 'Admission Prospectus',
+    'BECE & WASSCE Support': 'Career Guidance',
+    'Programme Guide': 'Programme Guide',
+    STEM: 'STEM',
+    TVET: 'TVET',
+    Footer: 'Footer',
+  };
+  const normalizeRequestedPlacements = (
+    rawPlacements: unknown,
+    rawLegacyPlacement: unknown
+  ): {valid: boolean; placements: string[]; error?: string} => {
+    const rawList: string[] = [];
+    if (Array.isArray(rawPlacements)) {
+      for (const item of rawPlacements) {
+        const cleaned = String(item || '').trim();
+        if (cleaned) rawList.push(cleaned);
+      }
+    } else if (typeof rawLegacyPlacement === 'string' && rawLegacyPlacement.trim()) {
+      rawList.push(rawLegacyPlacement.trim());
+    }
+    const deduped = Array.from(new Set(rawList));
+    if (deduped.length === 0) {
+      return {valid: false, placements: [], error: 'Please select at least one advertisement placement.'};
+    }
+    const invalid = deduped.find((p) => !ALLOWED_AD_PLACEMENTS.includes(p));
+    if (invalid) {
+      return {valid: false, placements: [], error: `Unsupported advertisement placement: ${invalid}.`};
+    }
+    return {valid: true, placements: deduped};
+  };
   const ALLOWED_AD_STATUSES = ['Pending', 'Approved', 'Paused', 'Rejected', 'Expired'];
 
   router.post('/ads', requireRole(...ADMIN_ROLES), (req, res) => {
@@ -2199,9 +3284,9 @@ export function createAdminRouter(db: Database.Database): Router {
     if (!b.advertiser_name || !b.title || !b.description || !b.destination_url || !b.start_date || !b.end_date) {
       return res.status(400).json({error: 'Advertiser name, title, description, destination URL, and dates are required.'});
     }
-    const safeDestUrl = sanitizeExternalUrl(b.destination_url, true);
+    const safeDestUrl = sanitizeExternalUrl(b.destination_url, false);
     if (!safeDestUrl) {
-      return res.status(400).json({error: 'Destination URL must be a valid https:// or http:// address (or #section).'});
+      return res.status(400).json({error: 'Destination URL must be a valid https:// or http:// link.'});
     }
     if (String(b.start_date) > String(b.end_date)) {
       return res.status(400).json({error: 'Campaign end date must be on or after start date.'});
@@ -2210,82 +3295,228 @@ export function createAdminRouter(db: Database.Database): Router {
     if (!ALLOWED_AD_FORMATS.includes(safeFormat)) {
       return res.status(400).json({error: 'Unsupported advertisement format.'});
     }
-    const safePlacement = b.placement ? String(b.placement) : 'School Directory';
-    if (!ALLOWED_AD_PLACEMENTS.includes(safePlacement)) {
-      return res.status(400).json({error: 'Unsupported advertisement placement.'});
+    const placementInput =
+      b.placements !== undefined || b.placement !== undefined
+        ? normalizeRequestedPlacements(b.placements, b.placement)
+        : {valid: true, placements: ['School Directory']};
+    if (!placementInput.valid) {
+      return res.status(400).json({error: placementInput.error || 'Unsupported advertisement placement.'});
     }
+    const selectedPlacements = placementInput.placements;
+    const legacyPrimaryPlacement = LEGACY_AD_PLACEMENT_MAP[selectedPlacements[0]] || 'School Directory';
+
     const safeApprovalStatus = b.approval_status ? String(b.approval_status) : 'Pending';
     if (!ALLOWED_AD_STATUSES.includes(safeApprovalStatus)) {
       return res.status(400).json({error: 'Unsupported advertisement approval status.'});
     }
     const advertiserId = b.advertiser_id ? Number(b.advertiser_id) : null;
+    if (advertiserId !== null) {
+      if (!Number.isInteger(advertiserId) || advertiserId <= 0) {
+        return res.status(400).json({error: 'Invalid advertiser ID selected.'});
+      }
+      const advRow = db.prepare('SELECT id FROM advertisers WHERE id = ?').get(advertiserId);
+      if (!advRow) {
+        return res.status(404).json({error: 'Selected advertiser record was not found.'});
+      }
+    }
     const schoolId = b.school_id ? Number(b.school_id) : null;
-    const info = db
-      .prepare(
-        `INSERT INTO advertisements (
-          advertiser_id, advertiser_name, title, description, format, category, placement,
-          destination_url, banner_url, school_id, start_date, end_date, fee_ghs, approval_status
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
-      )
-      .run(
-        advertiserId && Number.isInteger(advertiserId) ? advertiserId : null,
-        String(b.advertiser_name).trim(),
-        String(b.title).trim(),
-        String(b.description).trim(),
-        safeFormat,
-        String(b.category || 'Education'),
-        safePlacement,
-        safeDestUrl,
-        sanitizeExternalUrl(b.banner_url, false, true),
-        schoolId && Number.isInteger(schoolId) ? schoolId : null,
-        String(b.start_date),
-        String(b.end_date),
-        Number(b.fee_ghs || 0),
-        safeApprovalStatus
+    if (schoolId !== null) {
+      if (!Number.isInteger(schoolId) || schoolId <= 0) {
+        return res.status(400).json({error: 'Invalid sponsored institution ID selected.'});
+      }
+      const schoolRow = db.prepare('SELECT id FROM schools WHERE id = ? AND is_archived = 0').get(schoolId);
+      if (!schoolRow) {
+        return res.status(404).json({error: 'Selected institution was not found.'});
+      }
+    }
+    const parsedFee = Number(b.fee_ghs ?? 0);
+    if (!Number.isFinite(parsedFee) || parsedFee < 0) {
+      return res.status(400).json({error: 'Campaign fee must be zero or a positive number.'});
+    }
+    const createAdTx = db.transaction(() => {
+      const info = db
+        .prepare(
+          `INSERT INTO advertisements (
+            advertiser_id, advertiser_name, title, description, format, category, placement,
+            destination_url, banner_url, school_id, start_date, end_date, fee_ghs, approval_status
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+        )
+        .run(
+          advertiserId,
+          String(b.advertiser_name).trim(),
+          String(b.title).trim(),
+          String(b.description).trim(),
+          safeFormat,
+          String(b.category || 'Education'),
+          legacyPrimaryPlacement,
+          safeDestUrl,
+          sanitizeExternalUrl(b.banner_url, false, true) || '',
+          schoolId,
+          String(b.start_date),
+          String(b.end_date),
+          parsedFee,
+          safeApprovalStatus
+        );
+      const newAdId = Number(info.lastInsertRowid);
+      const insertPlStmt = db.prepare(
+        'INSERT OR IGNORE INTO advertisement_placements (advertisement_id, placement) VALUES (?, ?)'
       );
+      for (const pl of selectedPlacements) {
+        insertPlStmt.run(newAdId, pl);
+      }
+      return newAdId;
+    });
+    const newAdId = createAdTx();
     logActivity(db, {
       actorUserId: req.user?.id,
       actorEmail: req.user?.email,
       actorRole: req.user?.role,
       action: 'CREATE_ADVERTISEMENT',
       targetType: 'advertisement',
-      targetId: Number(info.lastInsertRowid),
-      details: b.title,
+      targetId: newAdId,
+      details: `${b.title} [${selectedPlacements.join(', ')}]`,
       ipAddress: req.ip || '',
     });
-    res.status(201).json({id: Number(info.lastInsertRowid)});
+    res.status(201).json({id: newAdId, placements: selectedPlacements});
   });
 
-  router.patch('/ads/:id', requireRole(...ADMIN_ROLES), (req, res) => {
+  const handleUpdateAd = (req: Parameters<Router['patch']>[1] extends (req: infer R, ...args: never[]) => unknown ? R : never, res: Parameters<Router['patch']>[1] extends (req: never, res: infer S, ...args: never[]) => unknown ? S : never) => {
     const id = Number(req.params.id);
     if (!Number.isInteger(id)) return res.status(400).json({error: 'Invalid advertisement ID.'});
+    const existing = db.prepare('SELECT * FROM advertisements WHERE id = ?').get(id) as
+      | Record<string, unknown>
+      | undefined;
+    if (!existing) return res.status(404).json({error: 'Advertisement not found.'});
+
     const b = req.body || {};
     if (b.approval_status !== undefined && !ALLOWED_AD_STATUSES.includes(String(b.approval_status))) {
       return res.status(400).json({error: 'Unsupported advertisement approval status.'});
     }
-    if (b.placement !== undefined && !ALLOWED_AD_PLACEMENTS.includes(String(b.placement))) {
-      return res.status(400).json({error: 'Unsupported advertisement placement.'});
+    let nextPlacements: string[] | null = null;
+    let nextLegacyPlacement: string | null = null;
+    if (b.placements !== undefined || b.placement !== undefined) {
+      const parsed = normalizeRequestedPlacements(b.placements, b.placement);
+      if (!parsed.valid) {
+        return res.status(400).json({error: parsed.error || 'Unsupported advertisement placement.'});
+      }
+      nextPlacements = parsed.placements;
+      nextLegacyPlacement = LEGACY_AD_PLACEMENT_MAP[nextPlacements[0]] || 'School Directory';
     }
-    const info = db
-      .prepare(
+    if (b.format !== undefined && !ALLOWED_AD_FORMATS.includes(String(b.format))) {
+      return res.status(400).json({error: 'Unsupported advertisement format.'});
+    }
+
+    let safeDestUrl: string | null = null;
+    if (b.destination_url !== undefined) {
+      const sanitized = sanitizeExternalUrl(String(b.destination_url), false);
+      if (!sanitized) {
+        return res.status(400).json({error: 'Destination URL must be a valid https:// or http:// link.'});
+      }
+      safeDestUrl = sanitized;
+    }
+
+    let safeBannerUrl: string | null = null;
+    if (b.banner_url !== undefined) {
+      const trimmedBanner = String(b.banner_url || '').trim();
+      safeBannerUrl = trimmedBanner === '' ? '' : sanitizeExternalUrl(trimmedBanner, false, true);
+    }
+
+    const nextStart = typeof b.start_date === 'string' && b.start_date.trim() ? b.start_date.trim() : String(existing.start_date || '');
+    const nextEnd = typeof b.end_date === 'string' && b.end_date.trim() ? b.end_date.trim() : String(existing.end_date || '');
+    if (nextStart && nextEnd && nextStart > nextEnd) {
+      return res.status(400).json({error: 'Campaign end date must be on or after start date.'});
+    }
+
+    let nextSchoolId = existing.school_id as number | null;
+    if (b.school_id !== undefined) {
+      if (b.school_id === null || b.school_id === '') {
+        nextSchoolId = null;
+      } else {
+        const parsedSchool = Number(b.school_id);
+        if (!Number.isInteger(parsedSchool) || parsedSchool <= 0) {
+          return res.status(400).json({error: 'Invalid sponsored institution ID selected.'});
+        }
+        const schoolExists = db.prepare('SELECT id FROM schools WHERE id = ?').get(parsedSchool);
+        if (!schoolExists) {
+          return res.status(404).json({error: 'Selected institution was not found.'});
+        }
+        nextSchoolId = parsedSchool;
+      }
+    }
+
+    let nextAdvertiserId = existing.advertiser_id as number | null;
+    if (b.advertiser_id !== undefined) {
+      if (b.advertiser_id === null || b.advertiser_id === '') {
+        nextAdvertiserId = null;
+      } else {
+        const parsedAdv = Number(b.advertiser_id);
+        if (!Number.isInteger(parsedAdv) || parsedAdv <= 0) {
+          return res.status(400).json({error: 'Invalid advertiser ID selected.'});
+        }
+        const advExists = db.prepare('SELECT id FROM advertisers WHERE id = ?').get(parsedAdv);
+        if (!advExists) {
+          return res.status(404).json({error: 'Selected advertiser was not found.'});
+        }
+        nextAdvertiserId = parsedAdv;
+      }
+    }
+
+    if (b.fee_ghs !== undefined && b.fee_ghs !== '') {
+      const parsedFee = Number(b.fee_ghs);
+      if (!Number.isFinite(parsedFee) || parsedFee < 0) {
+        return res.status(400).json({error: 'Campaign fee must be zero or a positive number.'});
+      }
+    }
+
+    const updateAdTx = db.transaction(() => {
+      db.prepare(
         `UPDATE advertisements SET
-          approval_status = COALESCE(?, approval_status),
+          advertiser_id = ?,
+          advertiser_name = COALESCE(?, advertiser_name),
+          title = COALESCE(?, title),
+          description = COALESCE(?, description),
+          format = COALESCE(?, format),
+          category = COALESCE(?, category),
           placement = COALESCE(?, placement),
-          fee_ghs = COALESCE(?, fee_ghs),
+          destination_url = COALESCE(?, destination_url),
+          banner_url = COALESCE(?, banner_url),
+          school_id = ?,
           start_date = COALESCE(?, start_date),
           end_date = COALESCE(?, end_date),
+          fee_ghs = COALESCE(?, fee_ghs),
+          approval_status = COALESCE(?, approval_status),
           updated_at = datetime('now')
          WHERE id = ?`
-      )
-      .run(
-        b.approval_status ?? null,
-        b.placement ?? null,
-        b.fee_ghs !== undefined ? Number(b.fee_ghs) : null,
-        b.start_date ?? null,
-        b.end_date ?? null,
+      ).run(
+        nextAdvertiserId,
+        typeof b.advertiser_name === 'string' && b.advertiser_name.trim() ? b.advertiser_name.trim() : null,
+        typeof b.title === 'string' && b.title.trim() ? b.title.trim() : null,
+        typeof b.description === 'string' && b.description.trim() ? b.description.trim() : null,
+        b.format ? String(b.format) : null,
+        typeof b.category === 'string' && b.category.trim() ? b.category.trim() : null,
+        nextLegacyPlacement,
+        safeDestUrl,
+        safeBannerUrl,
+        nextSchoolId,
+        typeof b.start_date === 'string' && b.start_date.trim() ? b.start_date.trim() : null,
+        typeof b.end_date === 'string' && b.end_date.trim() ? b.end_date.trim() : null,
+        b.fee_ghs !== undefined && b.fee_ghs !== '' ? Number(b.fee_ghs) : null,
+        b.approval_status ? String(b.approval_status) : null,
         id
       );
-    if (info.changes === 0) return res.status(404).json({error: 'Advertisement not found.'});
+
+      if (nextPlacements !== null) {
+        db.prepare('DELETE FROM advertisement_placements WHERE advertisement_id = ?').run(id);
+        const insertPlStmt = db.prepare(
+          'INSERT OR IGNORE INTO advertisement_placements (advertisement_id, placement) VALUES (?, ?)'
+        );
+        for (const pl of nextPlacements) {
+          insertPlStmt.run(id, pl);
+        }
+      }
+    });
+    updateAdTx();
+    checkpointDb(db);
     logActivity(db, {
       actorUserId: req.user?.id,
       actorEmail: req.user?.email,
@@ -2293,11 +3524,14 @@ export function createAdminRouter(db: Database.Database): Router {
       action: 'UPDATE_ADVERTISEMENT',
       targetType: 'advertisement',
       targetId: id,
-      details: `Status: ${b.approval_status || 'updated'}`,
+      details: `${typeof b.title === 'string' && b.title.trim() ? b.title.trim() : String(existing.title)} [${b.approval_status || String(existing.approval_status)}]`,
       ipAddress: req.ip || '',
     });
     res.json({ok: true});
-  });
+  };
+
+  router.patch('/ads/:id', requireRole(...ADMIN_ROLES), handleUpdateAd);
+  router.put('/ads/:id', requireRole(...ADMIN_ROLES), handleUpdateAd);
 
   router.delete('/ads/:id', requireRole(...ADMIN_ROLES), (req, res) => {
     const id = Number(req.params.id);
@@ -2389,9 +3623,14 @@ export function createAdminRouter(db: Database.Database): Router {
   router.get('/export/ad-revenue.csv', requireRole(...ADMIN_ROLES), (_req, res) => {
     const rows = db
       .prepare(
-        `SELECT p.reference, a.advertiser_name, a.title, p.provider, p.amount_ghs, p.currency, p.status, p.paid_at, a.impressions_count, a.clicks_count
+        `SELECT p.reference,
+                COALESCE(a.advertiser_name, 'Unknown Advertiser') AS advertiser_name,
+                COALESCE(a.title, 'Campaign #' || p.advertisement_id) AS title,
+                p.provider, p.amount_ghs, p.currency, p.status, p.paid_at,
+                COALESCE(a.impressions_count, 0) AS impressions_count,
+                COALESCE(a.clicks_count, 0) AS clicks_count
          FROM ad_payments p
-         JOIN advertisements a ON a.id = p.advertisement_id
+         LEFT JOIN advertisements a ON a.id = p.advertisement_id
          ORDER BY p.paid_at DESC`
       )
       .all() as Array<Record<string, unknown>>;
@@ -2484,6 +3723,7 @@ export function createAdminRouter(db: Database.Database): Router {
       id: Number(info.lastInsertRowid),
       url: `/uploads/${req.file.filename}`,
       original_name: safeOriginalName,
+      size_bytes: req.file.size,
     });
   });
 
@@ -2606,8 +3846,19 @@ export function createAdminRouter(db: Database.Database): Router {
         .json({error: 'Only a Super Administrator can modify or deactivate a Super Administrator account.'});
     }
 
+    const nextIsActive =
+      typeof is_active === 'boolean'
+        ? is_active
+          ? 1
+          : 0
+        : typeof is_active === 'number'
+          ? is_active
+            ? 1
+            : 0
+          : null;
+
     // Protect sole active super_admin/admin
-    if (isAdminRole(target.role) && ((role && !isAdminRole(role)) || is_active === 0)) {
+    if (isAdminRole(target.role) && ((role && !isAdminRole(role)) || nextIsActive === 0)) {
       const otherAdmins = (
         db
           .prepare("SELECT COUNT(*) AS cnt FROM users WHERE role IN ('super_admin', 'admin') AND is_active = 1 AND id != ?")
@@ -2639,12 +3890,12 @@ export function createAdminRouter(db: Database.Database): Router {
     ).run(
       typeof full_name === 'string' && full_name.trim() ? full_name.trim() : null,
       role && STAFF_ACCOUNT_ROLES.includes(role) ? role : null,
-      typeof is_active === 'number' ? is_active : null,
+      nextIsActive,
       nextAssignedSchoolId,
       id
     );
 
-    if (is_active === 0) {
+    if (nextIsActive === 0) {
       db.prepare('DELETE FROM sessions WHERE user_id = ?').run(id);
     }
 
@@ -2759,6 +4010,22 @@ export function createAdminRouter(db: Database.Database): Router {
   });
 
   // --- LEARNING CENTRE RESOURCES (CATALOG MANAGE ROLES) ---
+  const computeLocalFileSize = (rawUrl: string): number => {
+    const cleaned = String(rawUrl || '').trim();
+    if (!cleaned.startsWith('/uploads/') && !cleaned.startsWith('/learning-materials/')) return 0;
+    const baseDir = cleaned.startsWith('/uploads/')
+      ? path.resolve(process.cwd(), 'uploads')
+      : getLearningMaterialsDir();
+    const resolved = path.resolve(baseDir, path.basename(cleaned));
+    if (!resolved.startsWith(baseDir + path.sep)) return 0;
+    try {
+      const stat = fs.statSync(resolved);
+      return stat.isFile() ? stat.size : 0;
+    } catch {
+      return 0;
+    }
+  };
+
   router.get('/learning-resources', requireRole(...STAFF_VIEW_ROLES), (_req, res) => {
     const resources = db.prepare('SELECT * FROM learning_resources ORDER BY id DESC').all();
     res.json({resources});
@@ -2787,30 +4054,79 @@ export function createAdminRouter(db: Database.Database): Router {
     const rType = ['Article', 'PDF', 'Video Link', 'External Resource'].includes(b.resource_type)
       ? b.resource_type
       : 'Article';
+
+    const rawFileUrl = typeof b.file_url === 'string' ? b.file_url.trim() : '';
+    const fileUrl = sanitizeExternalUrl(rawFileUrl, false, true);
+    if (rawFileUrl && !fileUrl) {
+      return res.status(400).json({
+        error: 'Main PDF URL must be an uploaded /uploads/... path, /learning-materials/... path, or valid http(s) URL.',
+      });
+    }
+
+    const rawGuideUrl = typeof b.answer_guide_url === 'string' ? b.answer_guide_url.trim() : '';
+    const guideUrl = sanitizeExternalUrl(rawGuideUrl, false, true);
+    if (rawGuideUrl && !guideUrl) {
+      return res.status(400).json({
+        error: 'Answer guide PDF URL must be an uploaded /uploads/... path, /learning-materials/... path, or valid http(s) URL.',
+      });
+    }
+
+    const rawExternalUrl = typeof b.external_url === 'string' ? b.external_url.trim() : '';
+    const externalUrl = sanitizeExternalUrl(rawExternalUrl, false, false);
+    if (rawExternalUrl && !externalUrl) {
+      return res.status(400).json({
+        error: 'External educational or video URL must be a valid http:// or https:// web address.',
+      });
+    }
+
+    const contentBody = String(b.content_body || '').trim();
+    if ((rType === 'Video Link' || rType === 'External Resource') && !externalUrl) {
+      return res.status(400).json({
+        error: `A valid https:// URL is required for ${rType} resources.`,
+      });
+    }
+    if (rType === 'PDF' && !fileUrl && !contentBody) {
+      return res.status(400).json({
+        error: 'Please upload a PDF file, provide a PDF URL, or enter study notes text to generate a PDF.',
+      });
+    }
+
+    const mainSize = computeLocalFileSize(fileUrl);
+    const guideSize = computeLocalFileSize(guideUrl);
+    const isFeatured = b.is_featured === true || b.is_featured === 1 ? 1 : 0;
     const slug = `${title.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/(^-|-$)/g, '')}-${Date.now().toString(36).slice(-4)}`;
 
     const info = db
       .prepare(
         `INSERT INTO learning_resources (
-          slug, title, category, subject, level_tag, summary, content_body,
-          resource_type, file_url, external_url, copyright_owner, copyright_confirmed,
-          source_attribution, is_published, created_by
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?)`
+          slug, title, category, subject, level_tag, education_level, exam_type,
+          summary, content_body, resource_type, file_url, answer_guide_url, answer_guide_body,
+          external_url, copyright_owner, copyright_confirmed, source_attribution, license_type,
+          is_published, is_featured, file_size_bytes, answer_guide_size_bytes, created_by
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?, ?, ?, ?, ?)`
       )
       .run(
         slug,
         title,
         category,
         String(b.subject || '').trim(),
-        String(b.level_tag || 'JHS / SHS').trim(),
+        String(b.level_tag || b.education_level || 'JHS & SHS').trim(),
+        String(b.education_level || 'JHS & SHS').trim(),
+        String(b.exam_type || 'General').trim(),
         summary,
-        String(b.content_body || '').trim(),
+        contentBody,
         rType,
-        sanitizeExternalUrl(b.file_url, false, true),
-        sanitizeExternalUrl(b.external_url, false, false),
+        fileUrl,
+        guideUrl,
+        String(b.answer_guide_body || '').trim(),
+        externalUrl,
         copyrightOwner,
         String(b.source_attribution || '').trim(),
+        String(b.license_type || 'EduTrust Original Open Resource').trim(),
         b.is_published === false || b.is_published === 0 ? 0 : 1,
+        isFeatured,
+        mainSize,
+        guideSize,
         req.user?.id ?? null
       );
 
@@ -2839,6 +4155,57 @@ export function createAdminRouter(db: Database.Database): Router {
       : null;
     const cat = LEARNING_CATEGORIES.includes(b.category) ? b.category : null;
 
+    let sanitizedFileUrl: string | null = null;
+    let updatedMainSize: number | null = null;
+    if (typeof b.file_url === 'string') {
+      const trimmed = b.file_url.trim();
+      sanitizedFileUrl = sanitizeExternalUrl(trimmed, false, true);
+      if (trimmed && !sanitizedFileUrl) {
+        return res.status(400).json({
+          error: 'Main PDF URL must be an uploaded /uploads/... path, /learning-materials/... path, or valid http(s) URL.',
+        });
+      }
+      updatedMainSize = sanitizedFileUrl ? computeLocalFileSize(sanitizedFileUrl) : 0;
+    }
+
+    let sanitizedGuideUrl: string | null = null;
+    let updatedGuideSize: number | null = null;
+    if (typeof b.answer_guide_url === 'string') {
+      const trimmed = b.answer_guide_url.trim();
+      sanitizedGuideUrl = sanitizeExternalUrl(trimmed, false, true);
+      if (trimmed && !sanitizedGuideUrl) {
+        return res.status(400).json({
+          error: 'Answer guide PDF URL must be an uploaded /uploads/... path, /learning-materials/... path, or valid http(s) URL.',
+        });
+      }
+      updatedGuideSize = sanitizedGuideUrl ? computeLocalFileSize(sanitizedGuideUrl) : 0;
+    }
+
+    let sanitizedExternalUrl: string | null = null;
+    if (typeof b.external_url === 'string') {
+      const trimmed = b.external_url.trim();
+      sanitizedExternalUrl = sanitizeExternalUrl(trimmed, false, false);
+      if (trimmed && !sanitizedExternalUrl) {
+        return res.status(400).json({
+          error: 'External educational or video URL must be a valid http:// or https:// web address.',
+        });
+      }
+    }
+
+    const normalizedPublished =
+      typeof b.is_published === 'number'
+        ? b.is_published ? 1 : 0
+        : typeof b.is_published === 'boolean'
+          ? b.is_published ? 1 : 0
+          : null;
+
+    const normalizedFeatured =
+      typeof b.is_featured === 'number'
+        ? b.is_featured ? 1 : 0
+        : typeof b.is_featured === 'boolean'
+          ? b.is_featured ? 1 : 0
+          : null;
+
     const info = db
       .prepare(
         `UPDATE learning_resources SET
@@ -2846,14 +4213,22 @@ export function createAdminRouter(db: Database.Database): Router {
           category = COALESCE(?, category),
           subject = COALESCE(?, subject),
           level_tag = COALESCE(?, level_tag),
+          education_level = COALESCE(?, education_level),
+          exam_type = COALESCE(?, exam_type),
           summary = COALESCE(?, summary),
           content_body = COALESCE(?, content_body),
           resource_type = COALESCE(?, resource_type),
           file_url = COALESCE(?, file_url),
+          file_size_bytes = COALESCE(?, file_size_bytes),
+          answer_guide_url = COALESCE(?, answer_guide_url),
+          answer_guide_size_bytes = COALESCE(?, answer_guide_size_bytes),
+          answer_guide_body = COALESCE(?, answer_guide_body),
           external_url = COALESCE(?, external_url),
           copyright_owner = COALESCE(?, copyright_owner),
           source_attribution = COALESCE(?, source_attribution),
+          license_type = COALESCE(?, license_type),
           is_published = COALESCE(?, is_published),
+          is_featured = COALESCE(?, is_featured),
           updated_at = datetime('now')
          WHERE id = ?`
       )
@@ -2862,17 +4237,35 @@ export function createAdminRouter(db: Database.Database): Router {
         cat,
         typeof b.subject === 'string' ? b.subject.trim() : null,
         typeof b.level_tag === 'string' ? b.level_tag.trim() : null,
+        typeof b.education_level === 'string' && b.education_level.trim() ? b.education_level.trim() : null,
+        typeof b.exam_type === 'string' && b.exam_type.trim() ? b.exam_type.trim() : null,
         typeof b.summary === 'string' && b.summary.trim() ? b.summary.trim() : null,
         typeof b.content_body === 'string' ? b.content_body : null,
         rType,
-        typeof b.file_url === 'string' ? sanitizeExternalUrl(b.file_url, false, true) : null,
-        typeof b.external_url === 'string' ? sanitizeExternalUrl(b.external_url, false, false) : null,
+        sanitizedFileUrl,
+        updatedMainSize,
+        sanitizedGuideUrl,
+        updatedGuideSize,
+        typeof b.answer_guide_body === 'string' ? b.answer_guide_body : null,
+        sanitizedExternalUrl,
         typeof b.copyright_owner === 'string' && b.copyright_owner.trim() ? b.copyright_owner.trim() : null,
         typeof b.source_attribution === 'string' ? b.source_attribution.trim() : null,
-        typeof b.is_published === 'number' ? b.is_published : null,
+        typeof b.license_type === 'string' ? b.license_type.trim() : null,
+        normalizedPublished,
+        normalizedFeatured,
         id
       );
     if (info.changes === 0) return res.status(404).json({error: 'Learning resource not found.'});
+    logActivity(db, {
+      actorUserId: req.user?.id,
+      actorEmail: req.user?.email,
+      actorRole: req.user?.role,
+      action: 'UPDATE_LEARNING_RESOURCE',
+      targetType: 'learning_resource',
+      targetId: id,
+      details: typeof b.title === 'string' && b.title.trim() ? b.title.trim() : 'Updated resource metadata/status',
+      ipAddress: req.ip || '',
+    });
     res.json({ok: true});
   });
 
@@ -2894,13 +4287,53 @@ export function createAdminRouter(db: Database.Database): Router {
   });
 
   // --- SCHOLARSHIPS & OPPORTUNITIES (CATALOG MANAGE ROLES) ---
+  const classifyAdminOpportunityDeadline = (deadlineRaw: unknown, today: string, openingDateRaw?: unknown) => {
+    const deadline = typeof deadlineRaw === 'string' ? deadlineRaw.trim() : '';
+    const openingDate = typeof openingDateRaw === 'string' ? openingDateRaw.trim() : '';
+    const hasValidDeadline = Boolean(deadline && /^\d{4}-\d{2}-\d{2}$/.test(deadline));
+    const hasValidOpening = Boolean(openingDate && /^\d{4}-\d{2}-\d{2}$/.test(openingDate));
+
+    const daysRemaining = hasValidDeadline
+      ? Math.round((Date.parse(`${deadline}T00:00:00Z`) - Date.parse(`${today}T00:00:00Z`)) / 86400000)
+      : null;
+
+    if (daysRemaining !== null && daysRemaining < 0) {
+      return {
+        deadline_status: 'Closed' as const,
+        is_expired: true,
+        days_remaining: daysRemaining,
+      };
+    }
+    if (hasValidOpening && openingDate > today) {
+      return {
+        deadline_status: 'Opening Soon' as const,
+        is_expired: false,
+        days_remaining: daysRemaining,
+      };
+    }
+    if (daysRemaining !== null && daysRemaining <= 30) {
+      return {
+        deadline_status: 'Closing Soon' as const,
+        is_expired: false,
+        days_remaining: daysRemaining,
+      };
+    }
+    return {
+      deadline_status: 'Open' as const,
+      is_expired: false,
+      days_remaining: daysRemaining,
+    };
+  };
+
   router.get('/opportunities', requireRole(...STAFF_VIEW_ROLES), (_req, res) => {
     const today = getAccraNow().date;
-    const rows = db.prepare('SELECT * FROM opportunities ORDER BY id DESC').all() as Array<Record<string, unknown>>;
+    const rows = db.prepare('SELECT * FROM opportunities ORDER BY is_archived ASC, id DESC').all() as Array<
+      Record<string, unknown>
+    >;
     res.json({
       opportunities: rows.map((r) => ({
         ...r,
-        is_expired: Boolean(typeof r.deadline === 'string' && r.deadline.trim() !== '' && r.deadline.trim() < today),
+        ...classifyAdminOpportunityDeadline(r.deadline, today, r.opening_date),
       })),
     });
   });
@@ -2917,38 +4350,95 @@ export function createAdminRouter(db: Database.Database): Router {
     if (!OPPORTUNITY_TYPES.includes(oppType as (typeof OPPORTUNITY_TYPES)[number])) {
       return res.status(400).json({error: 'Unsupported opportunity type.'});
     }
+    const scholarshipCategory =
+      typeof b.scholarship_category === 'string' &&
+      SCHOLARSHIP_CATEGORIES.includes(b.scholarship_category.trim() as (typeof SCHOLARSHIP_CATEGORIES)[number])
+        ? b.scholarship_category.trim()
+        : '';
+    const fundingType =
+      typeof b.funding_type === 'string' &&
+      OPPORTUNITY_FUNDING_TYPES.includes(b.funding_type.trim() as (typeof OPPORTUNITY_FUNDING_TYPES)[number])
+        ? b.funding_type.trim()
+        : '';
+
+    const openingDate = typeof b.opening_date === 'string' ? b.opening_date.trim() : '';
+    if (openingDate && !/^\d{4}-\d{2}-\d{2}$/.test(openingDate)) {
+      return res.status(400).json({error: 'Opening date must be YYYY-MM-DD or left blank.'});
+    }
     const deadline = typeof b.deadline === 'string' ? b.deadline.trim() : '';
     if (deadline && !/^\d{4}-\d{2}-\d{2}$/.test(deadline)) {
       return res.status(400).json({error: 'Deadline must be YYYY-MM-DD or left blank if rolling.'});
     }
-    const safeLink = sanitizeExternalUrl(b.official_link, false, false);
+    if (openingDate && deadline && openingDate > deadline) {
+      return res.status(400).json({error: 'Application opening date cannot be after the closing deadline.'});
+    }
+
+    const rawLink = typeof b.official_link === 'string' ? b.official_link.trim() : '';
+    const safeLink = rawLink ? sanitizeExternalUrl(rawLink, false, false) : '';
+    if (rawLink && !safeLink) {
+      return res.status(400).json({error: 'Official application link must be a valid https:// or http:// URL.'});
+    }
+    const rawDocUrl = typeof b.supporting_document_url === 'string' ? b.supporting_document_url.trim() : '';
+    const safeDocUrl = rawDocUrl ? sanitizeExternalUrl(rawDocUrl, false, true) : '';
+    if (rawDocUrl && !safeDocUrl) {
+      return res.status(400).json({
+        error: 'Supporting document must be an uploaded /uploads/... file or a valid https:// / http:// link.',
+      });
+    }
+
     const safeVer = ['Verified', 'Provisional', 'Unverified'].includes(b.verification_status)
       ? b.verification_status
       : 'Verified';
     const slug = `${title.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/(^-|-$)/g, '')}-${Date.now().toString(36).slice(-4)}`;
 
+    const educationLevel = String(b.education_level || '').trim() || 'All Levels';
+    const locationScope = String(b.location_scope || '').trim() || 'Local (Ghana)';
+    const countryRegion = String(b.country_region || '').trim() || 'Ghana';
+    const subjectFocus = String(b.subject_focus || '').trim() || 'All Subjects / Open';
+    const benefits = String(b.benefits || '').trim();
+    const deadlineNote = String(b.deadline_note || '').trim();
+    const supportingDocName = String(b.supporting_document_name || '').trim().slice(0, 140);
+    const contactInfo = String(b.contact_info || '').trim().slice(0, 300);
+    const isFeatured = b.is_featured === true || b.is_featured === 1 ? 1 : 0;
+    const isPublished = b.is_published === false || b.is_published === 0 ? 0 : 1;
+
     const info = db
       .prepare(
         `INSERT INTO opportunities (
-          slug, title, opportunity_type, provider, description, eligibility, requirements,
-          deadline, application_instructions, official_link, source_of_info,
-          verification_status, is_published, created_by
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+          slug, title, opportunity_type, scholarship_category, funding_type, provider,
+          education_level, location_scope, country_region, subject_focus, description,
+          benefits, eligibility, requirements, opening_date, deadline, deadline_note,
+          application_instructions, official_link, supporting_document_url, supporting_document_name,
+          contact_info, source_of_info, verification_status, is_published, is_featured, is_archived, created_by
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?)`
       )
       .run(
         slug,
         title,
         oppType,
+        scholarshipCategory,
+        fundingType,
         provider,
+        educationLevel,
+        locationScope,
+        countryRegion,
+        subjectFocus,
         description,
+        benefits,
         String(b.eligibility || '').trim(),
         String(b.requirements || '').trim(),
+        openingDate,
         deadline,
+        deadlineNote,
         String(b.application_instructions || '').trim(),
         safeLink,
+        safeDocUrl,
+        supportingDocName,
+        contactInfo,
         String(b.source_of_info || '').trim(),
         safeVer,
-        b.is_published === false || b.is_published === 0 ? 0 : 1,
+        isPublished,
+        isFeatured,
         req.user?.id ?? null
       );
 
@@ -2959,7 +4449,7 @@ export function createAdminRouter(db: Database.Database): Router {
       action: 'CREATE_OPPORTUNITY',
       targetType: 'opportunity',
       targetId: Number(info.lastInsertRowid),
-      details: `${title} (${oppType})`,
+      details: `${title} (${scholarshipCategory || oppType})`,
       ipAddress: req.ip || '',
     });
     res.status(201).json({id: Number(info.lastInsertRowid)});
@@ -2968,49 +4458,176 @@ export function createAdminRouter(db: Database.Database): Router {
   router.put('/opportunities/:id', requireRole(...CATALOG_MANAGE_ROLES), (req, res) => {
     const id = Number(req.params.id);
     if (!Number.isInteger(id)) return res.status(400).json({error: 'Invalid opportunity ID.'});
+    const existing = db
+      .prepare('SELECT id, opening_date, deadline FROM opportunities WHERE id = ?')
+      .get(id) as {id: number; opening_date: string; deadline: string} | undefined;
+    if (!existing) return res.status(404).json({error: 'Opportunity not found.'});
+
     const b = req.body || {};
+    const openingDate = typeof b.opening_date === 'string' ? b.opening_date.trim() : null;
+    if (openingDate && openingDate !== '' && !/^\d{4}-\d{2}-\d{2}$/.test(openingDate)) {
+      return res.status(400).json({error: 'Opening date must be YYYY-MM-DD or left blank.'});
+    }
     const deadline = typeof b.deadline === 'string' ? b.deadline.trim() : null;
     if (deadline && deadline !== '' && !/^\d{4}-\d{2}-\d{2}$/.test(deadline)) {
-      return res.status(400).json({error: 'Deadline must be YYYY-MM-DD.'});
+      return res.status(400).json({error: 'Deadline must be YYYY-MM-DD or left blank if rolling.'});
     }
+    const effectiveOpening = openingDate !== null ? openingDate : existing.opening_date;
+    const effectiveDeadline = deadline !== null ? deadline : existing.deadline;
+    if (effectiveOpening && effectiveDeadline && effectiveOpening > effectiveDeadline) {
+      return res.status(400).json({error: 'Application opening date cannot be after the closing deadline.'});
+    }
+
+    let safeLinkUpdate: string | null = null;
+    if (typeof b.official_link === 'string') {
+      const trimmedLink = b.official_link.trim();
+      if (trimmedLink === '') {
+        safeLinkUpdate = '';
+      } else {
+        const sanitized = sanitizeExternalUrl(trimmedLink, false, false);
+        if (!sanitized) {
+          return res.status(400).json({error: 'Official application link must be a valid https:// or http:// URL.'});
+        }
+        safeLinkUpdate = sanitized;
+      }
+    }
+
+    let safeDocUpdate: string | null = null;
+    if (typeof b.supporting_document_url === 'string') {
+      const trimmedDoc = b.supporting_document_url.trim();
+      if (trimmedDoc === '') {
+        safeDocUpdate = '';
+      } else {
+        const sanitizedDoc = sanitizeExternalUrl(trimmedDoc, false, true);
+        if (!sanitizedDoc) {
+          return res.status(400).json({
+            error: 'Supporting document must be an uploaded /uploads/... file or a valid https:// / http:// link.',
+          });
+        }
+        safeDocUpdate = sanitizedDoc;
+      }
+    }
+
+    let categoryUpdate: string | null = null;
+    if (typeof b.scholarship_category === 'string') {
+      const trimmedCat = b.scholarship_category.trim();
+      if (trimmedCat === '') {
+        categoryUpdate = '';
+      } else if (SCHOLARSHIP_CATEGORIES.includes(trimmedCat as (typeof SCHOLARSHIP_CATEGORIES)[number])) {
+        categoryUpdate = trimmedCat;
+      } else {
+        return res.status(400).json({error: 'Unsupported scholarship category.'});
+      }
+    }
+
+    let fundingUpdate: string | null = null;
+    if (typeof b.funding_type === 'string') {
+      const trimmedFund = b.funding_type.trim();
+      if (trimmedFund === '') {
+        fundingUpdate = '';
+      } else if (OPPORTUNITY_FUNDING_TYPES.includes(trimmedFund as (typeof OPPORTUNITY_FUNDING_TYPES)[number])) {
+        fundingUpdate = trimmedFund;
+      } else {
+        return res.status(400).json({error: 'Unsupported funding type.'});
+      }
+    }
+
     const safeVer = ['Verified', 'Provisional', 'Unverified'].includes(b.verification_status)
       ? b.verification_status
       : null;
+    const isFeaturedUpdate =
+      typeof b.is_featured === 'boolean'
+        ? b.is_featured
+          ? 1
+          : 0
+        : typeof b.is_featured === 'number'
+          ? b.is_featured
+            ? 1
+            : 0
+          : null;
+    const isArchivedUpdate =
+      typeof b.is_archived === 'boolean'
+        ? b.is_archived
+          ? 1
+          : 0
+        : typeof b.is_archived === 'number'
+          ? b.is_archived
+            ? 1
+            : 0
+          : null;
 
     const info = db
       .prepare(
         `UPDATE opportunities SET
           title = COALESCE(?, title),
           opportunity_type = COALESCE(?, opportunity_type),
+          scholarship_category = COALESCE(?, scholarship_category),
+          funding_type = COALESCE(?, funding_type),
           provider = COALESCE(?, provider),
+          education_level = COALESCE(?, education_level),
+          location_scope = COALESCE(?, location_scope),
+          country_region = COALESCE(?, country_region),
+          subject_focus = COALESCE(?, subject_focus),
           description = COALESCE(?, description),
+          benefits = COALESCE(?, benefits),
           eligibility = COALESCE(?, eligibility),
           requirements = COALESCE(?, requirements),
+          opening_date = COALESCE(?, opening_date),
           deadline = COALESCE(?, deadline),
+          deadline_note = COALESCE(?, deadline_note),
           application_instructions = COALESCE(?, application_instructions),
           official_link = COALESCE(?, official_link),
+          supporting_document_url = COALESCE(?, supporting_document_url),
+          supporting_document_name = COALESCE(?, supporting_document_name),
+          contact_info = COALESCE(?, contact_info),
           source_of_info = COALESCE(?, source_of_info),
           verification_status = COALESCE(?, verification_status),
           is_published = COALESCE(?, is_published),
+          is_featured = COALESCE(?, is_featured),
+          is_archived = COALESCE(?, is_archived),
           updated_at = datetime('now')
          WHERE id = ?`
       )
       .run(
         typeof b.title === 'string' && b.title.trim() ? b.title.trim() : null,
         OPPORTUNITY_TYPES.includes(b.opportunity_type) ? b.opportunity_type : null,
+        categoryUpdate,
+        fundingUpdate,
         typeof b.provider === 'string' && b.provider.trim() ? b.provider.trim() : null,
+        typeof b.education_level === 'string' && b.education_level.trim() ? b.education_level.trim() : null,
+        typeof b.location_scope === 'string' && b.location_scope.trim() ? b.location_scope.trim() : null,
+        typeof b.country_region === 'string' ? b.country_region.trim() : null,
+        typeof b.subject_focus === 'string' && b.subject_focus.trim() ? b.subject_focus.trim() : null,
         typeof b.description === 'string' && b.description.trim() ? b.description.trim() : null,
+        typeof b.benefits === 'string' ? b.benefits.trim() : null,
         typeof b.eligibility === 'string' ? b.eligibility.trim() : null,
         typeof b.requirements === 'string' ? b.requirements.trim() : null,
+        openingDate,
         deadline,
+        typeof b.deadline_note === 'string' ? b.deadline_note.trim() : null,
         typeof b.application_instructions === 'string' ? b.application_instructions.trim() : null,
-        typeof b.official_link === 'string' ? sanitizeExternalUrl(b.official_link) : null,
+        safeLinkUpdate,
+        safeDocUpdate,
+        typeof b.supporting_document_name === 'string' ? b.supporting_document_name.trim().slice(0, 140) : null,
+        typeof b.contact_info === 'string' ? b.contact_info.trim().slice(0, 300) : null,
         typeof b.source_of_info === 'string' ? b.source_of_info.trim() : null,
         safeVer,
         typeof b.is_published === 'number' ? b.is_published : null,
+        isFeaturedUpdate,
+        isArchivedUpdate,
         id
       );
     if (info.changes === 0) return res.status(404).json({error: 'Opportunity not found.'});
+    logActivity(db, {
+      actorUserId: req.user?.id,
+      actorEmail: req.user?.email,
+      actorRole: req.user?.role,
+      action: 'UPDATE_OPPORTUNITY',
+      targetType: 'opportunity',
+      targetId: id,
+      details: typeof b.title === 'string' && b.title.trim() ? b.title.trim() : `Updated opportunity #${id}`,
+      ipAddress: req.ip || '',
+    });
     res.json({ok: true});
   });
 
@@ -3019,7 +4636,176 @@ export function createAdminRouter(db: Database.Database): Router {
     if (!Number.isInteger(id)) return res.status(400).json({error: 'Invalid opportunity ID.'});
     const info = db.prepare('DELETE FROM opportunities WHERE id = ?').run(id);
     if (info.changes === 0) return res.status(404).json({error: 'Opportunity not found.'});
+    logActivity(db, {
+      actorUserId: req.user?.id,
+      actorEmail: req.user?.email,
+      actorRole: req.user?.role,
+      action: 'DELETE_OPPORTUNITY',
+      targetType: 'opportunity',
+      targetId: id,
+      ipAddress: req.ip || '',
+    });
     res.json({ok: true});
+  });
+
+  // Mark an opportunity as expired (Closed) using yesterday's Africa/Accra date
+  router.post('/opportunities/:id/mark-expired', requireRole(...CATALOG_MANAGE_ROLES), (req, res) => {
+    const id = Number(req.params.id);
+    if (!Number.isInteger(id)) return res.status(400).json({error: 'Invalid opportunity ID.'});
+    const existing = db.prepare('SELECT id, title, deadline_note FROM opportunities WHERE id = ?').get(id) as
+      | {id: number; title: string; deadline_note: string}
+      | undefined;
+    if (!existing) return res.status(404).json({error: 'Opportunity not found.'});
+
+    const todayAccra = getAccraNow().date;
+    const yesterdayDate = new Date(new Date(`${todayAccra}T00:00:00Z`).getTime() - 86_400_000)
+      .toISOString()
+      .slice(0, 10);
+    const customNote =
+      typeof req.body?.deadline_note === 'string' && req.body.deadline_note.trim()
+        ? req.body.deadline_note.trim()
+        : existing.deadline_note || 'Closed / Expired by administrator';
+
+    db.prepare(
+      `UPDATE opportunities
+       SET deadline = ?, deadline_note = ?, updated_at = datetime('now')
+       WHERE id = ?`
+    ).run(yesterdayDate, customNote, id);
+    checkpointDb(db);
+    logActivity(db, {
+      actorUserId: req.user?.id,
+      actorEmail: req.user?.email,
+      actorRole: req.user?.role,
+      action: 'MARK_OPPORTUNITY_EXPIRED',
+      targetType: 'opportunity',
+      targetId: id,
+      details: `${existing.title} -> Closed (${yesterdayDate})`,
+      ipAddress: req.ip || '',
+    });
+    res.json({ok: true, deadline: yesterdayDate, deadline_status: 'Closed', deadline_note: customNote});
+  });
+
+  // Bulk archive (hide from public active listings) all expired opportunities whose deadline has passed
+  router.post('/opportunities/archive-expired', requireRole(...CATALOG_MANAGE_ROLES), (req, res) => {
+    const todayAccra = getAccraNow().date;
+    const info = db
+      .prepare(
+        `UPDATE opportunities
+         SET is_archived = 1, updated_at = datetime('now')
+         WHERE is_archived = 0 AND deadline != '' AND deadline < ?`
+      )
+      .run(todayAccra);
+    checkpointDb(db);
+    logActivity(db, {
+      actorUserId: req.user?.id,
+      actorEmail: req.user?.email,
+      actorRole: req.user?.role,
+      action: 'ARCHIVE_EXPIRED_OPPORTUNITIES',
+      targetType: 'opportunity',
+      details: `Archived ${info.changes} expired opportunity record(s) before ${todayAccra}.`,
+      ipAddress: req.ip || '',
+    });
+    res.json({ok: true, archivedCount: info.changes});
+  });
+
+  // Verify official application URL safely (with strict SSRF IP/DNS protection)
+  router.post('/opportunities/:id/verify-link', requireRole(...CATALOG_MANAGE_ROLES), async (req, res) => {
+    const id = Number(req.params.id);
+    if (!Number.isInteger(id)) return res.status(400).json({error: 'Invalid opportunity ID.'});
+    const opp = db
+      .prepare('SELECT id, title, official_link, verification_status FROM opportunities WHERE id = ?')
+      .get(id) as {id: number; title: string; official_link: string; verification_status: string} | undefined;
+    if (!opp) return res.status(404).json({error: 'Opportunity not found.'});
+
+    const targetInput =
+      typeof req.body?.official_link === 'string' && req.body.official_link.trim()
+        ? req.body.official_link.trim()
+        : opp.official_link;
+    if (!targetInput) {
+      return res.status(400).json({error: 'No official application link is recorded for this opportunity.'});
+    }
+
+    let safeParsedUrl: URL;
+    try {
+      safeParsedUrl = await assertSafePublicHttpUrl(targetInput);
+    } catch (err) {
+      return res.status(400).json({error: err instanceof Error ? err.message : 'Unsafe or invalid official link.'});
+    }
+
+    let reachable = false;
+    let statusCode = 0;
+    let redirectLocation = '';
+    let probeMessage = '';
+
+    const probeUrl = async (method: 'HEAD' | 'GET') => {
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), 5000);
+      try {
+        const resp = await fetch(safeParsedUrl.toString(), {
+          method,
+          redirect: 'manual',
+          signal: controller.signal,
+          headers: {'User-Agent': 'EduTrustGhanaLinkCheck/1.0'},
+        });
+        statusCode = resp.status;
+        const rawLoc = resp.headers.get('location') || '';
+        if (rawLoc) {
+          redirectLocation = sanitizeExternalUrl(rawLoc, false, false) || '';
+        }
+        try {
+          await resp.body?.cancel();
+        } catch {
+          // ignore body cancel
+        }
+        return resp.status;
+      } finally {
+        clearTimeout(timer);
+      }
+    };
+
+    try {
+      const headStatus = await probeUrl('HEAD');
+      if (headStatus === 405 || headStatus === 403 || headStatus === 501) {
+        await probeUrl('GET');
+      }
+      reachable = statusCode >= 200 && statusCode < 400;
+      probeMessage = reachable
+        ? `Official link responded with HTTP ${statusCode}${redirectLocation ? ` (redirects to ${redirectLocation})` : ''}.`
+        : `Official server returned HTTP ${statusCode}.`;
+    } catch (err) {
+      reachable = false;
+      probeMessage =
+        err instanceof Error && err.name === 'AbortError'
+          ? 'Connection timed out after 5 seconds.'
+          : 'Could not reach the official URL from the server.';
+    }
+
+    let nextVerificationStatus = opp.verification_status;
+    if (reachable && req.body?.mark_verified !== false) {
+      nextVerificationStatus = 'Verified';
+      db.prepare("UPDATE opportunities SET verification_status = 'Verified', updated_at = datetime('now') WHERE id = ?").run(id);
+      checkpointDb(db);
+    }
+
+    logActivity(db, {
+      actorUserId: req.user?.id,
+      actorEmail: req.user?.email,
+      actorRole: req.user?.role,
+      action: 'VERIFY_OPPORTUNITY_LINK',
+      targetType: 'opportunity',
+      targetId: id,
+      details: `${opp.title}: ${reachable ? 'Reachable' : 'Unreachable'} (HTTP ${statusCode || 0})`,
+      ipAddress: req.ip || '',
+    });
+
+    res.json({
+      ok: true,
+      reachable,
+      statusCode,
+      redirectLocation,
+      verification_status: nextVerificationStatus,
+      message: probeMessage,
+    });
   });
 
   // --- CAREER ASSESSMENT TRACKS (CATALOG MANAGE ROLES) ---
@@ -3245,7 +5031,7 @@ export function createAdminRouter(db: Database.Database): Router {
           cb.availability_id, cb.appointment_date, cb.appointment_time, cb.mode,
           cb.client_name, cb.client_role, cb.is_minor, cb.guardian_consent_given,
           cb.guardian_name, cb.guardian_phone, cb.contact_phone, cb.contact_email,
-          cb.topic_summary, cb.status, cb.reschedule_reason, cb.created_at, cb.updated_at
+          cb.topic_summary, cb.status, cb.counsellor_response, cb.reschedule_reason, cb.created_at, cb.updated_at
          FROM counselling_bookings cb
          LEFT JOIN counsellors c ON c.id = cb.counsellor_id
          ORDER BY cb.appointment_date ASC, cb.appointment_time ASC, cb.id DESC`
@@ -3273,7 +5059,7 @@ export function createAdminRouter(db: Database.Database): Router {
 
     const existing = db
       .prepare(
-        'SELECT id, booking_ref, counsellor_id, availability_id, appointment_date, appointment_time, mode, status FROM counselling_bookings WHERE id = ?'
+        'SELECT id, booking_ref, counsellor_id, availability_id, appointment_date, appointment_time, mode, status, counsellor_response FROM counselling_bookings WHERE id = ?'
       )
       .get(id) as
       | {
@@ -3285,6 +5071,7 @@ export function createAdminRouter(db: Database.Database): Router {
           appointment_time: string;
           mode: string;
           status: string;
+          counsellor_response: string;
         }
       | undefined;
     if (!existing) return res.status(404).json({error: 'Booking not found.'});
@@ -3416,6 +5203,10 @@ export function createAdminRouter(db: Database.Database): Router {
 
         const effectiveStatus =
           scheduleChanged && nextStatus === existing.status && isActiveTarget ? 'Rescheduled' : nextStatus;
+        const cleanResponse =
+          typeof b.counsellor_response === 'string' ? b.counsellor_response.trim().slice(0, 1000) : null;
+        const responseChanged =
+          cleanResponse !== null && cleanResponse !== String(existing.counsellor_response || '');
 
         db.prepare(
           `UPDATE counselling_bookings SET
@@ -3425,6 +5216,7 @@ export function createAdminRouter(db: Database.Database): Router {
             appointment_time = ?,
             mode = ?,
             status = ?,
+            counsellor_response = COALESCE(?, counsellor_response),
             reschedule_reason = COALESCE(?, reschedule_reason),
             updated_by = ?,
             updated_at = datetime('now')
@@ -3436,12 +5228,13 @@ export function createAdminRouter(db: Database.Database): Router {
           nextTime,
           nextMode,
           effectiveStatus,
+          cleanResponse,
           typeof b.reschedule_reason === 'string' ? b.reschedule_reason.trim().slice(0, 300) : null,
           req.user?.id ?? null,
           id
         );
 
-        if (scheduleChanged || effectiveStatus !== existing.status || nextMode !== existing.mode) {
+        if (scheduleChanged || effectiveStatus !== existing.status || nextMode !== existing.mode || responseChanged) {
           recordBookingHistory(db, {
             bookingId: id,
             bookingRef: existing.booking_ref,
@@ -3455,7 +5248,9 @@ export function createAdminRouter(db: Database.Database): Router {
                     ? 'BOOKING_CONFIRMED'
                     : effectiveStatus === 'Completed'
                       ? 'BOOKING_COMPLETED'
-                      : 'BOOKING_UPDATED',
+                      : responseChanged && effectiveStatus === existing.status
+                        ? 'COUNSELLOR_RESPONSE_SENT'
+                        : 'BOOKING_UPDATED',
             previousStatus: existing.status,
             newStatus: effectiveStatus,
             previousCounsellorId: existing.counsellor_id,
@@ -3467,7 +5262,12 @@ export function createAdminRouter(db: Database.Database): Router {
             newDate: nextDate,
             newTime: nextTime,
             mode: nextMode,
-            reason: typeof b.reschedule_reason === 'string' ? b.reschedule_reason.trim().slice(0, 300) : '',
+            reason:
+              typeof b.reschedule_reason === 'string' && b.reschedule_reason.trim()
+                ? b.reschedule_reason.trim().slice(0, 300)
+                : responseChanged
+                  ? 'Student-facing guidance update saved'
+                  : '',
             actorType: 'admin',
             actorUserId: req.user?.id ?? null,
             actorLabel: req.user?.full_name || req.user?.email || 'Administrator',
@@ -3791,6 +5591,326 @@ export function createAdminRouter(db: Database.Database): Router {
       counts: {settings: settingsCount, schools: schoolsCount, candidates: candidatesCount},
       message: `Backup validated and merged safely (${schoolsCount} schools, ${candidatesCount} candidates, ${settingsCount} settings).`,
     });
+  });
+
+  // --- EDUCATIONAL ANNOUNCEMENTS MANAGEMENT ---
+  const ANNOUNCEMENT_CATEGORIES = ['Admissions', 'Scholarships', 'Examinations', 'Learning', 'General'] as const;
+
+  router.get('/announcements', requireRole(...STAFF_VIEW_ROLES), (_req, res) => {
+    const announcements = db
+      .prepare(
+        `SELECT id, title, category, summary, action_label, action_target, external_url, source_attribution, is_published, created_by, published_at, updated_at
+         FROM platform_announcements
+         ORDER BY published_at DESC, id DESC`
+      )
+      .all();
+    res.json({announcements});
+  });
+
+  router.post('/announcements', requireRole(...CATALOG_MANAGE_ROLES), (req, res) => {
+    const b = req.body || {};
+    const title = typeof b.title === 'string' ? b.title.trim() : '';
+    const summary = typeof b.summary === 'string' ? b.summary.trim() : '';
+    if (!title || !summary) {
+      return res.status(400).json({error: 'Announcement title and summary are required.'});
+    }
+    const category = ANNOUNCEMENT_CATEGORIES.includes(b.category) ? b.category : 'General';
+    const externalUrl =
+      typeof b.external_url === 'string' && b.external_url.trim()
+        ? sanitizeExternalUrl(b.external_url.trim(), true, false)
+        : '';
+    if (typeof b.external_url === 'string' && b.external_url.trim() && !externalUrl) {
+      return res.status(400).json({error: 'External link must be a valid https:// or http:// URL.'});
+    }
+    const isPublished = b.is_published === 0 || b.is_published === false ? 0 : 1;
+    const info = db
+      .prepare(
+        `INSERT INTO platform_announcements (
+          title, category, summary, action_label, action_target, external_url, source_attribution, is_published, created_by
+         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`
+      )
+      .run(
+        title,
+        category,
+        summary,
+        typeof b.action_label === 'string' ? b.action_label.trim() : '',
+        typeof b.action_target === 'string' ? b.action_target.trim() : '',
+        externalUrl,
+        typeof b.source_attribution === 'string' && b.source_attribution.trim()
+          ? b.source_attribution.trim()
+          : 'EduTrust Ghana Editorial Notice',
+        isPublished,
+        req.user?.id ?? null
+      );
+    checkpointDb(db);
+    logActivity(db, {
+      actorUserId: req.user?.id,
+      actorEmail: req.user?.email,
+      actorRole: req.user?.role,
+      action: 'CREATE_ANNOUNCEMENT',
+      targetType: 'announcement',
+      targetId: Number(info.lastInsertRowid),
+      details: `${title} (${category})`,
+      ipAddress: req.ip || '',
+    });
+    res.status(201).json({id: Number(info.lastInsertRowid)});
+  });
+
+  router.put('/announcements/:id', requireRole(...CATALOG_MANAGE_ROLES), (req, res) => {
+    const id = Number(req.params.id);
+    if (!Number.isInteger(id)) return res.status(400).json({error: 'Invalid announcement ID.'});
+    const existing = db.prepare('SELECT * FROM platform_announcements WHERE id = ?').get(id) as
+      | Record<string, unknown>
+      | undefined;
+    if (!existing) return res.status(404).json({error: 'Announcement not found.'});
+
+    const b = req.body || {};
+    let nextExternalUrl = String(existing.external_url || '');
+    if (b.external_url !== undefined) {
+      const trimmed = String(b.external_url || '').trim();
+      if (!trimmed) {
+        nextExternalUrl = '';
+      } else {
+        const sanitized = sanitizeExternalUrl(trimmed, true, false);
+        if (!sanitized) {
+          return res.status(400).json({error: 'External link must be a valid https:// or http:// URL.'});
+        }
+        nextExternalUrl = sanitized;
+      }
+    }
+
+    const nextCategory =
+      b.category !== undefined
+        ? ANNOUNCEMENT_CATEGORIES.includes(b.category)
+          ? b.category
+          : String(existing.category)
+        : String(existing.category);
+    const nextPublished =
+      b.is_published === undefined ? Number(existing.is_published) : b.is_published === 0 || b.is_published === false ? 0 : 1;
+
+    db.prepare(
+      `UPDATE platform_announcements SET
+        title = COALESCE(?, title),
+        category = ?,
+        summary = COALESCE(?, summary),
+        action_label = COALESCE(?, action_label),
+        action_target = COALESCE(?, action_target),
+        external_url = ?,
+        source_attribution = COALESCE(?, source_attribution),
+        is_published = ?,
+        updated_at = datetime('now')
+       WHERE id = ?`
+    ).run(
+      typeof b.title === 'string' && b.title.trim() ? b.title.trim() : null,
+      nextCategory,
+      typeof b.summary === 'string' && b.summary.trim() ? b.summary.trim() : null,
+      typeof b.action_label === 'string' ? b.action_label.trim() : null,
+      typeof b.action_target === 'string' ? b.action_target.trim() : null,
+      nextExternalUrl,
+      typeof b.source_attribution === 'string' ? b.source_attribution.trim() : null,
+      nextPublished,
+      id
+    );
+    checkpointDb(db);
+    logActivity(db, {
+      actorUserId: req.user?.id,
+      actorEmail: req.user?.email,
+      actorRole: req.user?.role,
+      action: 'UPDATE_ANNOUNCEMENT',
+      targetType: 'announcement',
+      targetId: id,
+      details: typeof b.title === 'string' && b.title.trim() ? b.title.trim() : String(existing.title),
+      ipAddress: req.ip || '',
+    });
+    res.json({ok: true});
+  });
+
+  router.delete('/announcements/:id', requireRole(...CATALOG_MANAGE_ROLES), (req, res) => {
+    const id = Number(req.params.id);
+    if (!Number.isInteger(id)) return res.status(400).json({error: 'Invalid announcement ID.'});
+    const info = db.prepare('DELETE FROM platform_announcements WHERE id = ?').run(id);
+    if (info.changes === 0) return res.status(404).json({error: 'Announcement not found.'});
+    checkpointDb(db);
+    logActivity(db, {
+      actorUserId: req.user?.id,
+      actorEmail: req.user?.email,
+      actorRole: req.user?.role,
+      action: 'DELETE_ANNOUNCEMENT',
+      targetType: 'announcement',
+      targetId: id,
+      ipAddress: req.ip || '',
+    });
+    res.json({ok: true});
+  });
+
+  // --- EXAM GUIDANCE & OFFICIAL WAEC/CSSPS URLS ---
+  const EXAM_SETTING_TEXT_KEYS = [
+    'exam_guidance_notice',
+    'bece_guidance_note',
+    'wassce_guidance_note',
+  ] as const;
+  const EXAM_SETTING_URL_KEYS = [
+    'waec_direct_url',
+    'waec_eresults_url',
+    'waec_portal_url',
+    'cssps_portal_url',
+  ] as const;
+
+  router.get('/exam-settings', requireRole(...STAFF_VIEW_ROLES), (_req, res) => {
+    const rows = db.prepare('SELECT key, value FROM app_settings').all() as {key: string; value: string}[];
+    const settings = Object.fromEntries(rows.map((r) => [r.key, r.value]));
+    const full = buildSupportInfo(settings);
+    res.json({
+      examSettings: {
+        exam_guidance_notice: full.exam_guidance_notice,
+        bece_guidance_note: full.bece_guidance_note,
+        wassce_guidance_note: full.wassce_guidance_note,
+        waec_direct_url:
+          sanitizeExternalUrl(full.waec_direct_url, false, false) || DEFAULT_SUPPORT_INFO.waec_direct_url,
+        waec_eresults_url:
+          sanitizeExternalUrl(full.waec_eresults_url, false, false) || DEFAULT_SUPPORT_INFO.waec_eresults_url,
+        waec_portal_url:
+          sanitizeExternalUrl(full.waec_portal_url, false, false) || DEFAULT_SUPPORT_INFO.waec_portal_url,
+        cssps_portal_url:
+          sanitizeExternalUrl(full.cssps_portal_url, false, false) || DEFAULT_SUPPORT_INFO.cssps_portal_url,
+      },
+    });
+  });
+
+  router.put('/exam-settings', requireRole(...CATALOG_MANAGE_ROLES), (req, res) => {
+    const b = (req.body || {}) as Record<string, unknown>;
+    const upsert = db.prepare(
+      `INSERT INTO app_settings (key, value, updated_at) VALUES (?, ?, datetime('now'))
+       ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = datetime('now')`
+    );
+
+    const validatedUrls: Record<string, string> = {};
+    for (const urlKey of EXAM_SETTING_URL_KEYS) {
+      if (b[urlKey] !== undefined) {
+        const raw = typeof b[urlKey] === 'string' ? b[urlKey].trim() : '';
+        if (!raw) {
+          return res.status(400).json({error: `${urlKey} cannot be empty.`});
+        }
+        const safe = sanitizeExternalUrl(raw, false, false);
+        if (!safe) {
+          return res.status(400).json({error: `${urlKey} must be a valid https:// or http:// official URL.`});
+        }
+        validatedUrls[urlKey] = safe;
+      }
+    }
+
+    const tx = db.transaction(() => {
+      for (const key of EXAM_SETTING_TEXT_KEYS) {
+        if (typeof b[key] === 'string' && b[key].trim()) {
+          upsert.run(key, b[key].trim().slice(0, 1000));
+        }
+      }
+      for (const [key, safeUrl] of Object.entries(validatedUrls)) {
+        upsert.run(key, safeUrl);
+      }
+    });
+    tx();
+    checkpointDb(db);
+
+    logActivity(db, {
+      actorUserId: req.user?.id,
+      actorEmail: req.user?.email,
+      actorRole: req.user?.role,
+      action: 'UPDATE_EXAM_GUIDANCE_SETTINGS',
+      targetType: 'settings',
+      details: 'Updated BECE/WASSCE guidance notes and official WAEC/CSSPS URLs.',
+      ipAddress: req.ip || '',
+    });
+    res.json({ok: true});
+  });
+
+  // --- WEBSITE POLICIES & OFFICIAL SUPPORT CONTACT MANAGEMENT ---
+  router.get('/policies', requireRole(...STAFF_VIEW_ROLES), (_req, res) => {
+    const rows = db.prepare('SELECT key, value FROM app_settings').all() as {key: string; value: string}[];
+    const settings = Object.fromEntries(rows.map((r) => [r.key, r.value]));
+    const policies = parsePoliciesSetting(settings.public_policies_json);
+    const supportInfo = buildSupportInfo(settings);
+    res.json({policies, supportInfo});
+  });
+
+  router.put('/policies', requireRole(...ADMIN_ROLES), (req, res) => {
+    const b = req.body || {};
+    const upsert = db.prepare(
+      `INSERT INTO app_settings (key, value, updated_at) VALUES (?, ?, datetime('now'))
+       ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = datetime('now')`
+    );
+
+    const urlKeys = new Set<string>(EXAM_SETTING_URL_KEYS);
+    let updatedPoliciesCount = 0;
+    const tx = db.transaction(() => {
+      if (Array.isArray(b.policies)) {
+        const cleanedPolicies: PolicyItem[] = [];
+        for (let idx = 0; idx < b.policies.length; idx++) {
+          const raw = b.policies[idx];
+          if (!raw || typeof raw.title !== 'string' || !raw.title.trim()) continue;
+          const bodyList = Array.isArray(raw.body)
+            ? raw.body.map((p: unknown) => String(p || '').trim()).filter(Boolean)
+            : [];
+          if (bodyList.length === 0) continue;
+          cleanedPolicies.push({
+            id: typeof raw.id === 'string' && raw.id.trim() ? raw.id.trim() : `policy-${idx + 1}`,
+            title: raw.title.trim(),
+            updated:
+              typeof raw.updated === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(raw.updated.trim())
+                ? raw.updated.trim()
+                : getAccraNow().date,
+            body: bodyList,
+          });
+        }
+        if (cleanedPolicies.length === 0) {
+          throw new Error('INVALID_POLICIES');
+        }
+        upsert.run('public_policies_json', JSON.stringify(cleanedPolicies));
+        updatedPoliciesCount = cleanedPolicies.length;
+      }
+
+      if (b.supportInfo && typeof b.supportInfo === 'object') {
+        const s = b.supportInfo as Record<string, unknown>;
+        const allowedKeys = Object.keys(DEFAULT_SUPPORT_INFO) as Array<keyof typeof DEFAULT_SUPPORT_INFO>;
+        for (const k of allowedKeys) {
+          if (typeof s[k] === 'string' && s[k].trim()) {
+            const rawVal = s[k].trim();
+            if (urlKeys.has(k)) {
+              const safeUrl = sanitizeExternalUrl(rawVal, false, false);
+              if (!safeUrl) throw new Error(`INVALID_URL:${k}`);
+              upsert.run(k, safeUrl);
+            } else {
+              upsert.run(k, rawVal.slice(0, 1200));
+            }
+          }
+        }
+      }
+    });
+
+    try {
+      tx();
+    } catch (err) {
+      if (err instanceof Error && err.message === 'INVALID_POLICIES') {
+        return res.status(400).json({error: 'Policies list must contain at least one valid policy with paragraphs.'});
+      }
+      if (err instanceof Error && err.message.startsWith('INVALID_URL:')) {
+        const keyName = err.message.slice('INVALID_URL:'.length);
+        return res.status(400).json({error: `${keyName} must be a valid https:// or http:// official URL.`});
+      }
+      throw err;
+    }
+
+    checkpointDb(db);
+    logActivity(db, {
+      actorUserId: req.user?.id,
+      actorEmail: req.user?.email,
+      actorRole: req.user?.role,
+      action: 'UPDATE_POLICIES_AND_SUPPORT',
+      targetType: 'settings',
+      details: `Updated${updatedPoliciesCount ? ` ${updatedPoliciesCount} website policies` : ''}${b.supportInfo ? ' and official support contact settings' : ''}.`,
+      ipAddress: req.ip || '',
+    });
+    res.json({ok: true});
   });
 
   return router;

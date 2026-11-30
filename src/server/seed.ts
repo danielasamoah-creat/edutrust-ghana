@@ -1,4 +1,5 @@
 import type Database from 'better-sqlite3';
+import {applyCareerPathwayEnrichments} from './careerEnrichments.ts';
 import {seedExpandedGuidance} from './guidanceSeed.ts';
 
 export function seedIfEmpty(db: Database.Database): void {
@@ -775,5 +776,6 @@ export function seedIfEmpty(db: Database.Database): void {
   });
 
   insertAll();
+  applyCareerPathwayEnrichments(db);
   seedExpandedGuidance(db);
 }
