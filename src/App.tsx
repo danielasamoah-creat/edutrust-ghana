@@ -16,6 +16,7 @@ import {apiFetch} from './utils/apiConfig';
 import {
   pushBackInterceptor,
   registerAndroidBackButton,
+  setupNativeDeepLinkHandler,
   setupNativeExternalLinkHandler,
   setupNativeLifecycle,
 } from './utils/nativeBridge';
@@ -370,10 +371,24 @@ export default function App() {
 
   const sectionRef = useRef<MainSection>(section);
   sectionRef.current = section;
+  const navigateToRef = useRef(navigateTo);
+  navigateToRef.current = navigateTo;
 
   useEffect(() => {
     const cleanupLifecycle = setupNativeLifecycle();
     const cleanupExternalLinks = setupNativeExternalLinkHandler();
+    const cleanupDeepLinks = setupNativeDeepLinkHandler((incomingUrl) => {
+      try {
+        const parsed = new URL(incomingUrl);
+        if (parsed.hash && parsed.hash.length > 1) {
+          navigateToRef.current(parsed.hash);
+        }
+      } catch {
+        if (incomingUrl.startsWith('#')) {
+          navigateToRef.current(incomingUrl);
+        }
+      }
+    });
     const cleanupBack = registerAndroidBackButton(() => {
       const stack = navHistoryRef.current;
       if (stack.length > 1) {
@@ -396,6 +411,7 @@ export default function App() {
     });
     return () => {
       cleanupBack();
+      cleanupDeepLinks();
       cleanupExternalLinks();
       cleanupLifecycle();
     };

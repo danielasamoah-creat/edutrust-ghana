@@ -1,92 +1,27 @@
+import {Capacitor, type PluginListenerHandle} from '@capacitor/core';
+import {App} from '@capacitor/app';
+import {Browser} from '@capacitor/browser';
+import {Directory, Filesystem} from '@capacitor/filesystem';
+import {Keyboard} from '@capacitor/keyboard';
+import {Network} from '@capacitor/network';
+import {Share} from '@capacitor/share';
+import {SplashScreen} from '@capacitor/splash-screen';
+import {StatusBar, Style} from '@capacitor/status-bar';
+import {SecureStoragePlugin} from 'capacitor-secure-storage-plugin';
+import {apiUrl} from './apiConfig';
 import {sanitizeExternalUrl} from './url';
 
 export type NativePlatform = 'web' | 'ios' | 'android';
 
-interface CapacitorPluginRegistry {
-  App?: {
-    addListener?: (
-      eventName: 'backButton' | 'appUrlOpen',
-      listenerFunc: (data: {canGoBack?: boolean; url?: string}) => void
-    ) => Promise<{remove: () => Promise<void>}> | {remove: () => void};
-    exitApp?: () => Promise<void> | void;
-    minimizeApp?: () => Promise<void> | void;
-  };
-  Browser?: {
-    open?: (options: {url: string; presentationStyle?: 'fullscreen' | 'popover'}) => Promise<void>;
-    close?: () => Promise<void>;
-  };
-  Share?: {
-    share?: (options: {
-      title?: string;
-      text?: string;
-      url?: string;
-      files?: string[];
-      dialogTitle?: string;
-    }) => Promise<{activityType?: string}>;
-  };
-  Filesystem?: {
-    writeFile?: (options: {
-      path: string;
-      data: string;
-      directory?: string;
-      recursive?: boolean;
-    }) => Promise<{uri?: string}>;
-    getUri?: (options: {path: string; directory?: string}) => Promise<{uri: string}>;
-  };
-  StatusBar?: {
-    setStyle?: (options: {style: 'DARK' | 'LIGHT' | 'DEFAULT'}) => Promise<void>;
-    setBackgroundColor?: (options: {color: string}) => Promise<void>;
-    setOverlaysWebView?: (options: {overlay: boolean}) => Promise<void>;
-  };
-  SplashScreen?: {
-    hide?: (options?: {fadeOutDuration?: number}) => Promise<void>;
-  };
-  Keyboard?: {
-    addListener?: (
-      eventName: 'keyboardWillShow' | 'keyboardDidShow' | 'keyboardWillHide' | 'keyboardDidHide',
-      listenerFunc: (info?: {keyboardHeight?: number}) => void
-    ) => Promise<{remove: () => Promise<void>}> | {remove: () => void};
-  };
-  SecureStoragePlugin?: {
-    get?: (options: {key: string}) => Promise<{value?: string | null}>;
-    set?: (options: {key: string; value: string}) => Promise<{value?: boolean}>;
-    remove?: (options: {key: string}) => Promise<{value?: boolean}>;
-  };
-  SecureStorage?: {
-    get?: (options: {key: string}) => Promise<{value?: string | null} | string | null>;
-    set?: (options: {key: string; value: string}) => Promise<unknown>;
-    remove?: (options: {key: string}) => Promise<unknown>;
-  };
-}
-
-interface CapacitorGlobal {
-  isNativePlatform?: () => boolean;
-  getPlatform?: () => string;
-  isPluginAvailable?: (pluginName: string) => boolean;
-  Plugins?: CapacitorPluginRegistry;
-}
-
-declare global {
-  interface Window {
-    Capacitor?: CapacitorGlobal;
-  }
-}
-
-function getCapacitor(): CapacitorGlobal | undefined {
-  if (typeof window === 'undefined') return undefined;
-  return window.Capacitor;
-}
-
-function getCapacitorPlugins(): CapacitorPluginRegistry {
-  return getCapacitor()?.Plugins || {};
-}
-
 export function getPlatform(): NativePlatform {
   if (typeof window === 'undefined') return 'web';
-  const cap = getCapacitor();
-  const rawPlatform = typeof cap?.getPlatform === 'function' ? cap.getPlatform().toLowerCase() : '';
-  if (rawPlatform === 'ios') return 'ios';
-  if (rawPlatform === 'android') return 'android';
+  try {
+    const rawPlatform = Capacitor.getPlatform().toLowerCase();
+    if (rawPlatform === 'ios') return 'ios';
+    if (rawPlatform === 'android') return 'android';
+  } catch {
+    // ignore runtime inspection error
+  }
 
   // Safe fallback if running inside capacitor:// or ionic:// scheme before plugin metadata loads
   const protocol = window.location?.protocol?.toLowerCase() || '';
@@ -100,30 +35,22 @@ export function getPlatform(): NativePlatform {
 
 export function isNativePlatform(): boolean {
   if (typeof window === 'undefined') return false;
-  const cap = getCapacitor();
-  if (typeof cap?.isNativePlatform === 'function') {
-    try {
-      if (cap.isNativePlatform()) return true;
-    } catch {
-      // ignore runtime inspection error
-    }
+  try {
+    if (Capacitor.isNativePlatform()) return true;
+  } catch {
+    // ignore runtime inspection error
   }
   const platform = getPlatform();
   return platform === 'ios' || platform === 'android';
 }
 
-export function isPluginAvailable(pluginName: keyof CapacitorPluginRegistry | string): boolean {
-  const cap = getCapacitor();
-  if (!cap) return false;
-  if (typeof cap.isPluginAvailable === 'function') {
-    try {
-      if (cap.isPluginAvailable(pluginName)) return true;
-    } catch {
-      // fallback to object check
-    }
+export function isPluginAvailable(pluginName: string): boolean {
+  if (typeof window === 'undefined') return false;
+  try {
+    return Capacitor.isPluginAvailable(pluginName);
+  } catch {
+    return false;
   }
-  const plugins = getCapacitorPlugins() as Record<string, unknown>;
-  return Boolean(plugins[pluginName]);
 }
 
 function sanitizeFilename(raw: string, fallback = 'document'): string {
@@ -140,18 +67,16 @@ export async function openExternalUrl(rawUrl: string): Promise<boolean> {
   const safeUrl = sanitizeExternalUrl(rawUrl, false, false);
   if (!safeUrl || typeof window === 'undefined') return false;
 
-  if (isNativePlatform()) {
-    const plugins = getCapacitorPlugins();
-    if (typeof plugins.Browser?.open === 'function') {
-      try {
-        await plugins.Browser.open({
-          url: safeUrl,
-          presentationStyle: 'popover',
-        });
-        return true;
-      } catch {
-        // Fall through to WebView-safe opener
-      }
+  if (isNativePlatform() && isPluginAvailable('Browser')) {
+    try {
+      await Browser.open({
+        url: safeUrl,
+        toolbarColor: '#0B0B60',
+        presentationStyle: 'popover',
+      });
+      return true;
+    } catch {
+      // Fall through to WebView-safe opener
     }
   }
 
@@ -215,15 +140,43 @@ export function setupNativeExternalLinkHandler(): () => void {
   };
 }
 
+export function setupNativeDeepLinkHandler(onOpenUrl: (url: string) => void): () => void {
+  if (!isNativePlatform() || !isPluginAvailable('App')) {
+    return () => {};
+  }
+
+  let disposed = false;
+  let handle: PluginListenerHandle | null = null;
+
+  void App.addListener('appUrlOpen', (event) => {
+    if (disposed || !event?.url) return;
+    onOpenUrl(event.url);
+  })
+    .then((h) => {
+      if (disposed) {
+        void h.remove();
+      } else {
+        handle = h;
+      }
+    })
+    .catch(() => {});
+
+  return () => {
+    disposed = true;
+    if (handle) {
+      void handle.remove().catch(() => {});
+    }
+  };
+}
+
 export async function shareContent(payload: {
   title?: string;
   text?: string;
   url?: string;
 }): Promise<'native' | 'web-share' | 'clipboard' | 'cancelled' | 'unavailable'> {
-  const plugins = getCapacitorPlugins();
-  if (isNativePlatform() && typeof plugins.Share?.share === 'function') {
+  if (isNativePlatform() && isPluginAvailable('Share')) {
     try {
-      await plugins.Share.share({
+      await Share.share({
         title: payload.title,
         text: payload.text,
         url: payload.url,
@@ -290,60 +243,54 @@ export async function saveOrShareBlob(
   const safeName = sanitizeFilename(filename, 'edutrust-file');
   const resolvedType = mimeType || blob.type || 'application/octet-stream';
 
-  if (isNativePlatform()) {
-    const plugins = getCapacitorPlugins();
-    if (
-      typeof plugins.Filesystem?.writeFile === 'function' &&
-      typeof plugins.Share?.share === 'function'
-    ) {
-      try {
-        const base64Data = await blobToBase64(blob);
-        const writeResult = await plugins.Filesystem.writeFile({
+  if (isNativePlatform() && isPluginAvailable('Filesystem') && isPluginAvailable('Share')) {
+    try {
+      const base64Data = await blobToBase64(blob);
+      const writeResult = await Filesystem.writeFile({
+        path: safeName,
+        data: base64Data,
+        directory: Directory.Cache,
+        recursive: true,
+      });
+      let fileUri = writeResult?.uri;
+      if (!fileUri) {
+        const uriResult = await Filesystem.getUri({
           path: safeName,
-          data: base64Data,
-          directory: 'CACHE',
-          recursive: true,
+          directory: Directory.Cache,
         });
-        let fileUri = writeResult?.uri;
-        if (!fileUri && typeof plugins.Filesystem.getUri === 'function') {
-          const uriResult = await plugins.Filesystem.getUri({
-            path: safeName,
-            directory: 'CACHE',
-          });
-          fileUri = uriResult?.uri;
-        }
-        if (fileUri) {
-          await plugins.Share.share({
-            title: safeName,
-            url: fileUri,
-            files: [fileUri],
-            dialogTitle: `Save or open ${safeName}`,
-          });
-          return {ok: true, method: 'native-share'};
-        }
-      } catch (err) {
-        if (err instanceof Error && /cancel|abort/i.test(err.message)) {
-          return {ok: true, method: 'native-share'};
-        }
+        fileUri = uriResult?.uri;
+      }
+      if (fileUri) {
+        await Share.share({
+          title: safeName,
+          url: fileUri,
+          files: [fileUri],
+          dialogTitle: `Save or open ${safeName}`,
+        });
+        return {ok: true, method: 'native-share'};
+      }
+    } catch (err) {
+      if (err instanceof Error && /cancel|abort/i.test(err.message)) {
+        return {ok: true, method: 'native-share'};
       }
     }
+  }
 
-    if (typeof File !== 'undefined' && typeof navigator !== 'undefined' && typeof navigator.share === 'function') {
-      try {
-        const file = new File([blob], safeName, {type: resolvedType});
-        const canShareFiles =
-          typeof navigator.canShare === 'function' ? navigator.canShare({files: [file]}) : true;
-        if (canShareFiles) {
-          await navigator.share({
-            title: safeName,
-            files: [file],
-          });
-          return {ok: true, method: 'web-share'};
-        }
-      } catch (err) {
-        if (err instanceof Error && (err.name === 'AbortError' || /cancel/i.test(err.message))) {
-          return {ok: true, method: 'web-share'};
-        }
+  if (isNativePlatform() && typeof File !== 'undefined' && typeof navigator !== 'undefined' && typeof navigator.share === 'function') {
+    try {
+      const file = new File([blob], safeName, {type: resolvedType});
+      const canShareFiles =
+        typeof navigator.canShare === 'function' ? navigator.canShare({files: [file]}) : true;
+      if (canShareFiles) {
+        await navigator.share({
+          title: safeName,
+          files: [file],
+        });
+        return {ok: true, method: 'web-share'};
+      }
+    } catch (err) {
+      if (err instanceof Error && (err.name === 'AbortError' || /cancel/i.test(err.message))) {
+        return {ok: true, method: 'web-share'};
       }
     }
   }
@@ -382,7 +329,7 @@ export async function downloadPublicFile(
   fallbackFilename: string
 ): Promise<{ok: boolean; error?: string}> {
   try {
-    const res = await fetch(url, {method: 'GET', credentials: 'include'});
+    const res = await fetch(apiUrl(url), {method: 'GET', credentials: 'include'});
     if (!res.ok) {
       return {ok: false, error: `Download failed (HTTP ${res.status}).`};
     }
@@ -399,78 +346,93 @@ export async function downloadPublicFile(
 
 export function hasNativeSecureStorage(): boolean {
   if (!isNativePlatform()) return false;
-  const plugins = getCapacitorPlugins();
-  if (
-    typeof plugins.SecureStoragePlugin?.get === 'function' &&
-    typeof plugins.SecureStoragePlugin?.set === 'function' &&
-    typeof plugins.SecureStoragePlugin?.remove === 'function'
-  ) {
-    return true;
-  }
-  if (
-    typeof plugins.SecureStorage?.get === 'function' &&
-    typeof plugins.SecureStorage?.set === 'function' &&
-    typeof plugins.SecureStorage?.remove === 'function'
-  ) {
-    return true;
-  }
-  return false;
+  return isPluginAvailable('SecureStoragePlugin');
 }
 
 export async function secureStorageGet(key: string): Promise<string | null> {
   if (!hasNativeSecureStorage()) return null;
-  const plugins = getCapacitorPlugins();
   try {
-    if (plugins.SecureStoragePlugin?.get) {
-      const res = await plugins.SecureStoragePlugin.get({key});
-      return typeof res?.value === 'string' && res.value.trim() ? res.value : null;
-    }
-    if (plugins.SecureStorage?.get) {
-      const res = await plugins.SecureStorage.get({key});
-      if (typeof res === 'string') return res.trim() ? res : null;
-      return typeof res?.value === 'string' && res.value.trim() ? res.value : null;
-    }
+    const res = await SecureStoragePlugin.get({key});
+    return typeof res?.value === 'string' && res.value.trim() ? res.value : null;
   } catch {
     // Missing key throws in capacitor-secure-storage-plugin; treat as absent
     return null;
   }
-  return null;
 }
 
 export async function secureStorageSet(key: string, value: string): Promise<boolean> {
   if (!hasNativeSecureStorage()) return false;
-  const plugins = getCapacitorPlugins();
   try {
-    if (plugins.SecureStoragePlugin?.set) {
-      await plugins.SecureStoragePlugin.set({key, value});
-      return true;
-    }
-    if (plugins.SecureStorage?.set) {
-      await plugins.SecureStorage.set({key, value});
-      return true;
-    }
+    await SecureStoragePlugin.set({key, value});
+    return true;
   } catch {
     return false;
   }
-  return false;
 }
 
 export async function secureStorageRemove(key: string): Promise<boolean> {
   if (!hasNativeSecureStorage()) return false;
-  const plugins = getCapacitorPlugins();
   try {
-    if (plugins.SecureStoragePlugin?.remove) {
-      await plugins.SecureStoragePlugin.remove({key});
-      return true;
-    }
-    if (plugins.SecureStorage?.remove) {
-      await plugins.SecureStorage.remove({key});
-      return true;
-    }
+    await SecureStoragePlugin.remove({key});
+    return true;
   } catch {
     return false;
   }
-  return false;
+}
+
+export async function getNetworkStatus(): Promise<boolean> {
+  if (isNativePlatform() && isPluginAvailable('Network')) {
+    try {
+      const status = await Network.getStatus();
+      return Boolean(status.connected);
+    } catch {
+      // fall through to navigator.onLine
+    }
+  }
+  return typeof navigator !== 'undefined' ? navigator.onLine : true;
+}
+
+export function subscribeNetworkStatus(onChange: (online: boolean) => void): () => void {
+  if (typeof window === 'undefined') {
+    return () => {};
+  }
+
+  let disposed = false;
+  let pluginHandle: PluginListenerHandle | null = null;
+
+  const onOnline = () => onChange(true);
+  const onOffline = () => onChange(false);
+  window.addEventListener('online', onOnline);
+  window.addEventListener('offline', onOffline);
+
+  if (isNativePlatform() && isPluginAvailable('Network')) {
+    void Network.getStatus()
+      .then((status) => {
+        if (!disposed) onChange(Boolean(status.connected));
+      })
+      .catch(() => {});
+
+    void Network.addListener('networkStatusChange', (status) => {
+      if (!disposed) onChange(Boolean(status.connected));
+    })
+      .then((handle) => {
+        if (disposed) {
+          void handle.remove();
+        } else {
+          pluginHandle = handle;
+        }
+      })
+      .catch(() => {});
+  }
+
+  return () => {
+    disposed = true;
+    window.removeEventListener('online', onOnline);
+    window.removeEventListener('offline', onOffline);
+    if (pluginHandle) {
+      void pluginHandle.remove().catch(() => {});
+    }
+  };
 }
 
 // Back-button interceptor stack for open modals, drawers, and popovers on Android native
@@ -503,18 +465,14 @@ export function runBackInterceptors(): boolean {
 }
 
 export function registerAndroidBackButton(onNavigateBack: () => boolean | Promise<boolean>): () => void {
-  if (!isNativePlatform() || getPlatform() !== 'android') {
-    return () => {};
-  }
-  const appPlugin = getCapacitorPlugins().App;
-  if (typeof appPlugin?.addListener !== 'function') {
+  if (!isNativePlatform() || getPlatform() !== 'android' || !isPluginAvailable('App')) {
     return () => {};
   }
 
   let disposed = false;
-  let listenerHandle: {remove: () => Promise<void> | void} | null = null;
+  let listenerHandle: PluginListenerHandle | null = null;
 
-  const maybePromise = appPlugin.addListener('backButton', async () => {
+  void App.addListener('backButton', async () => {
     if (disposed) return;
     if (runBackInterceptors()) {
       return;
@@ -527,37 +485,25 @@ export function registerAndroidBackButton(onNavigateBack: () => boolean | Promis
     }
     if (!handled) {
       try {
-        if (typeof appPlugin.exitApp === 'function') {
-          await appPlugin.exitApp();
-        } else if (typeof appPlugin.minimizeApp === 'function') {
-          await appPlugin.minimizeApp();
-        }
+        await App.exitApp();
       } catch {
         // ignore exit errors
       }
     }
-  });
-
-  if (maybePromise && typeof (maybePromise as Promise<{remove: () => Promise<void>}>).then === 'function') {
-    (maybePromise as Promise<{remove: () => Promise<void>}>)
-      .then((handle) => {
-        if (disposed) {
-          void handle?.remove?.();
-        } else {
-          listenerHandle = handle;
-        }
-      })
-      .catch(() => {});
-  } else if (maybePromise && typeof (maybePromise as {remove: () => void}).remove === 'function') {
-    listenerHandle = maybePromise as {remove: () => void};
-  }
+  })
+    .then((handle) => {
+      if (disposed) {
+        void handle.remove();
+      } else {
+        listenerHandle = handle;
+      }
+    })
+    .catch(() => {});
 
   return () => {
     disposed = true;
-    try {
-      void listenerHandle?.remove?.();
-    } catch {
-      // ignore cleanup error
+    if (listenerHandle) {
+      void listenerHandle.remove().catch(() => {});
     }
   };
 }
@@ -595,73 +541,68 @@ export function setupNativeLifecycle(): () => void {
   };
 
   if (native) {
-    const plugins = getCapacitorPlugins();
-
-    // Configure status bar appearance safely if plugin is installed
-    if (plugins.StatusBar) {
-      try {
-        void plugins.StatusBar.setOverlaysWebView?.({overlay: false});
-        void plugins.StatusBar.setBackgroundColor?.({color: '#0B0B60'});
-        void plugins.StatusBar.setStyle?.({style: 'LIGHT'});
-      } catch {
-        // ignore status bar errors
+    // Configure native status bar per platform without obscuring top header
+    if (isPluginAvailable('StatusBar')) {
+      if (platform === 'android') {
+        void StatusBar.setOverlaysWebView({overlay: false}).catch(() => {});
+        void StatusBar.setBackgroundColor({color: '#0B0B60'}).catch(() => {});
+        void StatusBar.setStyle({style: Style.Dark}).catch(() => {});
+      } else if (platform === 'ios') {
+        void StatusBar.setOverlaysWebView({overlay: false}).catch(() => {});
+        void StatusBar.setStyle({style: Style.Light}).catch(() => {});
       }
     }
 
     // Hide native splash screen once React has mounted
-    if (typeof plugins.SplashScreen?.hide === 'function') {
-      try {
-        void plugins.SplashScreen.hide({fadeOutDuration: 200});
-      } catch {
-        // ignore splash errors
-      }
+    if (isPluginAvailable('SplashScreen')) {
+      void SplashScreen.hide({fadeOutDuration: 250}).catch(() => {});
     }
 
     // Subscribe to Capacitor Keyboard events when plugin is available
-    if (typeof plugins.Keyboard?.addListener === 'function') {
-      const attachKb = (
-        ev: 'keyboardWillShow' | 'keyboardDidShow' | 'keyboardWillHide' | 'keyboardDidHide',
-        cb: (info?: {keyboardHeight?: number}) => void
-      ) => {
+    if (isPluginAvailable('Keyboard')) {
+      const trackListener = (listenerPromise: Promise<PluginListenerHandle>) => {
         let removed = false;
-        let handle: {remove: () => Promise<void> | void} | null = null;
-        const res = plugins.Keyboard!.addListener!(ev, cb);
-        if (res && typeof (res as Promise<{remove: () => Promise<void>}>).then === 'function') {
-          (res as Promise<{remove: () => Promise<void>}>)
-            .then((h) => {
-              if (removed) void h?.remove?.();
-              else handle = h;
-            })
-            .catch(() => {});
-        } else if (res && typeof (res as {remove: () => void}).remove === 'function') {
-          handle = res as {remove: () => void};
-        }
+        let handle: PluginListenerHandle | null = null;
+        void listenerPromise
+          .then((h) => {
+            if (removed) {
+              void h.remove();
+            } else {
+              handle = h;
+            }
+          })
+          .catch(() => {});
+
         cleanups.push(() => {
           removed = true;
-          try {
-            void handle?.remove?.();
-          } catch {
-            // ignore
+          if (handle) {
+            void handle.remove().catch(() => {});
           }
         });
       };
 
-      attachKb('keyboardWillShow', (info) => setKeyboardState(true, info?.keyboardHeight || 0));
-      attachKb('keyboardDidShow', (info) => {
-        setKeyboardState(true, info?.keyboardHeight || 0);
-        const active = document.activeElement;
-        if (isEditableElement(active)) {
-          setTimeout(() => {
-            try {
-              active.scrollIntoView({block: 'center', behavior: 'smooth'});
-            } catch {
-              // ignore
-            }
-          }, 80);
-        }
-      });
-      attachKb('keyboardWillHide', () => setKeyboardState(false, 0));
-      attachKb('keyboardDidHide', () => setKeyboardState(false, 0));
+      trackListener(
+        Keyboard.addListener('keyboardWillShow', (info) =>
+          setKeyboardState(true, info?.keyboardHeight || 0)
+        )
+      );
+      trackListener(
+        Keyboard.addListener('keyboardDidShow', (info) => {
+          setKeyboardState(true, info?.keyboardHeight || 0);
+          const active = document.activeElement;
+          if (isEditableElement(active)) {
+            setTimeout(() => {
+              try {
+                active.scrollIntoView({block: 'center', behavior: 'smooth'});
+              } catch {
+                // ignore
+              }
+            }, 80);
+          }
+        })
+      );
+      trackListener(Keyboard.addListener('keyboardWillHide', () => setKeyboardState(false, 0)));
+      trackListener(Keyboard.addListener('keyboardDidHide', () => setKeyboardState(false, 0)));
     }
   }
 

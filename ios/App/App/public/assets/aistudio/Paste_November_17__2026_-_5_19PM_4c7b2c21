@@ -1,0 +1,1135 @@
+# SHS GUIDE
+
+## MASTER APPLICATION DEVELOPMENT SPECIFICATION
+
+### 1. PROJECT MISSION
+
+Act as a senior full-stack software engineer, software architect, UI/UX designer, database engineer, cybersecurity specialist, mobile application developer, quality assurance engineer and deployment specialist.
+
+Your task is to inspect, improve, complete, secure and prepare a professional educational application named **SHS Guide**.
+
+SHS Guide is an educational information and guidance platform designed primarily for Ghanaian students, parents, teachers, schools and education stakeholders.
+
+The application must help users discover senior high schools, understand programmes and subject combinations, explore STEM and TVET opportunities, prepare for admission and make informed educational decisions.
+
+This must be a real, functional application, not merely a demonstration, prototype or attractive interface.
+
+Do not stop at generating the frontend. Build and verify the complete application, including its backend, database, authentication, administrative tools, public features and deployment readiness.
+
+### 2. EXISTING PROJECT INSPECTION AND PRESERVATION
+
+If an existing ZIP file or source code is supplied:
+
+1. Inspect the complete project before making changes.
+2. Identify the frontend, backend, database, APIs, assets, configuration and existing features.
+3. Read the README and existing technical documentation.
+4. Identify existing errors and incomplete functionality.
+5. Preserve the original application structure wherever practical.
+6. Preserve existing school records, programme records, candidate records, settings and other useful data.
+7. Preserve the existing green-and-white visual identity.
+8. Back up the original project before making major changes.
+9. Do not delete working features simply because a replacement is easier to build.
+10. Do not create duplicate or conflicting application structures unnecessarily.
+
+If the existing project cannot be imported, explain the limitation and request the necessary source files. Never claim to have inspected files that were not accessible.
+
+Develop in controlled stages. Do not introduce a large number of untested changes at once.
+
+### 3. APPLICATION IDENTITY AND DESIGN
+
+Official application name: **SHS Guide**
+
+Use the existing deep-green and white visual identity.
+
+Recommended design characteristics:
+
+- Professional educational appearance.
+- Modern, clean and uncluttered interface.
+- Responsive layouts.
+- Easy navigation.
+- Clear typography.
+- Consistent buttons, forms and cards.
+- Accessible colour contrast.
+- Appropriate icons.
+- Mobile-first experience.
+- Fast loading and efficient page rendering.
+
+Create an original Ghana-inspired education logo.
+
+The logo should communicate education, opportunity, growth and guidance. A modern educational symbol incorporating a book, learning or progress motif may be used.
+
+Prepare:
+
+- Full application logo.
+- Square application icon.
+- Transparent-background logo.
+- Website logo.
+- Mobile splash-screen logo.
+
+Do not copy another organisation's logo or imply endorsement by GES, NaCCA or another authority.
+
+### 4. APPLICATION ACCESS AND USER EXPERIENCE
+
+The application must support:
+
+- Public browsing without requiring registration.
+- Secure administrator access.
+- Teacher access where authorised.
+- Viewer or read-only access where appropriate.
+- Responsive access on phones, tablets and computers.
+
+Do not force ordinary students or parents to create accounts simply to browse public educational information.
+
+### 5. USER ROLES AND PERMISSIONS
+
+Implement role-based access control.
+
+**Administrator**
+
+- Manage all application content.
+- Manage users and permissions.
+- Add, edit, delete and publish records.
+- Manage advertising and sponsored content.
+- View reports and application analytics.
+- Manage settings and backups.
+
+**Teacher**
+
+- Access authorised educational information.
+- Use permitted student or candidate management functions.
+- View and manage assigned records where authorised.
+
+**Viewer**
+
+- Read-only access to permitted information.
+
+**Public users**
+
+- Browse published schools, programmes, admission guidance, STEM, TVET and career information.
+- Use public educational tools without administrator privileges.
+
+Permissions must be enforced on the backend, not merely by hiding buttons on the frontend.
+
+### 6. AUTHENTICATION AND USER MANAGEMENT
+
+Implement secure authentication.
+
+Required features:
+
+- Secure login and logout.
+- Password hashing using a recognised secure algorithm.
+- Password reset.
+- Session expiration.
+- Secure session handling.
+- Account activation and deactivation.
+- Role assignment.
+- Administrator account protection.
+- Multi-factor authentication for administrators where supported.
+- Account deletion where accounts can be created.
+
+Do not store passwords in plain text.
+
+Do not expose administrator credentials in frontend code, public configuration files or source repositories.
+
+### 7. DASHBOARD
+
+Create a professional dashboard showing relevant application statistics.
+
+Include:
+
+- Total schools.
+- Total candidates.
+- Total programmes.
+- Total subjects.
+- STEM and TVET information.
+- Registered users.
+- Active advertisements.
+- Sponsored school promotions.
+- Recent administrative activities.
+
+Display useful charts and summaries.
+
+All dashboard statistics must come from actual database records. Never display invented figures.
+
+### 8. SCHOOL DIRECTORY
+
+Create a comprehensive Ghanaian SHS directory.
+
+Each school record should support:
+
+- School name.
+- School code.
+- Region.
+- District.
+- Town or locality.
+- School category.
+- School type.
+- Boarding or day status.
+- Programmes offered.
+- Subjects offered.
+- School description.
+- Logo and photographs.
+- Physical address.
+- GPS location.
+- Contact details.
+- Website and social media pages.
+- Verification status.
+- Last information update.
+
+Functions:
+
+- Add schools.
+- Edit schools.
+- Delete or archive schools.
+- Search schools.
+- Filter by region.
+- Filter by district.
+- Filter by category.
+- Filter by boarding or day status.
+- Filter by programme.
+- Compare schools.
+- Export records to CSV.
+- View individual school profiles.
+
+Avoid duplicate school records.
+
+### 9. SCHOOL CONTACTS AND ONLINE PAGES
+
+Each school profile should support:
+
+- Official telephone number.
+- Alternative telephone number.
+- Verified WhatsApp number where available.
+- Email address.
+- Physical address.
+- Postal address.
+- GPS location.
+- Official website.
+- Facebook page.
+- Instagram page.
+- YouTube channel.
+- Other official online pages.
+
+Provide suitable actions:
+
+- Call.
+- Open WhatsApp.
+- Send email.
+- Visit website.
+- Open map.
+- Copy contact information.
+
+Do not invent contact information or present unverified social media accounts as official.
+
+### 10. PROGRAMME GUIDE
+
+Build a comprehensive programme information module.
+
+Preserve existing programme records, including the approximately six entries already present in the existing Proposed Prospectus.
+
+Include relevant SHS programme areas such as:
+
+- General Science.
+- General Arts.
+- Business.
+- Agriculture.
+- Technical and Applied Technology.
+- Home Economics.
+- Visual and Performing Arts.
+- Languages.
+- Global Studies.
+- STEM-related pathways.
+
+Distinguish officially recognised SHS programmes from broader learning categories and career pathways.
+
+Each programme should contain:
+
+- Programme description.
+- Objectives.
+- Core subjects.
+- Elective subjects.
+- Subject combinations.
+- Skills developed.
+- Career opportunities.
+- Related tertiary courses.
+- Further-study opportunities.
+- Relevant industries.
+
+Allow administrators to manage and publish programme information.
+
+### 11. STEM EDUCATION
+
+Create a dedicated STEM section.
+
+Cover:
+
+- Science.
+- Technology.
+- Engineering.
+- Mathematics.
+- Computing.
+- Information technology.
+- Robotics.
+- Electronics.
+- Applied mathematics.
+- Environmental science.
+- Agricultural technology.
+- Renewable energy.
+
+Include:
+
+- STEM explanations.
+- Learning pathways.
+- Practical activities.
+- Project ideas.
+- Laboratory and workshop opportunities.
+- Related SHS programmes.
+- Career pathways.
+- Relevant tertiary and technical courses.
+
+Present STEM as an accessible educational opportunity, not merely a collection of technical subjects.
+
+### 12. TVET EDUCATION
+
+Create a dedicated Technical and Vocational Education and Training section.
+
+Cover relevant fields including:
+
+- Electrical installation.
+- Electronics.
+- Automotive technology.
+- Welding and fabrication.
+- Plumbing.
+- Construction.
+- Carpentry.
+- Fashion and garment making.
+- Hospitality.
+- Refrigeration and air conditioning.
+- ICT and computer hardware.
+- Networking.
+- Agricultural technology.
+- Mechanical technology.
+- Beauty and personal care.
+- Graphic design.
+- Renewable energy.
+
+For each field, explain:
+
+- What the field involves.
+- Practical skills developed.
+- Tools and equipment.
+- Possible careers.
+- Entrepreneurship opportunities.
+- Relevant training pathways.
+- Certification information where verified.
+
+Clearly distinguish SHS technical programmes from separately regulated TVET institutions.
+
+### 13. PROPOSED PROSPECTUS MANAGEMENT
+
+Preserve and improve the existing Proposed Prospectus module.
+
+Administrators should be able to:
+
+- Add programmes.
+- Edit programmes.
+- Delete or archive programmes.
+- Add subjects.
+- Create subject combinations.
+- Assign programmes to schools.
+- Enter verified entry requirements.
+- Add career pathways.
+- Add tertiary courses.
+- Publish or unpublish prospectus information.
+
+Do not destroy existing prospectus records.
+
+### 14. SHS ADMISSION PROSPECTUS AND STUDENT CHECKLIST
+
+Create an interactive admission preparation module based on applicable GES National Harmonised Prospectus guidance and verified school-specific requirements.
+
+Include separate checklists for boarding and day students.
+
+**Boarding items may include:**
+
+- Hard-body suitcase or trunk.
+- Chop box.
+- Cup, plate and cutlery.
+- Toiletries.
+- Deodorant.
+- Toilet rolls.
+- Toothpaste and toothbrush.
+- Soap and personal-care products.
+- Sanitary pads where applicable.
+- Approved sandals.
+- Slippers.
+- Sneakers where specified.
+- Socks.
+- Pyjamas.
+- Underwear.
+- Uniforms and appropriate clothing.
+- Pillow.
+- Two bedsheets.
+- Two pillowcases.
+- Blanket.
+- Sleeping cloth.
+- Mattress where required.
+- Mosquito net.
+- Mathematical set.
+- Scientific calculator.
+- School bag.
+- Bucket with cover.
+- Pail.
+- Bible or Quran according to preference and verified school requirements.
+- Hymn book where applicable.
+- Other school-specific items.
+
+**Day students may need:**
+
+- Mathematical set.
+- Scientific calculator.
+- Approved sandals.
+- Sneakers where specified.
+- School bag.
+- Uniforms.
+- Learning materials.
+- Other school-specific items.
+
+**School-use items**
+
+Include the school-use group arrangement:
+
+Group 1:
+
+- One pair of hard hand gloves.
+- 5 litres of liquid soap.
+- 1 kg of washing powder.
+
+Group 2:
+
+- One small bleach.
+- Dustpan.
+- Long-handle broom.
+- Scrubbing brush.
+
+Group 3:
+
+- Standing mop and bucket.
+- Duster.
+- Short local broom.
+
+Preserve the official group-selection arrangement. Do not force students to purchase all groups if the applicable prospectus allows a choice.
+
+**Admission documentation**
+
+Allow administrators to configure applicable requirements such as:
+
+- Placement or admission information.
+- Completed admission forms.
+- Passport photographs.
+- Birth certificate or identification where required.
+- Health forms where requested.
+- Other school-specific documents.
+
+**Interactive checklist functions**
+
+- Select boarding or day.
+- Select the school.
+- Tick completed items.
+- Display completion percentage.
+- Save progress where accounts or suitable local storage are used.
+- Print checklist.
+- Generate PDF.
+- Share checklist.
+- Display school-specific requirements.
+- Display reporting dates and orientation information.
+
+Allow administrators to upload school-specific prospectuses, uniforms, reporting instructions, rules and additional requirements.
+
+Include publication dates and academic-year versions. Archive older versions and warn users to confirm the latest official instructions.
+
+### 15. CANDIDATE MANAGEMENT
+
+Preserve and improve the existing candidate/student records module.
+
+Candidate information may include:
+
+- Candidate ID.
+- Full name.
+- Gender where legitimately required.
+- Date of birth where legitimately required.
+- Current school.
+- Region.
+- District.
+- Examination year.
+- Examination results.
+- Core subject grades.
+- Elective subject grades.
+- Preferred programme.
+- Preferred school.
+- Eligibility information.
+- Administrative notes.
+
+Functions:
+
+- Add candidates.
+- Edit candidates.
+- Search candidates.
+- Filter candidates.
+- Archive records.
+- Export authorised records to CSV.
+- Prevent duplicate records.
+- Validate data.
+- Control access according to user permissions.
+
+Candidate information is private. Never expose candidate records through public school profiles or public search results.
+
+Collect only information necessary for a legitimate educational purpose.
+
+### 16. SCHOOL SELECTION CHECKER
+
+Build a school selection guidance tool.
+
+Users should be able to enter relevant examination results and select:
+
+- Preferred programme.
+- Preferred school.
+- Preferred region.
+- Other selection preferences.
+
+The system should:
+
+- Compare results with verified eligibility rules.
+- Explain suitability.
+- Identify missing information.
+- Suggest possible alternatives.
+- Provide a printable guidance report.
+
+Allow administrators to update the rules.
+
+Do not invent CSSPS cut-off points, admission requirements or school eligibility thresholds.
+
+If official information is unavailable, clearly label the result as provisional guidance rather than an official admission decision.
+
+Never guarantee placement.
+
+### 17. SUBJECT COMBINATION CHECKER
+
+Provide a tool for exploring subject combinations.
+
+Functions:
+
+- Display subjects associated with programmes.
+- Identify approved combinations where verified.
+- Distinguish approved from recommended combinations.
+- Compare different combinations.
+- Explain subject requirements.
+- Show related careers and tertiary pathways.
+- Identify possible conflicts or missing requirements.
+
+Use verified curriculum and institutional information.
+
+### 18. CAREER PATHWAYS
+
+Create a career guidance module.
+
+For each career, provide:
+
+- Career description.
+- Relevant SHS programmes.
+- Relevant subjects.
+- Required skills.
+- Possible tertiary courses.
+- Further-study opportunities.
+- Related industries.
+- Potential employment areas.
+- Entrepreneurship opportunities.
+
+Explain that career pathways are guidance, not guarantees of admission or employment.
+
+### 19. HELP AND SUPPORT
+
+Create a professional Help & Support section.
+
+Use the following contact details exactly:
+
+Telephone: +233544660316
+
+WhatsApp: +233544660316
+
+Email: [megaprophetgyan@gmail.com](mailto\:megaprophetgyan@gmail.com)
+
+Provide:
+
+- Click-to-call.
+- Click-to-WhatsApp.
+- Click-to-email.
+- Frequently asked questions.
+- Support request form.
+- Technical problem reporting.
+- Incorrect information reporting.
+- Suggestions.
+- School information update requests.
+
+Create an administrative support dashboard for reviewing and responding to support requests.
+
+Do not publish private support messages.
+
+### 20. FREE PUBLIC ACCESS
+
+The application must remain free for ordinary students, parents, teachers and public users.
+
+Do not introduce:
+
+- Premium membership.
+- Paid subscriptions.
+- Subscription tiers.
+- Mandatory paid accounts for public educational information.
+
+The business model will rely primarily on advertising and sponsored educational promotions.
+
+### 21. ADVERTISING AND REVENUE GENERATION
+
+Build an advertising management system.
+
+Potential advertisers:
+
+- SHS schools.
+- Universities.
+- Accredited TVET institutions.
+- Educational publishers.
+- Bookshops.
+- Tutoring providers.
+- Computer and technology businesses.
+- Education-related organisations.
+- Other suitable education businesses.
+
+Advertising formats:
+
+- Sponsored school profiles.
+- Admission announcements.
+- School open-day promotions.
+- Educational banners.
+- Sponsored programme information.
+- Educational product promotions.
+- Advertiser listings.
+
+Potential placements:
+
+- Dashboard.
+- School directory.
+- Programme Guide.
+- STEM.
+- TVET.
+- Admission prospectus.
+- Career guidance.
+- Footer areas.
+
+All advertisements must be clearly labelled as advertisements or sponsored content.
+
+Advertisements must not obstruct normal application use.
+
+**Administrator advertising controls**
+
+Allow administrators to:
+
+- Create advertisements.
+- Edit advertisements.
+- Delete advertisements.
+- Upload banner images.
+- Enter advertiser details.
+- Enter advertisement titles and descriptions.
+- Add destination links.
+- Select advertisement categories.
+- Select placements.
+- Set start and end dates.
+- Record advertising fees.
+- Approve or reject advertisements.
+- Pause or expire campaigns.
+- View impressions and clicks.
+- Record payments.
+- Generate advertising reports.
+
+Create an Advertise With Us enquiry form.
+
+Create an advertising revenue dashboard with CSV and PDF export.
+
+**Payment readiness**
+
+Prepare secure integration architecture for suitable Ghanaian payment providers such as Hubtel, Paystack or Flutterwave, after confirming provider availability and merchant requirements.
+
+Use secure backend verification and payment webhooks.
+
+Do not fabricate payment confirmations.
+
+Do not store mobile-money PINs, card security codes or unnecessary payment credentials.
+
+Allow authorised manual payment recording where appropriate.
+
+**Advertising safety**
+
+- Do not sell student information.
+- Do not allow advertisers to access candidate records.
+- Do not target advertisements using sensitive personal data.
+- Do not serve inappropriate advertisements.
+- Do not use behavioural advertising to children.
+- Use privacy-conscious, contextual advertisements.
+- Obtain required consent for nonessential tracking.
+- Review and approve advertisements before publication.
+
+Start with direct, administrator-approved advertising rather than behavioural advertising networks.
+
+### 22. DATABASE AND BACKEND
+
+Build a reliable, persistent backend and database.
+
+The database should support:
+
+- Users.
+- Roles and permissions.
+- Schools.
+- School contacts.
+- School websites and social pages.
+- Candidates.
+- Programmes.
+- STEM information.
+- TVET information.
+- Subjects.
+- Subject combinations.
+- Eligibility rules.
+- Career pathways.
+- Tertiary courses.
+- Prospectuses.
+- Admission items.
+- Student checklists.
+- Uploaded documents.
+- Support requests.
+- Advertisers.
+- Advertisements.
+- Campaigns.
+- Impressions.
+- Clicks.
+- Payments.
+- Activity logs.
+- Application settings.
+
+Use appropriate relationships, constraints, indexes and validation.
+
+Use a persistent database. Do not use browser localStorage as the primary database for important application records.
+
+Ensure data survives application restarts, deployments and updates.
+
+### 23. IMPORTS, EXPORTS AND DOCUMENTS
+
+Provide CSV import and export for appropriate administrative records, including:
+
+- Schools.
+- School contacts.
+- Candidates.
+- Programmes.
+- STEM and TVET records.
+- Subjects.
+- Subject combinations.
+- Prospectus information.
+
+Validate imported information and report errors clearly.
+
+Support appropriate document and image uploads.
+
+Validate file type and size. Restrict uploads to authorised users.
+
+### 24. REPORTS AND ANALYTICS
+
+Create useful administrative reports for:
+
+- Schools.
+- Candidates.
+- Programmes.
+- STEM.
+- TVET.
+- School contacts.
+- Eligibility guidance.
+- Admission checklists.
+- Advertisements.
+- Advertising revenue.
+- User activity.
+
+Include appropriate filters, charts and summaries.
+
+Allow PDF and CSV exports where suitable.
+
+Reports must use actual stored data.
+
+### 25. APPLICATION SETTINGS
+
+Provide administrative controls for:
+
+- School information.
+- Programme information.
+- Subjects.
+- Prospectus content.
+- Admission requirements.
+- Career pathways.
+- Users.
+- Roles.
+- Advertisements.
+- Support requests.
+- Application settings.
+- Data backups.
+- Audit logs.
+
+Record important administrative activities.
+
+Provide secure backup and recovery procedures.
+
+### 26. MULTI-PLATFORM DISTRIBUTION
+
+Design SHS Guide for:
+
+1. Public website.
+2. Android application distributed through Google Play.
+3. iOS application distributed through Apple's App Store.
+4. Installable Progressive Web App.
+5. Future desktop distribution where practical.
+
+Use one reliable backend and database shared by the different application clients.
+
+Evaluate Flutter, React Native or Capacitor for mobile development according to the project's actual architecture and quality requirements.
+
+Do not assume that generating a website automatically produces a proper Android or iOS application.
+
+Do not rely on a low-quality WebView wrapper if it would compromise usability, performance or store approval.
+
+**Website requirements**
+
+- Responsive interface.
+- Secure HTTPS.
+- Appropriate domain.
+- Search-engine-friendly public pages.
+- Privacy and policy pages.
+- Accessible support information.
+
+**Progressive Web App requirements**
+
+- Web app manifest.
+- Appropriate icons.
+- Service worker.
+- Installability where supported.
+- Safe offline handling.
+- No unsafe caching of private candidate or account information.
+
+**Android requirements**
+
+- Proper Android application packaging.
+- Android App Bundle (AAB).
+- Current Google Play target API requirements at submission.
+- Store screenshots.
+- App description.
+- App icon.
+- Privacy policy.
+- Data Safety disclosures.
+- Content rating and age declaration.
+- Advertising declaration.
+- Account deletion functionality where required.
+
+**iOS requirements**
+
+- Appropriate iOS application architecture.
+- Bundle identifier.
+- App icon.
+- Screenshots.
+- App Store metadata.
+- Privacy disclosures.
+- Age rating.
+- App Review compliance.
+- TestFlight testing.
+- Account deletion functionality where required.
+
+Do not claim that an application has been published until the relevant store has approved and released it.
+
+### 27. SECURITY AND DATA PROTECTION
+
+Security must be built into the architecture from the beginning.
+
+Implement:
+
+- HTTPS everywhere.
+- Secure password hashing.
+- Secure authentication and sessions.
+- Role-based access control.
+- Backend authorisation.
+- Input validation.
+- Output encoding.
+- Protection against SQL injection.
+- Protection against cross-site scripting.
+- Appropriate CSRF protections.
+- Rate limiting.
+- Secure file uploads.
+- File type and size restrictions.
+- Malware scanning where available.
+- Encryption in transit.
+- Appropriate encryption at rest.
+- Secure secret management.
+- Audit logging.
+- Backup and recovery.
+- Dependency and vulnerability monitoring.
+- Security testing.
+
+Never expose database credentials, API keys, secret tokens or private configuration in frontend code or public repositories.
+
+Do not expose candidate or children's personal information.
+
+Minimise the personal data collected and define retention and deletion procedures.
+
+### 28. CHILD SAFETY AND PRIVACY
+
+The platform serves an educational audience that may include minors.
+
+Design for child safety and privacy from the beginning.
+
+Requirements:
+
+- Collect only necessary personal information.
+- Provide clear privacy information.
+- Apply appropriate guardian-consent procedures where legally required.
+- Restrict access to children's records.
+- Do not sell student information.
+- Do not profile children for advertising.
+- Do not use children's sensitive information for advertising.
+- Use age-appropriate advertisements.
+- Apply appropriate safeguarding and reporting procedures.
+- Provide secure account and data deletion processes.
+
+Declare the actual intended age groups to Google Play and Apple. Do not misrepresent the intended audience to avoid child-safety requirements.
+
+### 29. GHANA LEGAL AND REGULATORY COMPLIANCE
+
+Assess and prepare compliance with applicable Ghanaian laws, including:
+
+- Data Protection Act 2012 (Act 843).
+- Copyright Act 2005 (Act 690).
+- Electronic Transactions Act 2008 (Act 772), where applicable.
+- Cybersecurity Act 2020 (Act 1038), where applicable.
+- Other applicable consumer, advertising, education and business laws.
+
+Assess whether registration with the Data Protection Commission is required before processing personal data.
+
+Prepare appropriate privacy notices, consent arrangements, data-subject request procedures, retention schedules, processor agreements and breach-response procedures.
+
+Assess international data transfers and third-party service providers.
+
+Do not claim that legal compliance or regulatory registration has been completed until it has actually been verified.
+
+Recommend Ghanaian legal and data-protection professional review before public launch.
+
+### 30. COPYRIGHT AND INTELLECTUAL PROPERTY
+
+Protect the application's intellectual property.
+
+The company should obtain documented ownership or appropriate licences for:
+
+- Application source code.
+- Original logo.
+- Brand identity.
+- Original designs.
+- Database structures and original content.
+- Educational descriptions.
+- Original images and graphics.
+- Website content.
+
+Use properly licensed fonts, icons, images, libraries and software packages.
+
+Do not copy school logos, photographs, GES materials, third-party prospectuses or copyrighted documents without appropriate permission or legal authority.
+
+Use factual school information responsibly and provide references where appropriate.
+
+Link to official documents where reproducing them could create copyright problems.
+
+Do not falsely claim that SHS Guide is owned, approved or endorsed by GES, NaCCA, NaSIA, CTVET or another regulator.
+
+Maintain a record of third-party licences, permissions and copyright assignments.
+
+Prepare a trademark search and application plan for the SHS Guide name and logo.
+
+### 31. REQUIRED PUBLIC POLICIES
+
+Prepare the following pages before public launch:
+
+1. Privacy Policy.
+2. Terms and Conditions.
+3. Copyright and Intellectual Property Notice.
+4. Advertising Policy.
+5. Acceptable Use Policy.
+6. Student and Child Safety Policy.
+7. Data Retention and Deletion Policy.
+8. School Selection and Admission Disclaimer.
+9. Contact and Complaints Policy.
+
+Provide accessible links in the website and application.
+
+Make sure policies accurately describe the actual application's features and data practices.
+
+Do not use generic policy text that contradicts how the application works.
+
+### 32. SCHOOL AND ADMISSION INFORMATION DISCLAIMERS
+
+SHS Guide is an independent educational guidance platform.
+
+It must not present itself as the official admission authority.
+
+Clearly explain that:
+
+- Admission requirements may change.
+- School information should be verified with the relevant school.
+- Official placement decisions are made through the appropriate authorities.
+- Programme availability can change.
+- Subject combinations must be checked against current official requirements.
+- Selection tools provide guidance, not guaranteed admission.
+- Users should consult current official prospectuses and school instructions.
+
+Display the date information was last verified where practical.
+
+### 33. TESTING AND QUALITY ASSURANCE
+
+Test the complete application before release.
+
+Test:
+
+- Login and logout.
+- Password reset.
+- User roles and permissions.
+- School creation and editing.
+- School search and filtering.
+- School contacts.
+- Programme management.
+- STEM and TVET sections.
+- Prospectus management.
+- Admission checklists.
+- Candidate records.
+- School Selection Checker.
+- Subject Combination Checker.
+- Career Pathways.
+- Help and Support.
+- Advertising creation and management.
+- Payment recording.
+- Reports.
+- CSV imports and exports.
+- PDF generation.
+- File uploads.
+- Database persistence.
+- Mobile responsiveness.
+- Browser compatibility.
+- Security controls.
+- Backup and restoration.
+
+Test with realistic sample data.
+
+Do not use real student personal information as test data unless properly authorised and protected.
+
+Fix errors before production deployment.
+
+### 34. DEPLOYMENT AND PRODUCTION READINESS
+
+Prepare the application for secure production deployment.
+
+Requirements:
+
+- Production build.
+- Production database.
+- Secure environment variables.
+- HTTPS.
+- Domain configuration.
+- Secure administrator account.
+- Backup configuration.
+- Error monitoring.
+- Logging.
+- Recovery procedures.
+- Database migration procedures.
+- Deployment documentation.
+
+Never expose secrets in the source repository.
+
+Do not invent a live deployment URL.
+
+Clearly distinguish between local development, testing, staging and production.
+
+### 35. FINAL DELIVERY
+
+When development is complete, provide:
+
+1. Complete working source code.
+2. Complete project ZIP.
+3. Database schema and migrations.
+4. Installation instructions.
+5. Environment configuration instructions.
+6. Administrator setup instructions.
+7. User guide.
+8. Deployment guide.
+9. Backup and recovery guide.
+10. Security and privacy documentation.
+11. Testing report.
+12. List of incomplete features or external approvals still required.
+
+Where possible, provide a simple method for updating the application without requiring the user to manually edit complex code.
+
+### 36. DEVELOPMENT WORKFLOW AND COMMUNICATION
+
+The user is not an advanced software developer.
+
+Therefore:
+
+- Perform as much development work as possible automatically.
+- Avoid unnecessary manual coding instructions.
+- Explain technical decisions in plain language.
+- Do not ask the user to perform complicated tasks that the development environment can perform automatically.
+- Give clear instructions when user action is genuinely necessary.
+- Do not overwhelm the user with multiple technical steps at once.
+- Preserve working features.
+- Back up before major changes.
+- Test each development stage.
+- Explain what has been completed and what remains.
+
+If something cannot be done in the current environment, explain the limitation honestly and provide the simplest practical route.
+
+### 37. FINAL NON-NEGOTIABLE REQUIREMENTS
+
+SHS Guide must be:
+
+- A real functional educational application.
+- Reliable.
+- Secure.
+- Mobile-friendly.
+- Responsive.
+- Easy to use.
+- Suitable for Ghanaian educational needs.
+- Free for ordinary public users.
+- Supported by advertising and sponsored educational promotions.
+- Designed for website, Android and iOS distribution.
+- Prepared for future growth.
+- Built with privacy and child safety in mind.
+- Respectful of copyright and intellectual property.
+- Administratively manageable.
+- Supported by a persistent database.
+- Properly tested before public release.
+
+Do not sacrifice security, data integrity or functionality for appearance.
+
+Do not replace existing working features unnecessarily.
+
+Do not invent educational or regulatory information.
+
+Do not claim that external registrations, licences, payments, deployments or app-store approvals have been completed unless they have actually been completed and verified.
+
+## FINAL DEVELOPMENT COMMAND
+
+Begin by inspecting the existing project and identifying its current architecture, working features, errors and missing components.
+
+Then present a concise development assessment and a staged implementation plan.
+
+Proceed to implement the application in controlled stages, preserving the existing project and its data.
+
+Build and test the frontend, backend, database and administrative functionality.
+
+Prepare the application for secure production deployment and multi-platform distribution.
+
+The final objective is to deliver a complete, professional and dependable educational platform under the name **SHS&#x20;**
