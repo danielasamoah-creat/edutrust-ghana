@@ -2,6 +2,7 @@ import React, {useEffect, useState} from 'react';
 import {BookOpen, Briefcase, Microscope, Wrench, type LucideIcon} from 'lucide-react';
 import type {CareerPathway, Programme, StemTopic, TvetField} from '../types';
 import {AdBanner} from './AdBanner';
+import {apiFetch} from '../utils/apiConfig';
 
 interface LearningModuleProps {
   initialTab?: 'programmes' | 'stem' | 'tvet' | 'careers';
@@ -28,7 +29,7 @@ export const LearningModule: React.FC<LearningModuleProps> = ({
   }, [initialTab]);
 
   useEffect(() => {
-    fetch('/api/public/stem')
+    apiFetch('/api/public/stem')
       .then((r) => r.json())
       .then((d) => {
         const list: StemTopic[] = d.topics || [];
@@ -37,7 +38,7 @@ export const LearningModule: React.FC<LearningModuleProps> = ({
       })
       .catch(() => {});
 
-    fetch('/api/public/tvet')
+    apiFetch('/api/public/tvet')
       .then((r) => r.json())
       .then((d) => {
         const list: TvetField[] = d.fields || [];
@@ -46,7 +47,7 @@ export const LearningModule: React.FC<LearningModuleProps> = ({
       })
       .catch(() => {});
 
-    fetch('/api/public/careers')
+    apiFetch('/api/public/careers')
       .then((r) => r.json())
       .then((d) => {
         const list: CareerPathway[] = d.careers || [];

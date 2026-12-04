@@ -42,6 +42,13 @@ import {
   type LearningResource,
 } from '../types';
 import {sanitizeExternalUrl} from '../utils/url';
+import {apiFetch, apiUrl} from '../utils/apiConfig';
+import {
+  downloadPublicFile,
+  isNativePlatform,
+  openExternalUrl,
+  pushBackInterceptor,
+} from '../utils/nativeBridge';
 import {AdBanner} from './AdBanner';
 
 const SAVED_LEARNING_KEY = 'edutrust_saved_learning_v1';
@@ -242,7 +249,7 @@ export const LearningCentreModule: React.FC<LearningCentreModuleProps> = ({
       if (sortOrder !== 'default') params.set('sort', sortOrder);
       if (searchQuery.trim()) params.set('q', searchQuery.trim());
 
-      const res = await fetch(`/api/public/learning-resources?${params.toString()}`);
+      const res = await apiFetch(`/api/public/learning-resources?${params.toString()}`);
       if (res.ok) {
         const d = await res.json();
         const list: LearningResource[] = Array.isArray(d.resources) ? d.resources : [];
@@ -303,7 +310,7 @@ export const LearningCentreModule: React.FC<LearningCentreModuleProps> = ({
   // Ensure allCatalogue is populated once on mount even if deep filters get applied quickly
   useEffect(() => {
     if (allCatalogue.length > 0) return;
-    fetch('/api/public/learning-resources')
+    apiFetch('/api/public/learning-resources')
       .then((r) => (r.ok ? r.json() : null))
       .then((d) => {
         if (d?.resources) setAllCatalogue(d.resources);
@@ -324,7 +331,14 @@ export const LearningCentreModule: React.FC<LearningCentreModuleProps> = ({
       if (e.key === 'Escape') setActiveResource(null);
     };
     window.addEventListener('keydown', onKeyDown);
-    return () => window.removeEventListener('keydown', onKeyDown);
+    const removeBack = pushBackInterceptor(() => {
+      setActiveResource(null);
+      return true;
+    });
+    return () => {
+      window.removeEventListener('keydown', onKeyDown);
+      removeBack();
+    };
   }, [activeResource]);
 
   const activeFilterCount = useMemo(() => {
@@ -378,7 +392,7 @@ export const LearningCentreModule: React.FC<LearningCentreModuleProps> = ({
 
   const recordResourceEvent = useCallback((resourceId: number, action: 'preview' | 'external') => {
     setRecentHistoryIds((prev) => [resourceId, ...prev.filter((id) => id !== resourceId)].slice(0, 10));
-    fetch(`/api/public/learning-resources/${resourceId}/track`, {
+    apiFetch(`/api/public/learning-resources/${resourceId}/track`, {
       method: 'POST',
       headers: {'Content-Type': 'application/json'},
       body: JSON.stringify({action}),
@@ -467,7 +481,7 @@ export const LearningCentreModule: React.FC<LearningCentreModuleProps> = ({
     if (rawUrl && /^https?:\/\//i.test(rawUrl)) {
       return rawUrl;
     }
-    return `/api/public/learning-resources/${resource.id}/file?target=${target}&disposition=${disposition}`;
+    return apiUrl(`/api/public/learning-resources/${resource.id}/file?target=${target}&disposition=${disposition}`);
   };
 
   // Recommended learning materials derived strictly from existing database records & real user signals
@@ -1387,7 +1401,7 @@ export const LearningCentreModule: React.FC<LearningCentreModuleProps> = ({
           onClick={() => setActiveResource(null)}
         >
           <div
-            className="flex max-h-[94dvh] w-full max-w-4xl flex-col overflow-hidden rounded-t-2xl sm:rounded-2xl border border-slate-200 bg-white shadow-2xl"
+            className="flex max-h-[92dvh] w-full max-w-4xl flex-col overflow-hidden rounded-t-2xl sm:rounded-2xl border border-slate-200 bg-white pb-[env(safe-area-inset-bottom,0px)] shadow-2xl"
             onClick={(e) => e.stopPropagation()}
           >
             {/* Ghana Heritage Trim */}
@@ -1535,6 +1549,12 @@ export const LearningCentreModule: React.FC<LearningCentreModuleProps> = ({
                       href={getPdfEndpoint(activeResource, modalTab, 'inline')}
                       target="_blank"
                       rel="noopener noreferrer"
+                      onClick={(e) => {
+                        if (isNativePlatform()) {
+                          e.preventDefault();
+                          void openExternalUrl(getPdfEndpoint(activeResource, modalTab, 'inline'));
+                        }
+                      }}
                       className="inline-flex min-h-[36px] items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs font-semibold text-[#0F172A] hover:border-[#2B40B6]"
                     >
                       <ExternalLink className="h-3.5 w-3.5 text-[#2B40B6]" /> Open Full PDF
@@ -1542,6 +1562,15 @@ export const LearningCentreModule: React.FC<LearningCentreModuleProps> = ({
                     <a
                       href={getPdfEndpoint(activeResource, modalTab, 'attachment')}
                       download
+                      onClick={(e) => {
+                        if (isNativePlatform()) {
+                          e.preventDefault();
+                          void downloadPublicFile(
+                            getPdfEndpoint(activeResource, modalTab, 'attachment'),
+                            `${activeResource.title || 'resource'}.pdf`
+                          );
+                        }
+                      }}
                       className="inline-flex min-h-[36px] items-center gap-1.5 rounded-lg bg-[#0B0B60] px-3 py-1.5 text-xs font-semibold text-white hover:bg-[#2B40B6]"
                     >
                       <Download className="h-3.5 w-3.5 text-[#F2D06B]" /> Download

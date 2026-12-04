@@ -40,6 +40,8 @@ import {
   type School,
 } from '../types';
 import {sanitizeExternalUrl} from '../utils/url';
+import {apiFetch, apiUrl} from '../utils/apiConfig';
+import {authDownload} from '../utils/authSession';
 import {AdBanner} from './AdBanner';
 import {SchoolComparisonCentre} from './SchoolComparisonCentre';
 import {SchoolProfileModal, type SchoolProfilePayload} from './SchoolProfileModal';
@@ -327,8 +329,8 @@ export const SchoolsModule: React.FC<SchoolsModuleProps> = ({
   const fetchCoverageMetadata = useCallback(async () => {
     try {
       const [catRes, covRes] = await Promise.all([
-        fetch('/api/public/institution-categories'),
-        fetch('/api/public/directory-coverage'),
+        apiFetch('/api/public/institution-categories'),
+        apiFetch('/api/public/directory-coverage'),
       ]);
       if (catRes.ok) {
         const d = await catRes.json();
@@ -378,7 +380,7 @@ export const SchoolsModule: React.FC<SchoolsModuleProps> = ({
       if (featuredOnly) params.set('featured', '1');
       if (sortOrder !== 'default') params.set('sort', sortOrder);
 
-      const res = await fetch(`/api/public/schools?${params.toString()}`);
+      const res = await apiFetch(`/api/public/schools?${params.toString()}`);
       if (res.ok) {
         const d = await res.json();
         setSchools(Array.isArray(d.schools) ? d.schools : []);
@@ -535,7 +537,7 @@ export const SchoolsModule: React.FC<SchoolsModuleProps> = ({
   const openProfile = useCallback(async (id: number) => {
     setProfileError('');
     try {
-      const res = await fetch(`/api/public/schools/${id}`);
+      const res = await apiFetch(`/api/public/schools/${id}`);
       if (res.ok) {
         const data = await res.json();
         setSelectedSchool(data);
@@ -582,7 +584,7 @@ export const SchoolsModule: React.FC<SchoolsModuleProps> = ({
     setSubmitting(true);
     setSubmitStatus(null);
     try {
-      const res = await fetch('/api/public/institution-submissions', {
+      const res = await apiFetch('/api/public/institution-submissions', {
         method: 'POST',
         headers: {'Content-Type': 'application/json'},
         body: JSON.stringify(submitForm),
@@ -725,13 +727,16 @@ export const SchoolsModule: React.FC<SchoolsModuleProps> = ({
               </button>
 
               {user && user.role !== 'counsellor' && user.role !== 'public_user' && (
-                <a
-                  href="/api/admin/export/schools.csv"
-                  className="inline-flex min-h-[40px] items-center gap-1.5 rounded-lg border border-white/25 bg-white/10 px-3.5 py-2 text-xs font-semibold text-white hover:bg-white/20 whitespace-nowrap shrink-0"
+                <button
+                  type="button"
+                  onClick={() => {
+                    void authDownload('/api/admin/export/schools.csv', 'edutrust-ghana-institutions.csv');
+                  }}
+                  className="inline-flex min-h-[40px] items-center gap-1.5 rounded-lg border border-white/25 bg-white/10 px-3.5 py-2 text-xs font-semibold text-white hover:bg-white/20 whitespace-nowrap shrink-0 cursor-pointer"
                 >
                   <Download className="h-3.5 w-3.5 text-[#F2D06B]" />
                   <span>Export CSV</span>
-                </a>
+                </button>
               )}
             </div>
           </div>
@@ -1160,7 +1165,16 @@ export const SchoolsModule: React.FC<SchoolsModuleProps> = ({
             </div>
           </section>
 
-          <AdBanner placement="School Directory" onNavigateSection={onNavigateSection} />
+          <AdBanner
+            placement={
+              directorySection === 'STEM'
+                ? 'STEM'
+                : directorySection === 'TVET'
+                  ? 'TVET'
+                  : 'School Directory'
+            }
+            onNavigateSection={onNavigateSection}
+          />
 
           {/* Institution Cards Grid */}
           {loading ? (
@@ -1283,7 +1297,7 @@ export const SchoolsModule: React.FC<SchoolsModuleProps> = ({
                         <div className="flex items-start gap-3">
                           {showLogoImg ? (
                             <img
-                              src={logoUrl!}
+                              src={apiUrl(logoUrl!)}
                               alt={`${school.name} logo`}
                               referrerPolicy="no-referrer"
                               onError={() => setFailedLogos((prev) => ({...prev, [school.id]: true}))}

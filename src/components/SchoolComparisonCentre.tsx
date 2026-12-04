@@ -33,6 +33,7 @@ import {
   type School,
 } from '../types';
 import {sanitizeExternalUrl} from '../utils/url';
+import {apiFetch, apiUrl} from '../utils/apiConfig';
 
 export interface ComparedSchoolDetail extends Omit<School, 'programmes'> {
   programmes?: Array<{
@@ -157,7 +158,7 @@ export const SchoolComparisonCentre: React.FC<SchoolComparisonCentreProps> = ({
     setCompareLoading(true);
     setCompareError('');
     try {
-      const res = await fetch(`/api/public/schools/compare?ids=${ids.join(',')}`);
+      const res = await apiFetch(`/api/public/schools/compare?ids=${ids.join(',')}`);
       if (!res.ok) {
         setCompareError('Unable to load comparison details right now.');
         return;
@@ -194,7 +195,7 @@ export const SchoolComparisonCentre: React.FC<SchoolComparisonCentreProps> = ({
       if (pickerInstCategory !== 'All') params.set('institution_category', pickerInstCategory);
       if (pickerGesCategory !== 'All') params.set('category', pickerGesCategory);
 
-      const res = await fetch(`/api/public/schools?${params.toString()}`);
+      const res = await apiFetch(`/api/public/schools?${params.toString()}`);
       if (res.ok) {
         const d = await res.json();
         setPickerSchools(Array.isArray(d.schools) ? d.schools : []);
@@ -461,7 +462,7 @@ export const SchoolComparisonCentre: React.FC<SchoolComparisonCentreProps> = ({
                     <div className="mt-2 flex items-start gap-2.5">
                       {logoUrl && (
                         <img
-                          src={logoUrl}
+                          src={apiUrl(logoUrl)}
                           alt={`${school.name} logo`}
                           className="h-9 w-9 shrink-0 rounded-lg border border-[#E0E0E1] bg-white object-contain p-0.5"
                         />
@@ -1002,7 +1003,7 @@ export const SchoolComparisonCentre: React.FC<SchoolComparisonCentreProps> = ({
                                   <div className="flex flex-wrap items-center gap-3 pt-0.5">
                                     {safePdf && (
                                       <a
-                                        href={safePdf}
+                                        href={apiUrl(safePdf)}
                                         target="_blank"
                                         rel="noopener noreferrer"
                                         className="inline-flex items-center gap-1 font-semibold text-[#2B40B6] underline"
@@ -1075,7 +1076,7 @@ export const SchoolComparisonCentre: React.FC<SchoolComparisonCentreProps> = ({
                         <div className="flex items-start gap-2.5">
                           {logoUrl && (
                             <img
-                              src={logoUrl}
+                              src={apiUrl(logoUrl)}
                               alt={`${s.name} logo`}
                               className="h-10 w-10 shrink-0 rounded-lg border border-[#E0E0E1] bg-white object-contain p-0.5"
                             />
@@ -1398,7 +1399,7 @@ export const SchoolComparisonCentre: React.FC<SchoolComparisonCentreProps> = ({
                               <div className="flex flex-wrap items-center gap-2 pt-1">
                                 {safePdf && (
                                   <a
-                                    href={safePdf}
+                                    href={apiUrl(safePdf)}
                                     target="_blank"
                                     rel="noopener noreferrer"
                                     className="inline-flex items-center gap-1 rounded bg-[#2B40B6] px-2.5 py-1 text-[11px] font-semibold text-white hover:bg-[#0B0B60]"

@@ -27,6 +27,7 @@ import {
 } from 'lucide-react';
 import type {DirectorySection, PlatformAnnouncement, Programme, School} from '../types';
 import {sanitizeExternalUrl} from '../utils/url';
+import {apiFetch} from '../utils/apiConfig';
 import {AdBanner} from './AdBanner';
 import {PWAInstallButton} from './PWAInstallButton';
 import type {SearchNavigateOptions} from './AppShell';
@@ -134,7 +135,7 @@ export const HomeSection: React.FC<HomeSectionProps> = ({
       if (previewRegion !== 'All') params.set('region', previewRegion);
       if (previewBoarding !== 'All') params.set('boarding_status', previewBoarding);
 
-      const res = await fetch(`/api/public/schools?${params.toString()}`);
+      const res = await apiFetch(`/api/public/schools?${params.toString()}`);
       if (res.ok) {
         const data = await res.json();
         setPreviewSchools(Array.isArray(data.schools) ? data.schools : []);
@@ -357,7 +358,11 @@ export const HomeSection: React.FC<HomeSectionProps> = ({
               />
             ) : (
               <div className="flex h-full w-full flex-col items-center justify-center p-8 text-center">
-                <GraduationCap className="h-12 w-12 text-[#F2D06B]" />
+                <img
+                  src="/assets/aistudio/WhatsApp_Image_2026-12-02_at_1.20.00_PM_48ae48d9.jpeg"
+                  alt="EduTrust Ghana"
+                  className="h-24 w-24 rounded-2xl border border-[#D4AF37]/70 bg-white p-1.5 object-contain shadow-md"
+                />
                 <div className="mt-3 font-display text-lg font-bold text-white">EduTrust Ghana</div>
                 <div className="mt-1 text-xs text-slate-200">
                   Discover. Learn. Choose. Succeed.

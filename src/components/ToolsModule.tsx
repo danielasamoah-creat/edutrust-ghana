@@ -2,6 +2,8 @@ import React, {useEffect, useMemo, useState} from 'react';
 import {AlertTriangle, CheckCircle2, Compass, FileDown, Printer, SlidersHorizontal} from 'lucide-react';
 import {jsPDF} from 'jspdf';
 import type {Programme, School, Subject, SubjectCombination} from '../types';
+import {apiFetch} from '../utils/apiConfig';
+import {saveJsPdfDocument} from '../utils/nativeBridge';
 
 interface ToolsModuleProps {
   initialToolTab?: 'selection' | 'combinations';
@@ -92,7 +94,7 @@ export const ToolsModule: React.FC<ToolsModuleProps> = ({
     setCheckingSelection(true);
     setToolError('');
     try {
-      const res = await fetch('/api/public/selection-check', {
+      const res = await apiFetch('/api/public/selection-check', {
         method: 'POST',
         headers: {'Content-Type': 'application/json'},
         body: JSON.stringify({
@@ -131,7 +133,7 @@ export const ToolsModule: React.FC<ToolsModuleProps> = ({
   const runComboCheck = async () => {
     setToolError('');
     try {
-      const res = await fetch('/api/public/combination-check', {
+      const res = await apiFetch('/api/public/combination-check', {
         method: 'POST',
         headers: {'Content-Type': 'application/json'},
         body: JSON.stringify({
@@ -179,7 +181,7 @@ export const ToolsModule: React.FC<ToolsModuleProps> = ({
     doc.setFontSize(9);
     const disc = doc.splitTextToSize(selectionResult.disclaimer, 180);
     doc.text(disc, 14, y);
-    doc.save('edutrust-ghana-selection-report.pdf');
+    void saveJsPdfDocument(doc, 'edutrust-ghana-selection-report.pdf');
   };
 
   return (

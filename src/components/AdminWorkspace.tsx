@@ -63,14 +63,20 @@ import {
   type PolicyItem,
   type Programme,
   type ProspectusRecord,
+  SUPPORT_FAQ_CATEGORIES,
+  SUPPORT_TICKET_CATEGORIES,
   type School,
   type SchoolCategory,
   type StemClassification,
+  type SupportFaq,
   type SupportInfo,
+  type SupportTicket,
   type VerificationStatus,
 } from '../types';
 import {sanitizeExternalUrl} from '../utils/url';
+import {apiUrl} from '../utils/apiConfig';
 import {authDownload, authFetch, setSessionToken} from '../utils/authSession';
+import {saveJsPdfDocument, saveOrShareBlob} from '../utils/nativeBridge';
 import {CounsellorWorkspace} from './CounsellorWorkspace';
 
 const AD_PLACEMENT_OPTIONS: Array<{value: string; label: string; hint: string}> = [
@@ -416,6 +422,8 @@ const AdminStaffConsole: React.FC<AdminWorkspaceProps> = ({
     official_source_url: string;
     registration_window: string;
     registration_guidance: string;
+    issuing_authority: string;
+    published_at: string;
     source_attribution: string;
     papers_text: string;
   } | null>(null);
@@ -537,6 +545,7 @@ const AdminStaffConsole: React.FC<AdminWorkspaceProps> = ({
     level_tag: string;
     education_level: string;
     exam_type: string;
+    resource_year: string;
     summary: string;
     content_body: string;
     resource_type: LearningResource['resource_type'];
@@ -557,6 +566,7 @@ const AdminStaffConsole: React.FC<AdminWorkspaceProps> = ({
     level_tag: 'JHS & SHS',
     education_level: 'JHS & SHS',
     exam_type: 'General',
+    resource_year: '',
     summary: '',
     content_body: '',
     resource_type: 'Article' as LearningResource['resource_type'],
@@ -671,6 +681,7 @@ const AdminStaffConsole: React.FC<AdminWorkspaceProps> = ({
     payments: Array<Record<string, unknown>>;
     summary?: {
       totalAds: number;
+      archivedCount?: number;
       activeCount: number;
       scheduledCount: number;
       pendingCount: number;
@@ -684,6 +695,16 @@ const AdminStaffConsole: React.FC<AdminWorkspaceProps> = ({
       recordedRevenueGhs: number;
       recordedPaymentsCount: number;
       pendingPaymentsGhs: number;
+    };
+    testSummary?: {
+      testAdsCount: number;
+      testArchivedCount: number;
+      testTrackedImpressions: number;
+      testTrackedClicks: number;
+      testSeededImpressions: number;
+      testSeededClicks: number;
+      testPaymentsCount: number;
+      testPaymentsGhs: number;
     };
     placementBreakdown?: Array<{
       placement: string;
@@ -702,7 +723,7 @@ const AdminStaffConsole: React.FC<AdminWorkspaceProps> = ({
   const [adsLoading, setAdsLoading] = useState(false);
   const [adsError, setAdsError] = useState<string | null>(null);
   const [adStatusFilter, setAdStatusFilter] = useState<
-    'All' | 'Active' | 'Pending' | 'Paused' | 'Expired' | 'Rejected' | 'Sponsored'
+    'All' | 'Active' | 'Pending' | 'Paused' | 'Expired' | 'Rejected' | 'Sponsored' | 'Archived'
   >('All');
   const [adPlacementFilter, setAdPlacementFilter] = useState('All');
   const [adSearch, setAdSearch] = useState('');
@@ -740,6 +761,7 @@ const AdminStaffConsole: React.FC<AdminWorkspaceProps> = ({
     end_date: `${new Date().getFullYear() + 1}-12-31`,
     fee_ghs: '500',
     approval_status: 'Approved',
+    is_test_data: false,
   });
   const [newPay, setNewPay] = useState({
     advertisement_id: '',
@@ -748,7 +770,7 @@ const AdminStaffConsole: React.FC<AdminWorkspaceProps> = ({
     amount_ghs: '',
     notes: '',
   });
-  const [confirmDeleteAdId, setConfirmDeleteAdId] = useState<number | null>(null);
+  const [confirmArchiveAdId, setConfirmArchiveAdId] = useState<number | null>(null);
   const [editingAd, setEditingAd] = useState<{
     id: number;
     advertiser_id: string;
@@ -765,6 +787,7 @@ const AdminStaffConsole: React.FC<AdminWorkspaceProps> = ({
     end_date: string;
     fee_ghs: string;
     approval_status: string;
+    is_test_data: boolean;
   } | null>(null);
   const [verifyingOppId, setVerifyingOppId] = useState<number | null>(null);
   const [verifyOppResult, setVerifyOppResult] = useState<{
@@ -783,6 +806,7 @@ const AdminStaffConsole: React.FC<AdminWorkspaceProps> = ({
     action_target: '',
     external_url: '',
     source_attribution: 'EduTrust Ghana Editorial Notice',
+    published_at: new Date().toISOString().slice(0, 10),
     is_published: 1,
   });
   const [editingAnnouncement, setEditingAnnouncement] = useState<PlatformAnnouncement | null>(null);
@@ -806,10 +830,27 @@ const AdminStaffConsole: React.FC<AdminWorkspaceProps> = ({
   const [savingExamSettings, setSavingExamSettings] = useState(false);
   const [savingPolicies, setSavingPolicies] = useState(false);
 
-  // Support state
-  const [tickets, setTickets] = useState<Array<Record<string, unknown>>>([]);
+  // Support, Complaints & FAQs state
+  const [supportSubTab, setSupportSubTab] = useState<'tickets' | 'faqs'>('tickets');
+  const [tickets, setTickets] = useState<SupportTicket[]>([]);
+  const [staffAssignees, setStaffAssignees] = useState<Array<{id: number; full_name: string; email: string; role: string}>>([]);
+  const [ticketFilterView, setTicketFilterView] = useState<'all' | 'complaints'>('all');
+  const [ticketFilterStatus, setTicketFilterStatus] = useState('All');
+  const [ticketSearch, setTicketSearch] = useState('');
   const [ticketReplies, setTicketReplies] = useState<Record<number, string>>({});
   const [ticketStatuses, setTicketStatuses] = useState<Record<number, string>>({});
+  const [ticketAssignees, setTicketAssignees] = useState<Record<number, string>>({});
+  const [ticketPriorities, setTicketPriorities] = useState<Record<number, string>>({});
+  const [faqsList, setFaqsList] = useState<SupportFaq[]>([]);
+  const [newFaq, setNewFaq] = useState({
+    category: 'Student Support',
+    question: '',
+    answer: '',
+    sort_order: 15,
+    is_featured: false,
+    is_published: true,
+  });
+  const [editingFaq, setEditingFaq] = useState<SupportFaq | null>(null);
 
   // Users & Settings state
   const [usersList, setUsersList] = useState<Array<Record<string, unknown>>>([]);
@@ -955,6 +996,7 @@ const AdminStaffConsole: React.FC<AdminWorkspaceProps> = ({
         enquiries: Array.isArray(parsed.enquiries) ? (parsed.enquiries as Array<Record<string, unknown>>) : [],
         payments: Array.isArray(parsed.payments) ? (parsed.payments as Array<Record<string, unknown>>) : [],
         summary: parsed.summary as NonNullable<typeof adData>['summary'],
+        testSummary: parsed.testSummary as NonNullable<typeof adData>['testSummary'],
         placementBreakdown: Array.isArray(parsed.placementBreakdown)
           ? (parsed.placementBreakdown as NonNullable<typeof adData>['placementBreakdown'])
           : [],
@@ -970,10 +1012,15 @@ const AdminStaffConsole: React.FC<AdminWorkspaceProps> = ({
   const loadSupport = useCallback(async () => {
     if (!isAdmin) return;
     try {
-      const res = await authFetch('/api/admin/support');
-      if (res.ok) {
-        const d = await res.json();
+      const [supRes, faqRes] = await Promise.all([authFetch('/api/admin/support'), authFetch('/api/admin/faqs')]);
+      if (supRes.ok) {
+        const d = await supRes.json();
         setTickets(d.tickets || []);
+        setStaffAssignees(d.staffAssignees || []);
+      }
+      if (faqRes.ok) {
+        const fd = await faqRes.json();
+        setFaqsList(fd.faqs || []);
       }
     } catch {
       // ignore
@@ -1127,7 +1174,13 @@ const AdminStaffConsole: React.FC<AdminWorkspaceProps> = ({
       loadCandidates();
       loadCurriculum();
     }
-    if (tab === 'ads') loadAds();
+    if (tab === 'ads') {
+      loadAds();
+    } else {
+      setEditingAd(null);
+      setEditingAdvertiser(null);
+      setConfirmArchiveAdId(null);
+    }
     if (tab === 'support') loadSupport();
     if (tab === 'reports') loadReportsData();
     if (tab === 'settings') loadUsersAndSettings();
@@ -1735,7 +1788,7 @@ const AdminStaffConsole: React.FC<AdminWorkspaceProps> = ({
       180
     );
     doc.text(disc, 14, y);
-    doc.save(`edutrust-ghana-candidate-${String(c.candidate_code || c.id)}.pdf`);
+    void saveJsPdfDocument(doc, `edutrust-ghana-candidate-${String(c.candidate_code || c.id)}.pdf`);
   };
 
   const handleRegisterAdvertiser = async (e: React.FormEvent) => {
@@ -1778,6 +1831,48 @@ const AdminStaffConsole: React.FC<AdminWorkspaceProps> = ({
     } catch {
       flash(false, 'Network error updating advertiser.');
     }
+  };
+
+  const openCampaignEditModal = (campaignRow: Record<string, unknown>) => {
+    const campaignId = Number(campaignRow.id);
+    if (!Number.isInteger(campaignId) || campaignId <= 0) return;
+    setEditingAdvertiser(null);
+    setConfirmArchiveAdId(null);
+    setEditingAd({
+      id: campaignId,
+      advertiser_id: campaignRow.advertiser_id ? String(campaignRow.advertiser_id) : '',
+      advertiser_name: String(campaignRow.advertiser_name || ''),
+      title: String(campaignRow.title || ''),
+      description: String(campaignRow.description || ''),
+      format: String(campaignRow.format || 'Educational Banner'),
+      category: String(campaignRow.category || 'Education'),
+      placements: extractAdPlacements(campaignRow),
+      destination_url: String(campaignRow.destination_url || 'https://'),
+      banner_url: String(campaignRow.banner_url || ''),
+      school_id: campaignRow.school_id ? String(campaignRow.school_id) : '',
+      start_date: String(campaignRow.start_date || new Date().toISOString().slice(0, 10)),
+      end_date: String(campaignRow.end_date || `${new Date().getFullYear() + 1}-12-31`),
+      fee_ghs: String(campaignRow.fee_ghs ?? '0'),
+      approval_status: String(campaignRow.approval_status || 'Pending'),
+      is_test_data: Number(campaignRow.is_test_data || 0) === 1,
+    });
+  };
+
+  const openAdvertiserEditModal = (advRow: Record<string, unknown>) => {
+    const advId = Number(advRow.id);
+    if (!Number.isInteger(advId) || advId <= 0) return;
+    setEditingAd(null);
+    setConfirmArchiveAdId(null);
+    setEditingAdvertiser({
+      id: advId,
+      organization_name: String(advRow.organization_name || ''),
+      category: String(advRow.category || 'SHS / School'),
+      contact_name: String(advRow.contact_name || ''),
+      contact_email: String(advRow.contact_email || ''),
+      contact_phone: String(advRow.contact_phone || ''),
+      website: String(advRow.website || ''),
+      is_verified: Number(advRow.is_verified) === 1,
+    });
   };
 
   const handleSaveAdvertiserEdit = async (e: React.FormEvent) => {
@@ -1827,12 +1922,20 @@ const AdminStaffConsole: React.FC<AdminWorkspaceProps> = ({
     if (dedupedPlacements.length === 0) {
       return flash(false, 'Please select at least one website placement for this campaign.');
     }
+    const safeDest = sanitizeExternalUrl(newAd.destination_url, true);
+    if (!safeDest) {
+      return flash(
+        false,
+        'Destination URL must be a valid https://, http://, or internal #section link (e.g. #prospectus, #stem, #tvet).'
+      );
+    }
     try {
       const res = await authFetch('/api/admin/ads', {
         method: 'POST',
         headers: {'Content-Type': 'application/json'},
         body: JSON.stringify({
           ...newAd,
+          destination_url: safeDest,
           placement: dedupedPlacements[0],
           placements: dedupedPlacements,
         }),
@@ -1855,6 +1958,7 @@ const AdminStaffConsole: React.FC<AdminWorkspaceProps> = ({
         end_date: `${new Date().getFullYear() + 1}-12-31`,
         fee_ghs: '500',
         approval_status: 'Approved',
+        is_test_data: false,
       });
       loadAds();
       loadDashboard();
@@ -1899,6 +2003,8 @@ const AdminStaffConsole: React.FC<AdminWorkspaceProps> = ({
       }
     } catch {
       flash(false, 'Network error uploading banner image.');
+    } finally {
+      e.target.value = '';
     }
   };
 
@@ -1908,6 +2014,13 @@ const AdminStaffConsole: React.FC<AdminWorkspaceProps> = ({
     const dedupedPlacements = Array.from(new Set(editingAd.placements));
     if (dedupedPlacements.length === 0) {
       return flash(false, 'Please select at least one website placement before saving.');
+    }
+    const safeDest = sanitizeExternalUrl(editingAd.destination_url, true);
+    if (!safeDest) {
+      return flash(
+        false,
+        'Destination URL must be a valid https://, http://, or internal #section link (e.g. #prospectus, #stem, #tvet).'
+      );
     }
     try {
       const res = await authFetch(`/api/admin/ads/${editingAd.id}`, {
@@ -1922,13 +2035,14 @@ const AdminStaffConsole: React.FC<AdminWorkspaceProps> = ({
           category: editingAd.category,
           placement: dedupedPlacements[0],
           placements: dedupedPlacements,
-          destination_url: editingAd.destination_url,
+          destination_url: safeDest,
           banner_url: editingAd.banner_url,
           school_id: editingAd.school_id || null,
           start_date: editingAd.start_date,
           end_date: editingAd.end_date,
           fee_ghs: editingAd.fee_ghs,
           approval_status: editingAd.approval_status,
+          is_test_data: editingAd.is_test_data,
         }),
       });
       const d = await res.json();
@@ -1943,18 +2057,32 @@ const AdminStaffConsole: React.FC<AdminWorkspaceProps> = ({
     }
   };
 
-  const handleDeleteAd = async (id: number) => {
+  const handleArchiveAd = async (id: number) => {
     try {
-      const res = await authFetch(`/api/admin/ads/${id}`, {method: 'DELETE'});
+      const res = await authFetch(`/api/admin/ads/${id}/archive`, {method: 'POST'});
       const d = await res.json();
-      if (!res.ok) return flash(false, d.error || 'Could not delete advertisement.');
-      setConfirmDeleteAdId(null);
-      flash(true, 'Advertisement removed.');
+      if (!res.ok) return flash(false, d.error || 'Could not archive advertisement.');
+      setConfirmArchiveAdId(null);
+      flash(true, 'Advertisement archived. Payment records and event history are preserved permanently.');
       loadAds();
       loadDashboard();
       onRefreshPublicData();
     } catch {
-      flash(false, 'Network error removing campaign.');
+      flash(false, 'Network error archiving campaign.');
+    }
+  };
+
+  const handleRestoreAd = async (id: number) => {
+    try {
+      const res = await authFetch(`/api/admin/ads/${id}/restore`, {method: 'POST'});
+      const d = await res.json();
+      if (!res.ok) return flash(false, d.error || 'Could not restore advertisement.');
+      flash(true, 'Advertisement restored from archive.');
+      loadAds();
+      loadDashboard();
+      onRefreshPublicData();
+    } catch {
+      flash(false, 'Network error restoring campaign.');
     }
   };
 
@@ -2043,49 +2171,61 @@ const AdminStaffConsole: React.FC<AdminWorkspaceProps> = ({
     if (!adData) return;
     const doc = new jsPDF();
     doc.setFontSize(16);
-    doc.text('EduTrust Ghana — Advertising Performance & Revenue Report', 14, 18);
+    doc.text('EduTrust Ghana — Genuine Advertising Performance & Revenue Report', 14, 18);
     doc.setFontSize(10);
-    doc.text(`Generated: ${new Date().toLocaleDateString()}`, 14, 26);
+    doc.text(`Generated: ${new Date().toLocaleDateString()} (Test/Demo data excluded from genuine KPIs)`, 14, 26);
 
     const summary = adData.summary;
     let y = 34;
     if (summary) {
       doc.text(
-        `Campaigns: ${summary.totalAds} (Active: ${summary.activeCount}, Pending: ${summary.pendingCount}, Paused: ${summary.pausedCount}, Expired: ${summary.expiredCount})`,
+        `Genuine Campaigns: ${summary.totalAds} (Active: ${summary.activeCount}, Pending: ${summary.pendingCount}, Paused: ${summary.pausedCount}, Expired: ${summary.expiredCount}, Archived: ${summary.archivedCount ?? 0})`,
         14,
         y
       );
       y += 6;
       doc.text(
-        `Impressions: ${summary.totalImpressions} | Clicks: ${summary.totalClicks} | CTR: ${summary.ctrPercent}% | Recorded Revenue: GHS ${Number(summary.recordedRevenueGhs).toFixed(2)}`,
+        `Recorded Events: ${summary.totalImpressions} Impressions | ${summary.totalClicks} Clicks | CTR: ${summary.ctrPercent}% | Genuine Revenue: GHS ${Number(summary.recordedRevenueGhs).toFixed(2)}`,
         14,
         y
       );
       y += 10;
     }
 
+    const genuinePayments = adData.payments.filter((p) => Number(p.is_test_data || 0) === 0);
+    const demoPaymentsCount = adData.payments.length - genuinePayments.length;
+
     doc.setFontSize(11);
-    doc.text('Recorded Billing & Payment Transactions', 14, y);
+    doc.text('Genuine Billing & Payment Transactions', 14, y);
     y += 7;
     doc.setFontSize(9);
-    if (adData.payments.length === 0) {
-      doc.text('No recorded payment or billing records exist yet (Total Recorded Revenue: GHS 0.00).', 14, y);
-      y += 8;
+    if (genuinePayments.length === 0) {
+      doc.text('No genuine payment or billing records exist yet (Total Genuine Revenue: GHS 0.00).', 14, y);
+      y += 7;
     } else {
-      for (const p of adData.payments) {
+      for (const p of genuinePayments) {
         if (y > 275) {
           doc.addPage();
           y = 18;
         }
+        const archTag = Number(p.campaign_archived || 0) === 1 ? ' [Archived Campaign]' : '';
         doc.text(
-          `${p.reference} | ${p.advertiser_name} | ${p.provider} | GHS ${Number(p.amount_ghs).toFixed(2)} | ${p.status}`,
+          `${p.reference} | ${p.advertiser_name}${archTag} | ${p.provider} | GHS ${Number(p.amount_ghs).toFixed(2)} | ${p.status}`,
           14,
           y
         );
         y += 6;
       }
     }
-    doc.save('edutrust-ghana-ad-revenue.pdf');
+    if (demoPaymentsCount > 0) {
+      y += 4;
+      doc.text(
+        `Note: ${demoPaymentsCount} preserved TEST/DEMO payment record(s) are excluded from genuine revenue totals.`,
+        14,
+        y
+      );
+    }
+    void saveJsPdfDocument(doc, 'edutrust-ghana-ad-revenue.pdf');
   };
 
   const handleFileUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -2171,16 +2311,23 @@ const AdminStaffConsole: React.FC<AdminWorkspaceProps> = ({
     <div className="space-y-6">
       {/* Staff Workspace Header */}
       <div className="flex flex-col gap-4 rounded-xl bg-gradient-to-r from-[#0B0B60] to-[#2B40B6] p-5 text-white shadow-sm sm:flex-row sm:items-center sm:justify-between">
-        <div>
-          <div className="flex items-center gap-2 text-xs font-medium text-white/85">
-            <Shield className="h-4 w-4" />
-            <span>Authenticated Role: {user.role.toUpperCase()}</span>
-            <span aria-hidden="true">·</span>
-            <span>{user.email}</span>
+        <div className="flex items-center gap-3.5">
+          <img
+            src="/assets/aistudio/WhatsApp_Image_2026-12-02_at_1.20.00_PM_48ae48d9.jpeg"
+            alt="EduTrust Ghana"
+            className="h-12 w-12 shrink-0 rounded-xl border border-[#D4AF37]/70 bg-white p-0.5 object-contain shadow-sm"
+          />
+          <div>
+            <div className="flex items-center gap-2 text-xs font-medium text-white/85">
+              <Shield className="h-4 w-4" />
+              <span>Authenticated Role: {user.role.toUpperCase()}</span>
+              <span aria-hidden="true">·</span>
+              <span>{user.email}</span>
+            </div>
+            <h2 className="mt-1 font-display text-2xl font-bold text-white">
+              EduTrust Ghana Administration & Staff Workspace
+            </h2>
           </div>
-          <h2 className="mt-1 font-display text-2xl font-bold text-white">
-            EduTrust Ghana Administration & Staff Workspace
-          </h2>
         </div>
 
         <button
@@ -2367,10 +2514,10 @@ const AdminStaffConsole: React.FC<AdminWorkspaceProps> = ({
               <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#E0E0E1] bg-[#F2F2F2] px-5 py-3">
                 <div>
                   <h3 className="font-display text-sm font-semibold text-[#151515]">
-                    Advertisement Performance Overview ({dash.stats.totalAdsCount ?? dash.topAds.length} campaigns)
+                    Genuine Advertisement Performance Overview ({dash.stats.totalAdsCount ?? dash.topAds.length} active-ledger campaigns)
                   </h3>
                   <p className="text-[11px] text-[#5A5A62]">
-                    Aggregate campaign impressions, clicks, and click-through rate (no private student data exposed).
+                    Verified impressions, clicks, and CTR from recorded events (Test/Demo data excluded).
                   </p>
                 </div>
                 <button
@@ -2382,7 +2529,9 @@ const AdminStaffConsole: React.FC<AdminWorkspaceProps> = ({
                 </button>
               </div>
               {dash.topAds.length === 0 ? (
-                <p className="p-4 text-xs text-[#5A5A62]">No advertisement campaigns recorded yet.</p>
+                <p className="p-4 text-xs text-[#5A5A62]">
+                  No genuine advertisement campaigns created yet. Seeded Test/Demo campaigns can be viewed in Ads &amp; Revenue.
+                </p>
               ) : (
                 <table className="w-full text-left text-xs">
                   <thead className="border-b border-[#E0E0E1] text-[#5A5A62]">
@@ -2398,13 +2547,21 @@ const AdminStaffConsole: React.FC<AdminWorkspaceProps> = ({
                   </thead>
                   <tbody className="divide-y divide-[#E0E0E1]">
                     {dash.topAds.map((ad) => {
-                      const imp = Number(ad.impressions_count || 0);
-                      const clk = Number(ad.clicks_count || 0);
+                      const imp = Number(ad.recorded_impressions ?? ad.impressions_count ?? 0);
+                      const clk = Number(ad.recorded_clicks ?? ad.clicks_count ?? 0);
                       const ctr = imp > 0 ? ((clk / imp) * 100).toFixed(2) : '0.00';
+                      const isArchived = Number(ad.is_archived || 0) === 1;
                       return (
                         <tr key={String(ad.id)} className="hover:bg-[#F2F2F2]/60">
                           <td className="p-3">
-                            <div className="font-semibold text-[#151515]">{String(ad.title)}</div>
+                            <div className="font-semibold text-[#151515]">
+                              {String(ad.title)}
+                              {isArchived && (
+                                <span className="ml-2 rounded border border-[#E0E0E1] bg-[#F2F2F2] px-1.5 py-0.5 text-[10px] font-semibold text-[#5A5A62]">
+                                  Archived
+                                </span>
+                              )}
+                            </div>
                             <div className="text-[11px] text-[#5A5A62]">{String(ad.advertiser_name)} · {String(ad.format)}</div>
                           </td>
                           <td className="p-3 text-[#424248]">
@@ -2416,7 +2573,9 @@ const AdminStaffConsole: React.FC<AdminWorkspaceProps> = ({
                           <td className="p-3 text-right font-mono tabular-nums text-[#151515]">{imp}</td>
                           <td className="p-3 text-right font-mono tabular-nums text-[#151515]">{clk}</td>
                           <td className="p-3 text-right font-mono tabular-nums font-semibold text-[#2B40B6]">{ctr}%</td>
-                          <td className="p-3 font-semibold text-[#151515]">{String(ad.approval_status)}</td>
+                          <td className="p-3 font-semibold text-[#151515]">
+                            {isArchived ? 'Archived' : String(ad.approval_status)}
+                          </td>
                         </tr>
                       );
                     })}
@@ -2689,7 +2848,7 @@ const AdminStaffConsole: React.FC<AdminWorkspaceProps> = ({
                   <div className="flex items-center gap-2 min-w-0">
                     {sanitizeExternalUrl(newSchool.logo_url, false, true) ? (
                       <img
-                        src={sanitizeExternalUrl(newSchool.logo_url, false, true)!}
+                        src={apiUrl(sanitizeExternalUrl(newSchool.logo_url, false, true)!)}
                         alt="New institution logo preview"
                         className="h-8 w-8 rounded border border-[#E0E0E1] bg-white object-contain"
                       />
@@ -2807,12 +2966,7 @@ const AdminStaffConsole: React.FC<AdminWorkspaceProps> = ({
                         'INST-SAMPLE-01,Example Training College,Other Institutions,Nursing and Midwifery Training Institutions,Nursing and Midwifery Training College,Bono,Sunyani Municipal,Sunyani,Public,Boarding & Day,"Registered General Nursing; Midwifery",Provisional,Ministry of Health Register,,,,',
                       ].join('\n');
                       const blob = new Blob([template], {type: 'text/csv;charset=utf-8;'});
-                      const url = URL.createObjectURL(blob);
-                      const a = document.createElement('a');
-                      a.href = url;
-                      a.download = 'edutrust-ghana-institutions-template.csv';
-                      a.click();
-                      URL.revokeObjectURL(url);
+                      void saveOrShareBlob(blob, 'edutrust-ghana-institutions-template.csv', 'text/csv;charset=utf-8;');
                     }}
                     className="inline-flex items-center gap-1.5 rounded-lg border border-[#E0E0E1] bg-white px-3 py-1.5 text-xs font-medium text-[#151515] hover:bg-[#F2F2F2] cursor-pointer"
                   >
@@ -4388,7 +4542,7 @@ const AdminStaffConsole: React.FC<AdminWorkspaceProps> = ({
                           <div className="font-semibold text-[#151515]">{p.status}</div>
                           {safePdf ? (
                             <a
-                              href={safePdf.startsWith('/uploads/') ? `/api/public/prospectuses/${p.id}/file?disposition=inline` : safePdf}
+                              href={apiUrl(safePdf.startsWith('/uploads/') ? `/api/public/prospectuses/${p.id}/file?disposition=inline` : safePdf)}
                               target="_blank"
                               rel="noopener noreferrer"
                               className="text-[11px] text-[#2B40B6] hover:underline"
@@ -4550,6 +4704,8 @@ const AdminStaffConsole: React.FC<AdminWorkspaceProps> = ({
                           {es.is_date_verified === 1 && es.start_date
                             ? `Verified: ${es.start_date}${es.end_date ? ` → ${es.end_date}` : ''} (${es.papers?.length || 0} papers)`
                             : 'Awaiting verified WAEC date'}
+                          {es.issuing_authority ? ` · Authority: ${es.issuing_authority}` : ''}
+                          {es.published_at ? ` · Published: ${es.published_at}` : ''}
                         </div>
                       </td>
                       <td className="p-3 text-right whitespace-nowrap space-x-2">
@@ -4570,6 +4726,8 @@ const AdminStaffConsole: React.FC<AdminWorkspaceProps> = ({
                               official_source_url: es.official_source_url || 'https://www.waecgh.org',
                               registration_window: es.registration_window || '',
                               registration_guidance: es.registration_guidance || '',
+                              issuing_authority: es.issuing_authority || 'WAEC Ghana',
+                              published_at: es.published_at || es.updated_at?.slice(0, 10) || '',
                               source_attribution: es.source_attribution || 'WAEC Ghana (Official Portal)',
                               papers_text: (es.papers || [])
                                 .map(
@@ -4621,6 +4779,8 @@ const AdminStaffConsole: React.FC<AdminWorkspaceProps> = ({
                         official_source_url: editingExamSched.official_source_url,
                         registration_window: editingExamSched.registration_window,
                         registration_guidance: editingExamSched.registration_guidance,
+                        issuing_authority: editingExamSched.issuing_authority,
+                        published_at: editingExamSched.published_at,
                         source_attribution: editingExamSched.source_attribution,
                         papers: parsedPapers,
                       }),
@@ -4756,6 +4916,23 @@ const AdminStaffConsole: React.FC<AdminWorkspaceProps> = ({
                       setEditingExamSched({...editingExamSched, registration_window: e.target.value})
                     }
                     className="sm:col-span-3 rounded-lg border border-[#E0E0E1] bg-white px-3 py-2 text-[#151515]"
+                  />
+                  <input
+                    placeholder="Issuing Authority (e.g. WAEC Ghana)"
+                    value={editingExamSched.issuing_authority}
+                    onChange={(e) =>
+                      setEditingExamSched({...editingExamSched, issuing_authority: e.target.value})
+                    }
+                    className="sm:col-span-2 rounded-lg border border-[#E0E0E1] bg-white px-3 py-2 text-[#151515]"
+                  />
+                  <input
+                    type="date"
+                    aria-label="Publication date"
+                    value={editingExamSched.published_at}
+                    onChange={(e) =>
+                      setEditingExamSched({...editingExamSched, published_at: e.target.value})
+                    }
+                    className="rounded-lg border border-[#E0E0E1] bg-white px-3 py-2 text-[#151515]"
                   />
                   <textarea
                     rows={3}
@@ -5357,6 +5534,7 @@ const AdminStaffConsole: React.FC<AdminWorkspaceProps> = ({
                     level_tag: 'JHS & SHS',
                     education_level: 'JHS & SHS',
                     exam_type: 'General',
+                    resource_year: '',
                     summary: '',
                     content_body: '',
                     resource_type: 'Article',
@@ -5463,6 +5641,12 @@ const AdminStaffConsole: React.FC<AdminWorkspaceProps> = ({
                   <option value="BECE & WASSCE">BECE &amp; WASSCE</option>
                   <option value="STEM / TVET">STEM / TVET</option>
                 </select>
+                <input
+                  placeholder="Exam / Resource Year (e.g. 2026 or Current Syllabus)"
+                  value={newResource.resource_year}
+                  onChange={(e) => setNewResource({...newResource, resource_year: e.target.value})}
+                  className="sm:col-span-2 rounded-lg border border-[#E0E0E1] px-3 py-2 text-[#151515]"
+                />
                 <input
                   required
                   placeholder="Copyright Owner / Rightsholder *"
@@ -6020,7 +6204,7 @@ const AdminStaffConsole: React.FC<AdminWorkspaceProps> = ({
                           <td className="p-3 text-right space-x-2 whitespace-nowrap">
                             {isPub && (lr.file_url || lr.content_body) && (lr.resource_type === 'PDF' || lr.resource_type === 'Article') && (
                               <a
-                                href={`/api/public/learning-resources/${lr.id}/file?target=main&disposition=inline`}
+                                href={apiUrl(`/api/public/learning-resources/${lr.id}/file?target=main&disposition=inline`)}
                                 target="_blank"
                                 rel="noopener noreferrer"
                                 className="inline-flex items-center gap-1 font-medium text-[#2B40B6] hover:underline"
@@ -6039,6 +6223,7 @@ const AdminStaffConsole: React.FC<AdminWorkspaceProps> = ({
                                   level_tag: lr.level_tag || 'JHS & SHS',
                                   education_level: lr.education_level || 'JHS & SHS',
                                   exam_type: lr.exam_type || 'General',
+                                  resource_year: lr.resource_year || '',
                                   summary: lr.summary,
                                   content_body: lr.content_body || '',
                                   resource_type: lr.resource_type,
@@ -6232,6 +6417,12 @@ const AdminStaffConsole: React.FC<AdminWorkspaceProps> = ({
                     <option value="BECE & WASSCE">BECE &amp; WASSCE</option>
                     <option value="STEM / TVET">STEM / TVET</option>
                   </select>
+                  <input
+                    placeholder="Exam / Resource Year (e.g. 2026)"
+                    value={editingResource.resource_year}
+                    onChange={(e) => setEditingResource({...editingResource, resource_year: e.target.value})}
+                    className="sm:col-span-2 rounded-lg border border-[#E0E0E1] px-3 py-2 text-[#151515]"
+                  />
                   <input
                     required
                     placeholder="Copyright Owner *"
@@ -7582,6 +7773,8 @@ const AdminStaffConsole: React.FC<AdminWorkspaceProps> = ({
       {tab === 'ads' && isAdmin && adData && (() => {
         const todayStr = adData.today || new Date().toISOString().slice(0, 10);
         const computedSummary = adData.summary || (() => {
+          let totalAds = 0;
+          let archivedCount = 0;
           let activeCount = 0;
           let scheduledCount = 0;
           let pendingCount = 0;
@@ -7592,11 +7785,19 @@ const AdminStaffConsole: React.FC<AdminWorkspaceProps> = ({
           let totalImpressions = 0;
           let totalClicks = 0;
           for (const a of adData.ads) {
+            const isTest = Number(a.is_test_data || 0) === 1;
+            const isArchived = Number(a.is_archived || 0) === 1;
+            if (isTest) continue;
+            totalImpressions += Number(a.recorded_impressions ?? 0);
+            totalClicks += Number(a.recorded_clicks ?? 0);
+            if (isArchived) {
+              archivedCount += 1;
+              continue;
+            }
+            totalAds += 1;
             const st = String(a.approval_status || 'Pending');
             const sd = String(a.start_date || '');
             const ed = String(a.end_date || '');
-            totalImpressions += Number(a.impressions_count || 0);
-            totalClicks += Number(a.clicks_count || 0);
             if (a.school_id != null || String(a.format || '') === 'Sponsored School Profile') {
               sponsoredSchoolsCount += 1;
             }
@@ -7611,6 +7812,7 @@ const AdminStaffConsole: React.FC<AdminWorkspaceProps> = ({
           let recordedPaymentsCount = 0;
           let pendingPaymentsGhs = 0;
           for (const p of adData.payments) {
+            if (Number(p.is_test_data || 0) === 1) continue;
             const pst = String(p.status || '');
             const amt = Number(p.amount_ghs || 0);
             if (pst === 'Verified' || pst === 'Recorded') {
@@ -7621,7 +7823,8 @@ const AdminStaffConsole: React.FC<AdminWorkspaceProps> = ({
             }
           }
           return {
-            totalAds: adData.ads.length,
+            totalAds,
+            archivedCount,
             activeCount,
             scheduledCount,
             pendingCount,
@@ -7639,23 +7842,29 @@ const AdminStaffConsole: React.FC<AdminWorkspaceProps> = ({
         })();
 
         const filteredAds = adData.ads.filter((a) => {
+          const isArchived = Number(a.is_archived || 0) === 1;
           const st = String(a.approval_status || 'Pending');
           const sd = String(a.start_date || '');
           const ed = String(a.end_date || '');
           const isDateExpired = st === 'Expired' || (Boolean(ed) && ed < todayStr);
-          const isCurrentlyLive = st === 'Approved' && (!sd || sd <= todayStr) && (!ed || ed >= todayStr);
+          const isCurrentlyLive = !isArchived && st === 'Approved' && (!sd || sd <= todayStr) && (!ed || ed >= todayStr);
 
-          if (adStatusFilter === 'Active' && !isCurrentlyLive) return false;
-          if (adStatusFilter === 'Pending' && st !== 'Pending') return false;
-          if (adStatusFilter === 'Paused' && st !== 'Paused') return false;
-          if (adStatusFilter === 'Expired' && !isDateExpired) return false;
-          if (adStatusFilter === 'Rejected' && st !== 'Rejected') return false;
-          if (
-            adStatusFilter === 'Sponsored' &&
-            a.school_id == null &&
-            String(a.format || '') !== 'Sponsored School Profile'
-          ) {
-            return false;
+          if (adStatusFilter === 'Archived') {
+            if (!isArchived) return false;
+          } else {
+            if (isArchived) return false;
+            if (adStatusFilter === 'Active' && !isCurrentlyLive) return false;
+            if (adStatusFilter === 'Pending' && st !== 'Pending') return false;
+            if (adStatusFilter === 'Paused' && st !== 'Paused') return false;
+            if (adStatusFilter === 'Expired' && !isDateExpired) return false;
+            if (adStatusFilter === 'Rejected' && st !== 'Rejected') return false;
+            if (
+              adStatusFilter === 'Sponsored' &&
+              a.school_id == null &&
+              String(a.format || '') !== 'Sponsored School Profile'
+            ) {
+              return false;
+            }
           }
           if (
             adPlacementFilter !== 'All' &&
@@ -7678,6 +7887,8 @@ const AdminStaffConsole: React.FC<AdminWorkspaceProps> = ({
           ])
         );
 
+        const totalArchivedVisible = adData.ads.filter((a) => Number(a.is_archived || 0) === 1).length;
+
         return (
         <div className="space-y-6">
           {adsError && (
@@ -7693,15 +7904,15 @@ const AdminStaffConsole: React.FC<AdminWorkspaceProps> = ({
             </div>
           )}
 
-          {/* KPI Summary Strip (Strictly Real Database Aggregates) */}
+          {/* Genuine KPI Summary Strip (Strictly Real Database Events & Payments; Test/Demo Excluded) */}
           <div className="grid grid-cols-2 gap-4 sm:grid-cols-3 lg:grid-cols-6">
             <div className="rounded-xl border border-[#E0E0E1] bg-white p-4">
-              <div className="text-xs text-[#5A5A62]">Total Advertisements</div>
+              <div className="text-xs text-[#5A5A62]">Genuine Campaigns</div>
               <div className="mt-1 font-mono text-2xl font-bold text-[#0B0B60] tabular-nums">
                 {computedSummary.totalAds}
               </div>
               <div className="mt-0.5 text-[11px] text-[#5A5A62] tabular-nums">
-                {computedSummary.sponsoredSchoolsCount} sponsored school link(s)
+                {computedSummary.archivedCount ?? 0} archived · {computedSummary.sponsoredSchoolsCount} school link(s)
               </div>
             </div>
             <div className="rounded-xl border border-[#E0E0E1] bg-white p-4">
@@ -7727,33 +7938,42 @@ const AdminStaffConsole: React.FC<AdminWorkspaceProps> = ({
               <div className="mt-1 font-mono text-2xl font-bold text-[#424248] tabular-nums">
                 {computedSummary.expiredCount} / {computedSummary.rejectedCount}
               </div>
-              <div className="mt-0.5 text-[11px] text-[#5A5A62]">By status or end date</div>
+              <div className="mt-0.5 text-[11px] text-[#5A5A62]">Genuine status or window</div>
             </div>
             <div className="rounded-xl border border-[#E0E0E1] bg-white p-4">
-              <div className="text-xs text-[#5A5A62]">Impressions &amp; Clicks</div>
+              <div className="text-xs text-[#5A5A62]">Recorded Events</div>
               <div className="mt-1 font-mono text-xl font-bold text-[#2B40B6] tabular-nums">
                 {computedSummary.totalImpressions.toLocaleString()} / {computedSummary.totalClicks.toLocaleString()}
               </div>
               <div className="mt-0.5 font-mono text-[11px] text-[#5A5A62] tabular-nums">
-                CTR: {computedSummary.ctrPercent.toFixed(2)}%
+                Genuine CTR: {computedSummary.ctrPercent.toFixed(2)}%
               </div>
             </div>
             <div className="rounded-xl border border-[#E0E0E1] bg-white p-4">
-              <div className="text-xs text-[#5A5A62]">Recorded Revenue</div>
+              <div className="text-xs text-[#5A5A62]">Genuine Revenue</div>
               <div className="mt-1 font-mono text-xl font-bold text-emerald-700 tabular-nums">
                 GHS {Number(computedSummary.recordedRevenueGhs).toFixed(2)}
               </div>
               <div className="mt-0.5 text-[11px] text-[#5A5A62] tabular-nums">
-                {computedSummary.recordedPaymentsCount} recorded payment(s)
+                {computedSummary.recordedPaymentsCount} genuine receipt(s)
               </div>
             </div>
           </div>
+
+          {adData.testSummary && (adData.testSummary.testAdsCount > 0 || adData.testSummary.testPaymentsCount > 0) && (
+            <div className="rounded-xl border border-amber-300 bg-amber-50/80 px-4 py-3 text-xs text-amber-950 flex flex-wrap items-center justify-between gap-3">
+              <div>
+                <strong className="font-semibold">Test / Demo Data Preserved &amp; Separated:</strong>{' '}
+                {adData.testSummary.testAdsCount} seeded demo campaign(s) ({adData.testSummary.testSeededImpressions} synthetic impressions / {adData.testSummary.testSeededClicks} synthetic clicks; {adData.testSummary.testTrackedImpressions} / {adData.testSummary.testTrackedClicks} tracked) and {adData.testSummary.testPaymentsCount} demo payment(s) (GHS {Number(adData.testSummary.testPaymentsGhs).toFixed(2)}) are preserved for reference, clearly badged as <span className="font-semibold">TEST / DEMO</span>, and excluded from genuine KPIs, CTR, and Revenue.
+              </div>
+            </div>
+          )}
 
           {adData.gatewayConfig && (
             <div className="rounded-xl border border-[#E0E0E1] bg-white p-4 text-xs text-[#424248] flex flex-wrap items-center justify-between gap-3">
               <div>
                 <strong className="text-[#151515]">Sponsored Content &amp; Billing Policy:</strong> All placements render with an explicit{' '}
-                <span className="font-semibold text-[#2B40B6]">Sponsored</span> disclosure. Revenue totals reflect strictly recorded/verified billing transactions in the ledger below.
+                <span className="font-semibold text-[#2B40B6]">Sponsored</span> disclosure. Revenue totals and event metrics exclude <span className="font-semibold">TEST / DEMO</span> data and preserve full audit history across archived campaigns.
               </div>
               <div className="flex flex-wrap gap-3 font-mono text-[11px]">
                 <span className={adData.gatewayConfig.paystackConfigured ? 'text-emerald-700 font-semibold' : 'text-[#5A5A62]'}>
@@ -7790,7 +8010,7 @@ const AdminStaffConsole: React.FC<AdminWorkspaceProps> = ({
                     <option value="">Registered Advertiser (Optional — or type below)...</option>
                     {adData.advertisers.map((adv) => (
                       <option key={String(adv.id)} value={String(adv.id)}>
-                        {String(adv.organization_name)} ({String(adv.category)})
+                        {String(adv.organization_name)} ({String(adv.category)}){Number(adv.is_test_data || 0) === 1 ? ' [TEST/DEMO]' : ''}
                       </option>
                     ))}
                   </select>
@@ -7884,12 +8104,21 @@ const AdminStaffConsole: React.FC<AdminWorkspaceProps> = ({
                 />
                 <input
                   required
-                  type="url"
-                  placeholder="Destination URL (https://... or http://...)"
+                  type="text"
+                  placeholder="Destination URL (https://..., http://..., or #prospectus)"
                   value={newAd.destination_url}
                   onChange={(e) => setNewAd({...newAd, destination_url: e.target.value})}
                   className="rounded-lg border border-[#E0E0E1] bg-white px-3 py-2 text-xs text-[#151515] focus:border-[#2B40B6] focus:outline-none"
                 />
+                <label className="sm:col-span-2 flex items-center gap-2 rounded-lg border border-[#E0E0E1] bg-[#F8F9FC] px-3 py-2 text-xs text-[#424248] cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={newAd.is_test_data}
+                    onChange={(e) => setNewAd({...newAd, is_test_data: e.target.checked})}
+                    className="h-4 w-4 accent-[#2B40B6] cursor-pointer"
+                  />
+                  <span>Classify as <strong>Test / Demo</strong> campaign (exclude from genuine KPIs, CTR &amp; Revenue)</span>
+                </label>
                 <div className="sm:col-span-2 rounded-lg border border-[#E0E0E1] bg-[#F2F2F2] p-2.5 space-y-2">
                   <label className="block text-[11px] font-medium text-[#151515]">
                     Upload Banner / Material Image (PNG, JPG, WEBP) or Paste URL
@@ -7911,7 +8140,7 @@ const AdminStaffConsole: React.FC<AdminWorkspaceProps> = ({
                   {sanitizeExternalUrl(newAd.banner_url, false, true) && (
                     <div className="flex items-center gap-3 pt-1">
                       <img
-                        src={sanitizeExternalUrl(newAd.banner_url, false, true) || undefined}
+                        src={apiUrl(sanitizeExternalUrl(newAd.banner_url, false, true) || '') || undefined}
                         alt="Banner preview"
                         referrerPolicy="no-referrer"
                         className="h-12 w-20 rounded border border-[#E0E0E1] bg-white object-cover"
@@ -7948,7 +8177,7 @@ const AdminStaffConsole: React.FC<AdminWorkspaceProps> = ({
                 <div>
                   <h3 className="font-display text-lg font-semibold text-[#151515]">Record Payment &amp; Revenue Exports</h3>
                   <p className="text-[11px] text-[#5A5A62]">
-                    Record actual received campaign payments or export performance &amp; billing reports.
+                    Record actual received campaign payments or export genuine performance &amp; billing reports.
                   </p>
                 </div>
                 <div className="flex gap-2">
@@ -7983,6 +8212,8 @@ const AdminStaffConsole: React.FC<AdminWorkspaceProps> = ({
                   {adData.ads.map((a) => (
                     <option key={String(a.id)} value={String(a.id)}>
                       {String(a.advertiser_name)} — {String(a.title)}
+                      {Number(a.is_test_data || 0) === 1 ? ' [TEST/DEMO]' : ''}
+                      {Number(a.is_archived || 0) === 1 ? ' [Archived]' : ''}
                     </option>
                   ))}
                 </select>
@@ -8029,7 +8260,7 @@ const AdminStaffConsole: React.FC<AdminWorkspaceProps> = ({
               </button>
               <div className="rounded-lg border border-[#E0E0E1] bg-[#F2F2F2] p-3 text-xs flex flex-wrap items-center justify-between gap-2">
                 <span className="text-[#424248]">
-                  Recorded Revenue ({computedSummary.recordedPaymentsCount} receipt{computedSummary.recordedPaymentsCount === 1 ? '' : 's'}):
+                  Genuine Recorded Revenue ({computedSummary.recordedPaymentsCount} receipt{computedSummary.recordedPaymentsCount === 1 ? '' : 's'}):
                 </span>
                 <span className="font-mono font-bold text-emerald-700 tabular-nums">
                   GHS {Number(computedSummary.recordedRevenueGhs).toFixed(2)}
@@ -8037,7 +8268,7 @@ const AdminStaffConsole: React.FC<AdminWorkspaceProps> = ({
               </div>
               {computedSummary.pendingPaymentsGhs > 0 && (
                 <div className="text-[11px] text-[#5A5A62] tabular-nums">
-                  Unconfirmed Gateway Intents (Pending Webhook): GHS {Number(computedSummary.pendingPaymentsGhs).toFixed(2)}
+                  Unconfirmed Genuine Gateway Intents (Pending Webhook): GHS {Number(computedSummary.pendingPaymentsGhs).toFixed(2)}
                 </div>
               )}
             </form>
@@ -8049,10 +8280,10 @@ const AdminStaffConsole: React.FC<AdminWorkspaceProps> = ({
               <div className="flex flex-wrap items-center justify-between gap-3">
                 <div>
                   <h4 className="font-display text-sm font-semibold text-[#151515]">
-                    Advertisements &amp; Sponsored Institution Campaigns ({filteredAds.length} of {adData.ads.length})
+                    Advertisements &amp; Sponsored Institution Campaigns ({filteredAds.length} shown · {totalArchivedVisible} archived)
                   </h4>
                   <p className="text-[11px] text-[#5A5A62]">
-                    Create, activate, pause, edit, or delete campaigns. Impressions and clicks come from real public events.
+                    Archive or restore campaigns safely without erasing payment records or event history. Counts reflect genuine recorded events.
                   </p>
                 </div>
                 <button
@@ -8066,7 +8297,7 @@ const AdminStaffConsole: React.FC<AdminWorkspaceProps> = ({
               </div>
               <div className="flex flex-wrap items-center gap-2">
                 <div className="flex flex-wrap items-center gap-1 rounded-lg border border-[#E0E0E1] bg-white p-1">
-                  {(['All', 'Active', 'Pending', 'Paused', 'Expired', 'Rejected', 'Sponsored'] as const).map((st) => (
+                  {(['All', 'Active', 'Pending', 'Paused', 'Expired', 'Rejected', 'Sponsored', 'Archived'] as const).map((st) => (
                     <button
                       key={st}
                       type="button"
@@ -8077,7 +8308,11 @@ const AdminStaffConsole: React.FC<AdminWorkspaceProps> = ({
                           : 'text-[#424248] hover:bg-[#F2F2F2]'
                       }`}
                     >
-                      {st === 'Sponsored' ? 'Sponsored Schools' : st}
+                      {st === 'Sponsored'
+                        ? 'Sponsored Schools'
+                        : st === 'Archived'
+                          ? `Archived (${totalArchivedVisible})`
+                          : st}
                     </button>
                   ))}
                 </div>
@@ -8111,7 +8346,9 @@ const AdminStaffConsole: React.FC<AdminWorkspaceProps> = ({
               <div className="p-6 text-center text-xs text-[#5A5A62]">
                 {adData.ads.length === 0
                   ? 'No advertisements created yet. Use the form above to publish your first sponsored campaign.'
-                  : 'No campaigns match the current status, placement, or search filters.'}
+                  : adStatusFilter === 'Archived'
+                    ? 'No archived advertisement campaigns.'
+                    : 'No campaigns match the current status, placement, or search filters.'}
               </div>
             ) : (
               <table className="w-full text-left text-xs">
@@ -8119,43 +8356,59 @@ const AdminStaffConsole: React.FC<AdminWorkspaceProps> = ({
                   <tr>
                     <th className="p-3">Banner &amp; Advertiser</th>
                     <th className="p-3">Campaign, Placement &amp; Dates</th>
-                    <th className="p-3 text-right">Impressions / Clicks / CTR</th>
+                    <th className="p-3 text-right">Recorded Imp / Clicks / CTR</th>
                     <th className="p-3">Status</th>
-                    <th className="p-3 text-right">Moderation &amp; Edit</th>
+                    <th className="p-3 text-right">Moderation, Edit &amp; Archive</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-[#E0E0E1]">
                   {filteredAds.map((a) => {
                     const aid = Number(a.id);
-                    const imp = Number(a.impressions_count || 0);
-                    const clk = Number(a.clicks_count || 0);
+                    const isTest = Number(a.is_test_data || 0) === 1;
+                    const isArchived = Number(a.is_archived || 0) === 1;
+                    const imp = Number(a.recorded_impressions ?? 0);
+                    const clk = Number(a.recorded_clicks ?? 0);
                     const ctr = imp > 0 ? ((clk / imp) * 100).toFixed(2) : '0.00';
+                    const legacyImp = Number(a.impressions_count || 0);
+                    const legacyClk = Number(a.clicks_count || 0);
                     const bannerUrl = sanitizeExternalUrl(String(a.banner_url || ''), false, true);
                     const approvalStatus = String(a.approval_status || 'Pending');
                     const sd = String(a.start_date || '');
                     const ed = String(a.end_date || '');
                     const windowNote =
-                      approvalStatus === 'Approved' && sd && sd > todayStr
+                      !isArchived && approvalStatus === 'Approved' && sd && sd > todayStr
                         ? 'Scheduled'
-                        : approvalStatus === 'Approved' && ed && ed < todayStr
+                        : !isArchived && approvalStatus === 'Approved' && ed && ed < todayStr
                           ? 'Window Ended'
-                          : approvalStatus === 'Approved'
+                          : !isArchived && approvalStatus === 'Approved'
                             ? 'Live Now'
                             : null;
                     return (
-                      <tr key={String(a.id)} className="hover:bg-[#F2F2F2]/70">
+                      <tr key={String(a.id)} className={isArchived ? 'bg-[#F8F9FC]/70 hover:bg-[#F2F2F2]' : 'hover:bg-[#F2F2F2]/70'}>
                         <td className="p-3">
                           <div className="flex items-start gap-2.5">
                             {bannerUrl && (
                               <img
-                                src={bannerUrl}
+                                src={apiUrl(bannerUrl)}
                                 alt={`${String(a.title)} banner`}
                                 referrerPolicy="no-referrer"
                                 className="h-10 w-16 shrink-0 rounded border border-[#E0E0E1] bg-[#F2F2F2] object-cover"
                               />
                             )}
                             <div>
-                              <div className="font-medium text-[#151515]">{String(a.advertiser_name)}</div>
+                              <div className="font-medium text-[#151515] flex flex-wrap items-center gap-1.5">
+                                <span>{String(a.advertiser_name)}</span>
+                                {isTest && (
+                                  <span className="rounded border border-amber-300 bg-amber-50 px-1.5 py-0.5 text-[10px] font-bold uppercase tracking-wide text-amber-900">
+                                    TEST / DEMO
+                                  </span>
+                                )}
+                                {isArchived && (
+                                  <span className="rounded border border-[#E0E0E1] bg-[#F2F2F2] px-1.5 py-0.5 text-[10px] font-semibold uppercase tracking-wide text-[#5A5A62]">
+                                    Archived
+                                  </span>
+                                )}
+                              </div>
                               <div className="text-[11px] text-[#5A5A62]">
                                 {String(a.format)} · <span className="font-semibold text-[#2B40B6]">Sponsored</span>
                               </div>
@@ -8179,51 +8432,44 @@ const AdminStaffConsole: React.FC<AdminWorkspaceProps> = ({
                           </div>
                         </td>
                         <td className="p-3 text-right font-mono tabular-nums text-[#424248]">
-                          {imp.toLocaleString()} / {clk.toLocaleString()}{' '}
-                          <span className="font-semibold text-[#2B40B6]">({ctr}%)</span>
+                          <div>
+                            {imp.toLocaleString()} / {clk.toLocaleString()}{' '}
+                            <span className="font-semibold text-[#2B40B6]">({ctr}%)</span>
+                          </div>
+                          {isTest && (legacyImp > imp || legacyClk > clk) && (
+                            <div className="text-[10px] text-amber-800">
+                              Seeded demo counters: {legacyImp} / {legacyClk} (excluded)
+                            </div>
+                          )}
                         </td>
                         <td className="p-3">
                           <span
                             className={`font-semibold ${
-                              approvalStatus === 'Approved' && windowNote === 'Live Now'
-                                ? 'text-emerald-700'
-                                : approvalStatus === 'Paused' || approvalStatus === 'Pending'
-                                  ? 'text-amber-700'
-                                  : approvalStatus === 'Rejected'
-                                    ? 'text-red-700'
-                                    : 'text-[#5A5A62]'
+                              isArchived
+                                ? 'text-[#5A5A62]'
+                                : approvalStatus === 'Approved' && windowNote === 'Live Now'
+                                  ? 'text-emerald-700'
+                                  : approvalStatus === 'Paused' || approvalStatus === 'Pending'
+                                    ? 'text-amber-700'
+                                    : approvalStatus === 'Rejected'
+                                      ? 'text-red-700'
+                                      : 'text-[#5A5A62]'
                             }`}
                           >
-                            {approvalStatus}
+                            {isArchived ? `Archived (${approvalStatus})` : approvalStatus}
                           </span>
                         </td>
                         <td className="p-3 text-right space-x-2 whitespace-nowrap">
                           <button
                             type="button"
-                            onClick={() =>
-                              setEditingAd({
-                                id: aid,
-                                advertiser_id: a.advertiser_id ? String(a.advertiser_id) : '',
-                                advertiser_name: String(a.advertiser_name || ''),
-                                title: String(a.title || ''),
-                                description: String(a.description || ''),
-                                format: String(a.format || 'Educational Banner'),
-                                category: String(a.category || 'Education'),
-                                placements: extractAdPlacements(a),
-                                destination_url: String(a.destination_url || 'https://'),
-                                banner_url: String(a.banner_url || ''),
-                                school_id: a.school_id ? String(a.school_id) : '',
-                                start_date: sd || new Date().toISOString().slice(0, 10),
-                                end_date: ed || `${new Date().getFullYear() + 1}-12-31`,
-                                fee_ghs: String(a.fee_ghs ?? '0'),
-                                approval_status: approvalStatus,
-                              })
-                            }
+                            aria-label={`Edit campaign ${String(a.title)}`}
+                            data-testid={`edit-campaign-${aid}`}
+                            onClick={() => openCampaignEditModal(a)}
                             className="inline-flex items-center gap-0.5 font-medium text-[#0B0B60] hover:underline cursor-pointer"
                           >
-                            <Edit3 className="h-3.5 w-3.5" /> Edit
+                            <Edit3 className="h-3.5 w-3.5" /> Edit Campaign
                           </button>
-                          {approvalStatus !== 'Approved' && (
+                          {!isArchived && approvalStatus !== 'Approved' && (
                             <button
                               type="button"
                               onClick={() => handleAdStatus(aid, 'Approved')}
@@ -8232,7 +8478,7 @@ const AdminStaffConsole: React.FC<AdminWorkspaceProps> = ({
                               Activate
                             </button>
                           )}
-                          {approvalStatus !== 'Paused' && (
+                          {!isArchived && approvalStatus !== 'Paused' && (
                             <button
                               type="button"
                               onClick={() => handleAdStatus(aid, 'Paused')}
@@ -8241,7 +8487,7 @@ const AdminStaffConsole: React.FC<AdminWorkspaceProps> = ({
                               Pause
                             </button>
                           )}
-                          {approvalStatus !== 'Expired' && (
+                          {!isArchived && approvalStatus !== 'Expired' && (
                             <button
                               type="button"
                               onClick={() => handleAdStatus(aid, 'Expired')}
@@ -8250,7 +8496,7 @@ const AdminStaffConsole: React.FC<AdminWorkspaceProps> = ({
                               Expire
                             </button>
                           )}
-                          {approvalStatus !== 'Rejected' && (
+                          {!isArchived && approvalStatus !== 'Rejected' && (
                             <button
                               type="button"
                               onClick={() => handleAdStatus(aid, 'Rejected')}
@@ -8259,18 +8505,26 @@ const AdminStaffConsole: React.FC<AdminWorkspaceProps> = ({
                               Reject
                             </button>
                           )}
-                          {confirmDeleteAdId === aid ? (
+                          {isArchived ? (
+                            <button
+                              type="button"
+                              onClick={() => handleRestoreAd(aid)}
+                              className="inline-flex items-center gap-1 font-semibold text-emerald-700 hover:underline cursor-pointer"
+                            >
+                              <RotateCcw className="h-3.5 w-3.5" /> Restore
+                            </button>
+                          ) : confirmArchiveAdId === aid ? (
                             <span className="inline-flex items-center gap-1 ml-1">
                               <button
                                 type="button"
-                                onClick={() => handleDeleteAd(aid)}
-                                className="font-semibold text-red-700 hover:underline cursor-pointer"
+                                onClick={() => handleArchiveAd(aid)}
+                                className="font-semibold text-amber-800 hover:underline cursor-pointer"
                               >
-                                Confirm Delete
+                                Confirm Archive
                               </button>
                               <button
                                 type="button"
-                                onClick={() => setConfirmDeleteAdId(null)}
+                                onClick={() => setConfirmArchiveAdId(null)}
                                 className="text-[#5A5A62] hover:underline cursor-pointer"
                               >
                                 Cancel
@@ -8279,11 +8533,11 @@ const AdminStaffConsole: React.FC<AdminWorkspaceProps> = ({
                           ) : (
                             <button
                               type="button"
-                              aria-label={`Delete advertisement ${String(a.title)}`}
-                              onClick={() => setConfirmDeleteAdId(aid)}
-                              className="inline-flex items-center gap-0.5 text-[#5A5A62] hover:text-red-700 cursor-pointer"
+                              aria-label={`Archive advertisement ${String(a.title)}`}
+                              onClick={() => setConfirmArchiveAdId(aid)}
+                              className="inline-flex items-center gap-1 text-[#5A5A62] hover:text-amber-800 cursor-pointer"
                             >
-                              <Trash2 className="h-3.5 w-3.5" />
+                              <Archive className="h-3.5 w-3.5" /> Archive
                             </button>
                           )}
                         </td>
@@ -8303,11 +8557,11 @@ const AdminStaffConsole: React.FC<AdminWorkspaceProps> = ({
                   Campaign Performance Report by Placement
                 </h4>
                 <p className="text-[11px] text-[#5A5A62]">
-                  Aggregated directly from real recorded impression and click events.
+                  Aggregated strictly from genuine recorded impression and click events (Test/Demo excluded).
                 </p>
               </div>
               {!adData.placementBreakdown || adData.placementBreakdown.length === 0 ? (
-                <p className="p-4 text-xs text-[#5A5A62]">No placement performance records available yet.</p>
+                <p className="p-4 text-xs text-[#5A5A62]">No genuine placement performance events recorded yet.</p>
               ) : (
                 <table className="w-full text-left text-xs">
                   <thead className="border-b border-[#E0E0E1] text-[#5A5A62]">
@@ -8352,7 +8606,7 @@ const AdminStaffConsole: React.FC<AdminWorkspaceProps> = ({
                     Sponsored Institution Listings ({computedSummary.sponsoredSchoolsCount})
                   </h4>
                   <p className="text-[11px] text-[#5A5A62]">
-                    Institutions linked to sponsored campaigns carry an explicit Sponsored label in the directory.
+                    Non-archived institutions linked to sponsored campaigns carry an explicit Sponsored label in the directory.
                   </p>
                 </div>
                 <button
@@ -8368,15 +8622,21 @@ const AdminStaffConsole: React.FC<AdminWorkspaceProps> = ({
               </div>
               <div className="p-4 space-y-2 text-xs flex-1">
                 {adData.ads.filter(
-                  (a) => a.school_id != null || String(a.format || '') === 'Sponsored School Profile'
+                  (a) =>
+                    Number(a.is_archived || 0) === 0 &&
+                    (a.school_id != null || String(a.format || '') === 'Sponsored School Profile')
                 ).length === 0 ? (
                   <p className="text-[#5A5A62]">
-                    No sponsored institution campaigns linked yet. Select a school in the Create Campaign or Edit Campaign form to sponsor an institution profile.
+                    No active sponsored institution campaigns linked yet. Select a school in the Create Campaign or Edit Campaign form to sponsor an institution profile.
                   </p>
                 ) : (
                   <div className="divide-y divide-[#E0E0E1]">
                     {adData.ads
-                      .filter((a) => a.school_id != null || String(a.format || '') === 'Sponsored School Profile')
+                      .filter(
+                        (a) =>
+                          Number(a.is_archived || 0) === 0 &&
+                          (a.school_id != null || String(a.format || '') === 'Sponsored School Profile')
+                      )
                       .slice(0, 6)
                       .map((sa) => {
                         const said = Number(sa.id);
@@ -8395,28 +8655,11 @@ const AdminStaffConsole: React.FC<AdminWorkspaceProps> = ({
                               <span className="font-semibold text-[#2B40B6]">{saStatus}</span>
                               <button
                                 type="button"
-                                onClick={() =>
-                                  setEditingAd({
-                                    id: said,
-                                    advertiser_id: sa.advertiser_id ? String(sa.advertiser_id) : '',
-                                    advertiser_name: String(sa.advertiser_name || ''),
-                                    title: String(sa.title || ''),
-                                    description: String(sa.description || ''),
-                                    format: String(sa.format || 'Sponsored School Profile'),
-                                    category: String(sa.category || 'Education'),
-                                    placements: extractAdPlacements(sa),
-                                    destination_url: String(sa.destination_url || 'https://'),
-                                    banner_url: String(sa.banner_url || ''),
-                                    school_id: sa.school_id ? String(sa.school_id) : '',
-                                    start_date: String(sa.start_date || new Date().toISOString().slice(0, 10)),
-                                    end_date: String(sa.end_date || `${new Date().getFullYear() + 1}-12-31`),
-                                    fee_ghs: String(sa.fee_ghs ?? '0'),
-                                    approval_status: saStatus,
-                                  })
-                                }
+                                aria-label={`Edit sponsored campaign ${String(sa.title)}`}
+                                onClick={() => openCampaignEditModal(sa)}
                                 className="font-medium text-[#0B0B60] hover:underline cursor-pointer"
                               >
-                                Edit
+                                Edit Campaign
                               </button>
                               {saStatus !== 'Approved' ? (
                                 <button
@@ -8445,7 +8688,7 @@ const AdminStaffConsole: React.FC<AdminWorkspaceProps> = ({
             </div>
           </div>
 
-          {/* Recorded Billing & Revenue Ledger (Always visible; honest empty state if none) */}
+          {/* Recorded Billing & Revenue Ledger (Preserved permanently across archive/restore; Test/Demo badged & excluded from Genuine Total) */}
           <div className="overflow-x-auto rounded-xl border border-[#E0E0E1] bg-white">
             <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#E0E0E1] bg-[#F2F2F2] px-4 py-3">
               <div>
@@ -8453,23 +8696,23 @@ const AdminStaffConsole: React.FC<AdminWorkspaceProps> = ({
                   Recorded Advertising Payments &amp; Billing Ledger ({adData.payments.length})
                 </h4>
                 <p className="text-[11px] text-[#5A5A62]">
-                  Revenue figures show strictly recorded or webhook-verified billing transactions.
+                  All payment records are preserved permanently (including archived campaigns). Genuine total excludes TEST / DEMO rows.
                 </p>
               </div>
               <div className="font-mono text-xs font-bold text-emerald-700 tabular-nums">
-                Verified / Recorded Total: GHS {Number(computedSummary.recordedRevenueGhs).toFixed(2)}
+                Genuine Verified / Recorded Total: GHS {Number(computedSummary.recordedRevenueGhs).toFixed(2)}
               </div>
             </div>
             {adData.payments.length === 0 ? (
               <p className="p-4 text-xs text-[#5A5A62]">
-                No recorded payment or campaign billing records exist yet. Total Recorded Revenue: GHS 0.00.
+                No recorded payment or campaign billing records exist yet. Total Genuine Revenue: GHS 0.00.
               </p>
             ) : (
               <table className="w-full text-left text-xs">
                 <thead className="border-b border-[#E0E0E1] text-[#5A5A62]">
                   <tr>
                     <th className="p-3">Reference</th>
-                    <th className="p-3">Campaign</th>
+                    <th className="p-3">Campaign &amp; Classification</th>
                     <th className="p-3">Provider</th>
                     <th className="p-3 text-right">Amount (GHS)</th>
                     <th className="p-3">Status</th>
@@ -8477,21 +8720,41 @@ const AdminStaffConsole: React.FC<AdminWorkspaceProps> = ({
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-[#E0E0E1]">
-                  {adData.payments.map((p) => (
-                    <tr key={String(p.id)} className="hover:bg-[#F2F2F2]/60">
-                      <td className="p-3 font-mono text-[#2B40B6]">{String(p.reference)}</td>
-                      <td className="p-3 text-[#151515]">
-                        <div>{String(p.advertiser_name)} — {String(p.ad_title)}</div>
-                        {Boolean(p.notes) && <div className="text-[11px] text-[#5A5A62]">{String(p.notes)}</div>}
-                      </td>
-                      <td className="p-3 text-[#424248]">{String(p.provider)}</td>
-                      <td className="p-3 text-right font-mono tabular-nums font-semibold text-[#151515]">
-                        {Number(p.amount_ghs).toFixed(2)}
-                      </td>
-                      <td className="p-3 font-semibold text-[#151515]">{String(p.status)}</td>
-                      <td className="p-3 font-mono text-[#5A5A62] tabular-nums">{String(p.paid_at || '').slice(0, 16)}</td>
-                    </tr>
-                  ))}
+                  {adData.payments.map((p) => {
+                    const isTestPay = Number(p.is_test_data || 0) === 1;
+                    const isCampaignArchived = Number(p.campaign_archived || 0) === 1;
+                    return (
+                      <tr key={String(p.id)} className={isTestPay ? 'bg-amber-50/40 hover:bg-amber-50/70' : 'hover:bg-[#F2F2F2]/60'}>
+                        <td className="p-3 font-mono text-[#2B40B6]">{String(p.reference)}</td>
+                        <td className="p-3 text-[#151515]">
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            <span>{String(p.advertiser_name)} — {String(p.ad_title)}</span>
+                            {isTestPay ? (
+                              <span className="rounded border border-amber-300 bg-amber-50 px-1.5 py-0.5 text-[10px] font-bold uppercase tracking-wide text-amber-900">
+                                TEST / DEMO
+                              </span>
+                            ) : (
+                              <span className="rounded border border-emerald-200 bg-emerald-50 px-1.5 py-0.5 text-[10px] font-semibold text-emerald-800">
+                                Genuine
+                              </span>
+                            )}
+                            {isCampaignArchived && (
+                              <span className="rounded border border-[#E0E0E1] bg-[#F2F2F2] px-1.5 py-0.5 text-[10px] font-semibold text-[#5A5A62]">
+                                Archived Campaign
+                              </span>
+                            )}
+                          </div>
+                          {Boolean(p.notes) && <div className="text-[11px] text-[#5A5A62]">{String(p.notes)}</div>}
+                        </td>
+                        <td className="p-3 text-[#424248]">{String(p.provider)}</td>
+                        <td className="p-3 text-right font-mono tabular-nums font-semibold text-[#151515]">
+                          {Number(p.amount_ghs).toFixed(2)}
+                        </td>
+                        <td className="p-3 font-semibold text-[#151515]">{String(p.status)}</td>
+                        <td className="p-3 font-mono text-[#5A5A62] tabular-nums">{String(p.paid_at || '').slice(0, 16)}</td>
+                      </tr>
+                    );
+                  })}
                 </tbody>
               </table>
             )}
@@ -8579,10 +8842,18 @@ const AdminStaffConsole: React.FC<AdminWorkspaceProps> = ({
                   <tbody className="divide-y divide-[#E0E0E1]">
                     {adData.advertisers.map((adv) => {
                       const verified = Number(adv.is_verified) === 1;
+                      const isTestAdv = Number(adv.is_test_data || 0) === 1;
                       return (
-                        <tr key={String(adv.id)} className="hover:bg-[#F2F2F2]/60">
+                        <tr key={String(adv.id)} className={isTestAdv ? 'bg-amber-50/30 hover:bg-amber-50/60' : 'hover:bg-[#F2F2F2]/60'}>
                           <td className="p-3 font-medium text-[#151515]">
-                            {String(adv.organization_name)}
+                            <div className="flex flex-wrap items-center gap-1.5">
+                              <span>{String(adv.organization_name)}</span>
+                              {isTestAdv && (
+                                <span className="rounded border border-amber-300 bg-amber-50 px-1.5 py-0.5 text-[10px] font-bold uppercase tracking-wide text-amber-900">
+                                  TEST / DEMO
+                                </span>
+                              )}
+                            </div>
                             <div className="text-[#5A5A62]">{String(adv.category)}</div>
                           </td>
                           <td className="p-3 text-[#424248]">
@@ -8598,21 +8869,12 @@ const AdminStaffConsole: React.FC<AdminWorkspaceProps> = ({
                           <td className="p-3 text-right space-x-2 whitespace-nowrap">
                             <button
                               type="button"
-                              onClick={() =>
-                                setEditingAdvertiser({
-                                  id: Number(adv.id),
-                                  organization_name: String(adv.organization_name || ''),
-                                  category: String(adv.category || 'SHS / School'),
-                                  contact_name: String(adv.contact_name || ''),
-                                  contact_email: String(adv.contact_email || ''),
-                                  contact_phone: String(adv.contact_phone || ''),
-                                  website: String(adv.website || ''),
-                                  is_verified: verified,
-                                })
-                              }
+                              aria-label={`Edit advertiser ${String(adv.organization_name)}`}
+                              data-testid={`edit-advertiser-${Number(adv.id)}`}
+                              onClick={() => openAdvertiserEditModal(adv)}
                               className="inline-flex items-center gap-0.5 font-medium text-[#0B0B60] hover:underline cursor-pointer"
                             >
-                              <Edit3 className="h-3.5 w-3.5" /> Edit
+                              <Edit3 className="h-3.5 w-3.5" /> Edit Advertiser
                             </button>
                             <button
                               type="button"
@@ -8689,75 +8951,505 @@ const AdminStaffConsole: React.FC<AdminWorkspaceProps> = ({
         );
       })()}
 
-      {/* 6. SUPPORT TICKETS */}
+      {/* 6. SUPPORT TICKETS, COMPLAINTS & HELP CENTRE FAQS */}
       {tab === 'support' && isAdmin && (
-        <div className="space-y-4">
-          {tickets.length === 0 ? (
-            <div className="rounded-xl border border-[#E0E0E1] bg-white p-8 text-center text-sm text-[#424248]">
-              No support requests submitted yet.
+        <div className="space-y-5">
+          <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-[#E0E0E1] bg-white p-4">
+            <div className="inline-flex flex-wrap gap-1 rounded-lg bg-[#F2F2F2] p-1">
+              <button
+                type="button"
+                onClick={() => setSupportSubTab('tickets')}
+                className={`rounded-md px-3.5 py-2 text-xs font-semibold cursor-pointer ${
+                  supportSubTab === 'tickets' ? 'bg-[#2B40B6] text-white' : 'text-[#151515] hover:bg-white'
+                }`}
+              >
+                Tickets &amp; Complaints ({tickets.length})
+              </button>
+              <button
+                type="button"
+                onClick={() => setSupportSubTab('faqs')}
+                className={`rounded-md px-3.5 py-2 text-xs font-semibold cursor-pointer ${
+                  supportSubTab === 'faqs' ? 'bg-[#2B40B6] text-white' : 'text-[#151515] hover:bg-white'
+                }`}
+              >
+                Help Centre FAQs ({faqsList.length})
+              </button>
             </div>
-          ) : (
-            tickets.map((t) => {
-              const tid = Number(t.id);
-              const currentStatus = ticketStatuses[tid] ?? String(t.status);
-              return (
-                <div key={String(t.id)} className="rounded-xl border border-[#E0E0E1] bg-white p-5 space-y-3">
-                  <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
-                    <span className="font-mono font-semibold text-[#2B40B6]">
-                      {String(t.ticket_code)} · {String(t.category)}
-                    </span>
-                    <span className="font-semibold text-[#151515]">Status: {String(t.status)}</span>
-                  </div>
-                  <h4 className="font-display text-base font-semibold text-[#151515]">{String(t.subject)}</h4>
-                  <p className="text-sm text-[#424248]">{String(t.message)}</p>
-                  <p className="text-xs text-[#5A5A62]">
-                    From: {String(t.sender_name)} ({String(t.sender_email)}) {t.sender_phone ? `· ${t.sender_phone}` : ''}
-                  </p>
-                  <div className="flex flex-wrap gap-2 pt-2">
-                    <select
-                      value={currentStatus}
-                      onChange={(e) => setTicketStatuses({...ticketStatuses, [tid]: e.target.value})}
-                      className="rounded-lg border border-[#E0E0E1] bg-white px-2.5 py-1.5 text-xs text-[#151515] focus:border-[#2B40B6] focus:outline-none"
-                    >
-                      <option value="Open">Open</option>
-                      <option value="In Review">In Review</option>
-                      <option value="Resolved">Resolved</option>
-                    </select>
-                    <input
-                      placeholder="Admin response note..."
-                      value={ticketReplies[tid] ?? String(t.admin_response || '')}
-                      onChange={(e) => setTicketReplies({...ticketReplies, [tid]: e.target.value})}
-                      className="flex-1 rounded-lg border border-[#E0E0E1] bg-white px-3 py-1.5 text-xs text-[#151515] focus:border-[#2B40B6] focus:outline-none"
-                    />
+
+            {supportSubTab === 'tickets' && (
+              <button
+                type="button"
+                onClick={() => void authDownload('/api/admin/support/export.csv', 'edutrust-support-records.csv')}
+                className="inline-flex items-center gap-1.5 rounded-lg border border-[#E0E0E1] bg-white px-3.5 py-2 text-xs font-semibold text-[#151515] hover:border-[#2B40B6] hover:text-[#2B40B6] cursor-pointer"
+              >
+                <Download className="h-3.5 w-3.5" />
+                <span>Export Support CSV</span>
+              </button>
+            )}
+          </div>
+
+          {supportSubTab === 'tickets' && (() => {
+            const complaintCategories = new Set([
+              'Incorrect Information',
+              'Report Suspicious Advertisement',
+              'Complaint / Safeguarding',
+              'School Update Request',
+              'Privacy & Data Request',
+            ]);
+            const filteredTickets = tickets.filter((t) => {
+              if (ticketFilterView === 'complaints' && !complaintCategories.has(t.category)) return false;
+              if (ticketFilterStatus !== 'All' && t.status !== ticketFilterStatus) return false;
+              if (ticketSearch.trim()) {
+                const q = ticketSearch.trim().toLowerCase();
+                const hay = [
+                  t.ticket_code,
+                  t.category,
+                  t.subject,
+                  t.sender_name,
+                  t.sender_email,
+                  t.target_reference,
+                  t.assigned_to_name || '',
+                ]
+                  .join(' ')
+                  .toLowerCase();
+                if (!hay.includes(q)) return false;
+              }
+              return true;
+            });
+
+            return (
+              <div className="space-y-4">
+                <div className="flex flex-wrap items-center gap-2.5 rounded-xl border border-[#E0E0E1] bg-white p-4">
+                  <div className="inline-flex rounded-lg bg-[#F2F2F2] p-1 text-xs">
                     <button
                       type="button"
-                      onClick={async () => {
-                        try {
-                          const res = await authFetch(`/api/admin/support/${t.id}`, {
-                            method: 'PATCH',
-                            headers: {'Content-Type': 'application/json'},
-                            body: JSON.stringify({
-                              status: currentStatus,
-                              admin_response: ticketReplies[tid] ?? String(t.admin_response || ''),
-                            }),
-                          });
-                          const d = await res.json();
-                          if (!res.ok) return flash(false, d.error || 'Failed to update ticket.');
-                          flash(true, `Ticket ${String(t.ticket_code)} saved (${currentStatus}).`);
-                          loadSupport();
-                          loadDashboard();
-                        } catch {
-                          flash(false, 'Network error updating support ticket.');
-                        }
-                      }}
-                      className="rounded-lg bg-[#2B40B6] px-3.5 py-1.5 text-xs font-semibold text-white hover:bg-[#0B0B60] cursor-pointer"
+                      onClick={() => setTicketFilterView('all')}
+                      className={`rounded-md px-3 py-1.5 font-semibold cursor-pointer ${
+                        ticketFilterView === 'all' ? 'bg-white text-[#0B0B60] shadow-xs' : 'text-[#424248]'
+                      }`}
                     >
-                      Save Ticket Update
+                      All Requests ({tickets.length})
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setTicketFilterView('complaints')}
+                      className={`rounded-md px-3 py-1.5 font-semibold cursor-pointer ${
+                        ticketFilterView === 'complaints' ? 'bg-white text-[#0B0B60] shadow-xs' : 'text-[#424248]'
+                      }`}
+                    >
+                      Complaints &amp; Reports ({tickets.filter((t) => complaintCategories.has(t.category)).length})
                     </button>
                   </div>
+
+                  <select
+                    aria-label="Filter tickets by status"
+                    value={ticketFilterStatus}
+                    onChange={(e) => setTicketFilterStatus(e.target.value)}
+                    className="rounded-lg border border-[#E0E0E1] bg-white px-3 py-2 text-xs text-[#151515]"
+                  >
+                    <option value="All">All Statuses</option>
+                    <option value="Open">Open</option>
+                    <option value="In Review">In Review</option>
+                    <option value="Awaiting User">Awaiting User</option>
+                    <option value="Resolved">Resolved</option>
+                    <option value="Closed">Closed</option>
+                  </select>
+
+                  <div className="relative flex-1 min-w-[200px]">
+                    <Search className="pointer-events-none absolute left-3 top-2.5 h-3.5 w-3.5 text-[#5A5A62]" />
+                    <input
+                      type="text"
+                      value={ticketSearch}
+                      onChange={(e) => setTicketSearch(e.target.value)}
+                      placeholder="Search code, sender, subject, school/ad reference..."
+                      className="w-full rounded-lg border border-[#E0E0E1] bg-white pl-8 pr-3 py-2 text-xs text-[#151515]"
+                    />
+                  </div>
                 </div>
-              );
-            })
+
+                {filteredTickets.length === 0 ? (
+                  <div className="rounded-xl border border-[#E0E0E1] bg-white p-8 text-center text-sm text-[#424248]">
+                    No matching support tickets or complaints found.
+                  </div>
+                ) : (
+                  filteredTickets.map((t) => {
+                    const tid = t.id;
+                    const currentStatus = ticketStatuses[tid] ?? t.status;
+                    const currentPriority = ticketPriorities[tid] ?? t.priority ?? 'Normal';
+                    const currentAssignee =
+                      ticketAssignees[tid] ?? (t.assigned_to ? String(t.assigned_to) : '');
+                    const replyDraft = ticketReplies[tid] ?? '';
+
+                    return (
+                      <div key={tid} className="rounded-xl border border-[#E0E0E1] bg-white p-5 space-y-3">
+                        <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                          <div className="flex flex-wrap items-center gap-2">
+                            <span className="font-mono font-semibold text-[#2B40B6]">{t.ticket_code}</span>
+                            <span className="text-[#5A5A62]">· {t.category}</span>
+                            <span className="text-[#5A5A62]">· Priority: {t.priority || 'Normal'}</span>
+                            {t.assigned_to_name && (
+                              <span className="text-[#15803D] font-medium">· Assigned: {t.assigned_to_name}</span>
+                            )}
+                          </div>
+                          <span className="font-semibold text-[#151515] tabular-nums">
+                            {t.status} · {t.updated_at?.slice(0, 16).replace('T', ' ')}
+                          </span>
+                        </div>
+
+                        <div>
+                          <h4 className="font-display text-base font-semibold text-[#151515]">{t.subject}</h4>
+                          {t.target_reference && (
+                            <p className="mt-0.5 text-xs font-medium text-[#2B40B6]">
+                              Reported Reference: {t.target_reference}
+                            </p>
+                          )}
+                          <p className="mt-1.5 text-sm leading-relaxed text-[#424248]">{t.message}</p>
+                        </div>
+
+                        <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-[#5A5A62]">
+                          <span>
+                            From: <strong className="text-[#151515]">{t.sender_name}</strong> ({t.sender_email})
+                            {t.sender_phone ? ` · ${t.sender_phone}` : ''}
+                          </span>
+                          {t.attachment_name && (
+                            <button
+                              type="button"
+                              onClick={() =>
+                                void authDownload(`/api/admin/support/${tid}/attachment`, t.attachment_name)
+                              }
+                              className="inline-flex items-center gap-1 rounded-md border border-[#2B40B6]/30 bg-[#2B40B6]/5 px-2.5 py-1 text-xs font-semibold text-[#2B40B6] hover:bg-[#2B40B6]/10 cursor-pointer"
+                            >
+                              <FileDown className="h-3.5 w-3.5" />
+                              <span>{t.attachment_name}</span>
+                            </button>
+                          )}
+                        </div>
+
+                        {Array.isArray(t.messages) && t.messages.length > 0 && (
+                          <div className="rounded-lg border border-[#E0E0E1] bg-[#F8F9FC] p-3 space-y-2">
+                            <div className="text-[11px] font-semibold uppercase tracking-wide text-[#5A5A62]">
+                              Confidential Conversation Log ({t.messages.length})
+                            </div>
+                            <div className="space-y-2 max-h-48 overflow-y-auto pr-1">
+                              {t.messages.map((m) => (
+                                <div
+                                  key={m.id}
+                                  className={`rounded-lg px-3 py-2 text-xs ${
+                                    m.sender_role === 'staff'
+                                      ? 'border border-[#2B40B6]/20 bg-white text-[#151515]'
+                                      : 'border border-[#E0E0E1] bg-[#F2F2F2] text-[#424248]'
+                                  }`}
+                                >
+                                  <div className="flex items-center justify-between gap-2 font-semibold">
+                                    <span>
+                                      {m.sender_name}{' '}
+                                      <span className="font-normal text-[#5A5A62]">
+                                        ({m.sender_role === 'staff' ? 'Support Staff' : 'Submitter'})
+                                      </span>
+                                    </span>
+                                    <span className="font-normal text-[11px] text-[#5A5A62] tabular-nums">
+                                      {m.created_at?.slice(0, 16).replace('T', ' ')}
+                                    </span>
+                                  </div>
+                                  <p className="mt-1 leading-relaxed">{m.body}</p>
+                                </div>
+                              ))}
+                            </div>
+                          </div>
+                        )}
+
+                        <div className="grid grid-cols-1 gap-2.5 pt-2 sm:grid-cols-3">
+                          <select
+                            aria-label="Ticket status"
+                            value={currentStatus}
+                            onChange={(e) => setTicketStatuses({...ticketStatuses, [tid]: e.target.value})}
+                            className="rounded-lg border border-[#E0E0E1] bg-white px-2.5 py-2 text-xs text-[#151515]"
+                          >
+                            <option value="Open">Open</option>
+                            <option value="In Review">In Review</option>
+                            <option value="Awaiting User">Awaiting User</option>
+                            <option value="Resolved">Resolved</option>
+                            <option value="Closed">Closed</option>
+                          </select>
+                          <select
+                            aria-label="Ticket priority"
+                            value={currentPriority}
+                            onChange={(e) => setTicketPriorities({...ticketPriorities, [tid]: e.target.value})}
+                            className="rounded-lg border border-[#E0E0E1] bg-white px-2.5 py-2 text-xs text-[#151515]"
+                          >
+                            <option value="Low">Priority: Low</option>
+                            <option value="Normal">Priority: Normal</option>
+                            <option value="High">Priority: High</option>
+                            <option value="Urgent">Priority: Urgent</option>
+                          </select>
+                          <select
+                            aria-label="Assign support ticket"
+                            value={currentAssignee}
+                            onChange={(e) => setTicketAssignees({...ticketAssignees, [tid]: e.target.value})}
+                            className="rounded-lg border border-[#E0E0E1] bg-white px-2.5 py-2 text-xs text-[#151515]"
+                          >
+                            <option value="">Unassigned</option>
+                            {staffAssignees.map((st) => (
+                              <option key={st.id} value={String(st.id)}>
+                                Assign: {st.full_name} ({st.role})
+                              </option>
+                            ))}
+                          </select>
+                        </div>
+
+                        <div className="flex flex-wrap gap-2">
+                          <input
+                            placeholder="Write official response to add to thread..."
+                            value={replyDraft}
+                            onChange={(e) => setTicketReplies({...ticketReplies, [tid]: e.target.value})}
+                            className="flex-1 min-w-[220px] rounded-lg border border-[#E0E0E1] bg-white px-3 py-2 text-xs text-[#151515] focus:border-[#2B40B6] focus:outline-none"
+                          />
+                          <button
+                            type="button"
+                            onClick={async () => {
+                              try {
+                                const res = await authFetch(`/api/admin/support/${tid}`, {
+                                  method: 'PATCH',
+                                  headers: {'Content-Type': 'application/json'},
+                                  body: JSON.stringify({
+                                    status: currentStatus,
+                                    priority: currentPriority,
+                                    assigned_to: currentAssignee ? Number(currentAssignee) : null,
+                                    reply_message: replyDraft.trim() || undefined,
+                                  }),
+                                });
+                                const d = await res.json();
+                                if (!res.ok) return flash(false, d.error || 'Failed to update ticket.');
+                                flash(true, `Ticket ${t.ticket_code} updated (${currentStatus}).`);
+                                setTicketReplies((prev) => ({...prev, [tid]: ''}));
+                                loadSupport();
+                                loadDashboard();
+                              } catch {
+                                flash(false, 'Network error updating support ticket.');
+                              }
+                            }}
+                            className="rounded-lg bg-[#2B40B6] px-4 py-2 text-xs font-semibold text-white hover:bg-[#0B0B60] cursor-pointer"
+                          >
+                            Save &amp; Send Update
+                          </button>
+                          {t.status !== 'Closed' && (
+                            <button
+                              type="button"
+                              onClick={async () => {
+                                try {
+                                  const res = await authFetch(`/api/admin/support/${tid}`, {
+                                    method: 'PATCH',
+                                    headers: {'Content-Type': 'application/json'},
+                                    body: JSON.stringify({
+                                      status: 'Closed',
+                                      reply_message: replyDraft.trim() || undefined,
+                                    }),
+                                  });
+                                  const d = await res.json();
+                                  if (!res.ok) return flash(false, d.error || 'Could not close ticket.');
+                                  flash(true, `Ticket ${t.ticket_code} closed.`);
+                                  setTicketReplies((prev) => ({...prev, [tid]: ''}));
+                                  loadSupport();
+                                  loadDashboard();
+                                } catch {
+                                  flash(false, 'Network error closing ticket.');
+                                }
+                              }}
+                              className="rounded-lg border border-[#E0E0E1] bg-[#F2F2F2] px-3.5 py-2 text-xs font-semibold text-[#151515] hover:bg-[#E0E0E1] cursor-pointer"
+                            >
+                              Close Ticket
+                            </button>
+                          )}
+                        </div>
+                      </div>
+                    );
+                  })
+                )}
+              </div>
+            );
+          })()}
+
+          {supportSubTab === 'faqs' && (
+            <div className="grid grid-cols-1 gap-6 lg:grid-cols-12">
+              <form
+                onSubmit={async (e) => {
+                  e.preventDefault();
+                  try {
+                    const isEdit = Boolean(editingFaq);
+                    const url = isEdit ? `/api/admin/faqs/${editingFaq!.id}` : '/api/admin/faqs';
+                    const payload = editingFaq || newFaq;
+                    const res = await authFetch(url, {
+                      method: isEdit ? 'PUT' : 'POST',
+                      headers: {'Content-Type': 'application/json'},
+                      body: JSON.stringify(payload),
+                    });
+                    const d = await res.json();
+                    if (!res.ok) return flash(false, d.error || 'Could not save FAQ.');
+                    flash(true, isEdit ? 'FAQ updated.' : 'New FAQ added to Help Centre.');
+                    setEditingFaq(null);
+                    setNewFaq({
+                      category: 'Student Support',
+                      question: '',
+                      answer: '',
+                      sort_order: faqsList.length + 1,
+                      is_featured: false,
+                      is_published: true,
+                    });
+                    loadSupport();
+                  } catch {
+                    flash(false, 'Network error saving FAQ.');
+                  }
+                }}
+                className="rounded-xl border border-[#E0E0E1] bg-white p-5 lg:col-span-5 space-y-3 text-xs h-fit"
+              >
+                <div className="flex items-center justify-between">
+                  <h4 className="font-display text-base font-semibold text-[#151515]">
+                    {editingFaq ? `Edit FAQ #${editingFaq.id}` : 'Add Help Centre FAQ'}
+                  </h4>
+                  {editingFaq && (
+                    <button
+                      type="button"
+                      onClick={() => setEditingFaq(null)}
+                      className="text-xs font-medium text-[#5A5A62] hover:text-[#151515] cursor-pointer"
+                    >
+                      Cancel Edit
+                    </button>
+                  )}
+                </div>
+                <div>
+                  <label className="block font-medium text-[#151515]">Category</label>
+                  <select
+                    value={editingFaq ? editingFaq.category : newFaq.category}
+                    onChange={(e) =>
+                      editingFaq
+                        ? setEditingFaq({...editingFaq, category: e.target.value})
+                        : setNewFaq({...newFaq, category: e.target.value})
+                    }
+                    className="mt-1 w-full rounded-lg border border-[#E0E0E1] px-3 py-2 text-[#151515]"
+                  >
+                    {SUPPORT_FAQ_CATEGORIES.map((cat) => (
+                      <option key={cat} value={cat}>
+                        {cat}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+                <div>
+                  <label className="block font-medium text-[#151515]">Question *</label>
+                  <input
+                    required
+                    value={editingFaq ? editingFaq.question : newFaq.question}
+                    onChange={(e) =>
+                      editingFaq
+                        ? setEditingFaq({...editingFaq, question: e.target.value})
+                        : setNewFaq({...newFaq, question: e.target.value})
+                    }
+                    className="mt-1 w-full rounded-lg border border-[#E0E0E1] px-3 py-2 text-[#151515]"
+                  />
+                </div>
+                <div>
+                  <label className="block font-medium text-[#151515]">Answer *</label>
+                  <textarea
+                    required
+                    rows={5}
+                    value={editingFaq ? editingFaq.answer : newFaq.answer}
+                    onChange={(e) =>
+                      editingFaq
+                        ? setEditingFaq({...editingFaq, answer: e.target.value})
+                        : setNewFaq({...newFaq, answer: e.target.value})
+                    }
+                    className="mt-1 w-full rounded-lg border border-[#E0E0E1] px-3 py-2 leading-relaxed text-[#151515]"
+                  />
+                </div>
+                <div className="grid grid-cols-3 gap-2 items-center">
+                  <div>
+                    <label className="block font-medium text-[#151515]">Order</label>
+                    <input
+                      type="number"
+                      value={editingFaq ? editingFaq.sort_order : newFaq.sort_order}
+                      onChange={(e) =>
+                        editingFaq
+                          ? setEditingFaq({...editingFaq, sort_order: Number(e.target.value) || 0})
+                          : setNewFaq({...newFaq, sort_order: Number(e.target.value) || 0})
+                      }
+                      className="mt-1 w-full rounded-lg border border-[#E0E0E1] px-2.5 py-1.5 text-[#151515]"
+                    />
+                  </div>
+                  <label className="flex items-center gap-1.5 pt-4 text-[#151515]">
+                    <input
+                      type="checkbox"
+                      checked={editingFaq ? Boolean(editingFaq.is_featured) : newFaq.is_featured}
+                      onChange={(e) =>
+                        editingFaq
+                          ? setEditingFaq({...editingFaq, is_featured: e.target.checked ? 1 : 0})
+                          : setNewFaq({...newFaq, is_featured: e.target.checked})
+                      }
+                    />
+                    <span>Featured</span>
+                  </label>
+                  <label className="flex items-center gap-1.5 pt-4 text-[#151515]">
+                    <input
+                      type="checkbox"
+                      checked={editingFaq ? Boolean(editingFaq.is_published) : newFaq.is_published}
+                      onChange={(e) =>
+                        editingFaq
+                          ? setEditingFaq({...editingFaq, is_published: e.target.checked ? 1 : 0})
+                          : setNewFaq({...newFaq, is_published: e.target.checked})
+                      }
+                    />
+                    <span>Published</span>
+                  </label>
+                </div>
+                <button
+                  type="submit"
+                  className="w-full rounded-lg bg-[#2B40B6] py-2 font-semibold text-white hover:bg-[#0B0B60] cursor-pointer"
+                >
+                  {editingFaq ? 'Save FAQ Changes' : 'Publish FAQ'}
+                </button>
+              </form>
+
+              <div className="lg:col-span-7 space-y-3">
+                {faqsList.map((f) => (
+                  <div key={f.id} className="rounded-xl border border-[#E0E0E1] bg-white p-4 space-y-2 text-xs">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div className="font-semibold text-[#2B40B6]">
+                        #{f.sort_order} · {f.category}
+                        {f.is_featured ? ' · Featured' : ''}
+                        {!f.is_published ? ' · Draft/Hidden' : ''}
+                      </div>
+                      <div className="flex items-center gap-2">
+                        <button
+                          type="button"
+                          onClick={() => setEditingFaq(f)}
+                          className="inline-flex items-center gap-1 font-semibold text-[#2B40B6] hover:underline cursor-pointer"
+                        >
+                          <Edit3 className="h-3.5 w-3.5" /> Edit
+                        </button>
+                        <button
+                          type="button"
+                          onClick={async () => {
+                            try {
+                              const res = await authFetch(`/api/admin/faqs/${f.id}`, {method: 'DELETE'});
+                              if (res.ok) {
+                                flash(true, 'FAQ deleted.');
+                                loadSupport();
+                              }
+                            } catch {
+                              flash(false, 'Could not delete FAQ.');
+                            }
+                          }}
+                          className="inline-flex items-center gap-1 font-semibold text-red-700 hover:underline cursor-pointer"
+                        >
+                          <Trash2 className="h-3.5 w-3.5" /> Delete
+                        </button>
+                      </div>
+                    </div>
+                    <div className="font-semibold text-sm text-[#151515]">{f.question}</div>
+                    <p className="text-[#424248] leading-relaxed">{f.answer}</p>
+                  </div>
+                ))}
+              </div>
+            </div>
           )}
         </div>
       )}
@@ -9788,7 +10480,7 @@ const AdminStaffConsole: React.FC<AdminWorkspaceProps> = ({
                   <div className="flex items-center gap-2.5">
                     {sanitizeExternalUrl(editingSchool.logo_url, false, true) && (
                       <img
-                        src={sanitizeExternalUrl(editingSchool.logo_url, false, true)!}
+                        src={apiUrl(sanitizeExternalUrl(editingSchool.logo_url, false, true)!)}
                         alt={`${editingSchool.name} logo`}
                         className="h-9 w-9 rounded border border-[#E0E0E1] bg-white object-contain p-0.5"
                       />
@@ -10260,6 +10952,7 @@ const AdminStaffConsole: React.FC<AdminWorkspaceProps> = ({
                     action_target: '',
                     external_url: '',
                     source_attribution: 'EduTrust Ghana Editorial Notice',
+                    published_at: new Date().toISOString().slice(0, 10),
                     is_published: 1,
                   });
                   loadAnnouncementsAndPolicies();
@@ -10326,12 +11019,21 @@ const AdminStaffConsole: React.FC<AdminWorkspaceProps> = ({
                   <option value="help">Support &amp; Policies</option>
                 </select>
               </div>
-              <input
-                placeholder="Official External URL (Optional https://...)"
-                value={newAnnouncement.external_url}
-                onChange={(e) => setNewAnnouncement({...newAnnouncement, external_url: e.target.value})}
-                className="w-full rounded-lg border border-[#E0E0E1] px-3 py-2 text-xs text-[#151515]"
-              />
+              <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+                <input
+                  placeholder="Official External URL (Optional https://...)"
+                  value={newAnnouncement.external_url}
+                  onChange={(e) => setNewAnnouncement({...newAnnouncement, external_url: e.target.value})}
+                  className="rounded-lg border border-[#E0E0E1] px-3 py-2 text-xs text-[#151515]"
+                />
+                <input
+                  type="date"
+                  aria-label="Announcement publication date"
+                  value={newAnnouncement.published_at}
+                  onChange={(e) => setNewAnnouncement({...newAnnouncement, published_at: e.target.value})}
+                  className="rounded-lg border border-[#E0E0E1] px-3 py-2 text-xs text-[#151515]"
+                />
+              </div>
               <textarea
                 required
                 rows={3}
@@ -10504,12 +11206,21 @@ const AdminStaffConsole: React.FC<AdminWorkspaceProps> = ({
                     className="rounded-lg border border-[#E0E0E1] px-3 py-2 text-[#151515]"
                   />
                 </div>
-                <input
-                  placeholder="External URL"
-                  value={editingAnnouncement.external_url || ''}
-                  onChange={(e) => setEditingAnnouncement({...editingAnnouncement, external_url: e.target.value})}
-                  className="w-full rounded-lg border border-[#E0E0E1] px-3 py-2 text-[#151515]"
-                />
+                <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+                  <input
+                    placeholder="External URL"
+                    value={editingAnnouncement.external_url || ''}
+                    onChange={(e) => setEditingAnnouncement({...editingAnnouncement, external_url: e.target.value})}
+                    className="rounded-lg border border-[#E0E0E1] px-3 py-2 text-[#151515]"
+                  />
+                  <input
+                    type="date"
+                    aria-label="Publication date"
+                    value={(editingAnnouncement.published_at || '').slice(0, 10)}
+                    onChange={(e) => setEditingAnnouncement({...editingAnnouncement, published_at: e.target.value})}
+                    className="rounded-lg border border-[#E0E0E1] px-3 py-2 text-[#151515]"
+                  />
+                </div>
                 <textarea
                   required
                   rows={3}
@@ -10615,96 +11326,171 @@ const AdminStaffConsole: React.FC<AdminWorkspaceProps> = ({
               </div>
 
               <div className="rounded-xl border border-[#E0E0E1] bg-white p-6 lg:col-span-7 space-y-3 text-xs">
-                <h4 className="font-display text-base font-semibold text-[#151515]">
-                  Website Public Policies Editor ({policies.length} Policies)
-                </h4>
-                {policies.length > 0 && (
-                  <>
-                    <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-3">
-                      <select
-                        aria-label="Select website policy"
-                        value={selectedPolicyId}
-                        onChange={(e) => {
-                          const next = policies.find((p) => p.id === e.target.value);
-                          setSelectedPolicyId(e.target.value);
-                          if (next) setPolicyBodyDraft(next.body.join('\n\n'));
-                        }}
-                        className="sm:col-span-2 rounded-lg border border-[#E0E0E1] px-3 py-2 text-[#151515]"
-                      >
-                        {policies.map((p) => (
-                          <option key={p.id} value={p.id}>
-                            {p.title}
-                          </option>
-                        ))}
-                      </select>
-                      <input
-                        type="date"
-                        aria-label="Last reviewed date"
-                        value={policies.find((p) => p.id === selectedPolicyId)?.updated || '2026-09-01'}
-                        onChange={(e) => {
-                          const nextVal = e.target.value;
-                          setPolicies((prev) =>
-                            prev.map((p) => (p.id === selectedPolicyId ? {...p, updated: nextVal} : p))
-                          );
-                        }}
-                        className="rounded-lg border border-[#E0E0E1] px-3 py-2 text-[#151515]"
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <h4 className="font-display text-base font-semibold text-[#151515]">
+                    Website Public Policies Editor ({policies.length} Policies)
+                  </h4>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const newId = `policy-${Date.now().toString(36)}`;
+                      const created: PolicyItem = {
+                        id: newId,
+                        title: `${policies.length + 1}. New Policy Document`,
+                        category: 'Platform Policy',
+                        updated: new Date().toISOString().slice(0, 10),
+                        status: 'Draft',
+                        requires_legal_review: true,
+                        review_note: 'Pending legal review prior to public release.',
+                        body: ['Enter policy details here.'],
+                      };
+                      setPolicies((prev) => [...prev, created]);
+                      setSelectedPolicyId(newId);
+                      setPolicyBodyDraft(created.body.join('\n\n'));
+                    }}
+                    className="inline-flex items-center gap-1 rounded-lg border border-[#E0E0E1] px-2.5 py-1.5 text-xs font-semibold text-[#2B40B6] hover:bg-[#F8F9FC] cursor-pointer"
+                  >
+                    <Plus className="h-3.5 w-3.5" /> Add Policy Document
+                  </button>
+                </div>
+
+                {policies.length > 0 && (() => {
+                  const activePolicy = policies.find((p) => p.id === selectedPolicyId) || policies[0];
+                  return (
+                    <>
+                      <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-3">
+                        <select
+                          aria-label="Select website policy"
+                          value={activePolicy.id}
+                          onChange={(e) => {
+                            const next = policies.find((p) => p.id === e.target.value);
+                            setSelectedPolicyId(e.target.value);
+                            if (next) setPolicyBodyDraft(next.body.join('\n\n'));
+                          }}
+                          className="sm:col-span-2 rounded-lg border border-[#E0E0E1] px-3 py-2 text-[#151515]"
+                        >
+                          {policies.map((p) => (
+                            <option key={p.id} value={p.id}>
+                              {p.title} {p.status === 'Draft' ? '(Draft)' : ''}
+                            </option>
+                          ))}
+                        </select>
+                        <input
+                          type="date"
+                          aria-label="Last reviewed date"
+                          value={activePolicy.updated || '2026-11-01'}
+                          onChange={(e) => {
+                            const nextVal = e.target.value;
+                            setPolicies((prev) =>
+                              prev.map((p) => (p.id === activePolicy.id ? {...p, updated: nextVal} : p))
+                            );
+                          }}
+                          className="rounded-lg border border-[#E0E0E1] px-3 py-2 text-[#151515]"
+                        />
+                      </div>
+
+                      <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-3">
+                        <input
+                          aria-label="Policy title"
+                          value={activePolicy.title || ''}
+                          onChange={(e) => {
+                            const nextTitle = e.target.value;
+                            setPolicies((prev) =>
+                              prev.map((p) => (p.id === activePolicy.id ? {...p, title: nextTitle} : p))
+                            );
+                          }}
+                          className="sm:col-span-2 w-full rounded-lg border border-[#E0E0E1] px-3 py-2 font-semibold text-[#151515]"
+                        />
+                        <select
+                          aria-label="Policy publication status"
+                          value={activePolicy.status === 'Draft' ? 'Draft' : 'Published'}
+                          onChange={(e) => {
+                            const nextStatus = e.target.value === 'Draft' ? 'Draft' : 'Published';
+                            setPolicies((prev) =>
+                              prev.map((p) => (p.id === activePolicy.id ? {...p, status: nextStatus} : p))
+                            );
+                          }}
+                          className="rounded-lg border border-[#E0E0E1] px-3 py-2 text-[#151515]"
+                        >
+                          <option value="Published">Status: Published</option>
+                          <option value="Draft">Status: Draft (Admin Only)</option>
+                        </select>
+                      </div>
+
+                      <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2 items-center">
+                        <label className="flex items-center gap-2 rounded-lg border border-amber-200 bg-amber-50/70 px-3 py-2 text-amber-950 font-medium">
+                          <input
+                            type="checkbox"
+                            checked={activePolicy.requires_legal_review !== false}
+                            onChange={(e) => {
+                              const checked = e.target.checked;
+                              setPolicies((prev) =>
+                                prev.map((p) =>
+                                  p.id === activePolicy.id ? {...p, requires_legal_review: checked} : p
+                                )
+                              );
+                            }}
+                          />
+                          <span>Flag: Requires legal review before commercial launch</span>
+                        </label>
+                        <input
+                          placeholder="Legal / governance review note..."
+                          value={activePolicy.review_note || ''}
+                          onChange={(e) => {
+                            const nextNote = e.target.value;
+                            setPolicies((prev) =>
+                              prev.map((p) => (p.id === activePolicy.id ? {...p, review_note: nextNote} : p))
+                            );
+                          }}
+                          className="rounded-lg border border-[#E0E0E1] px-3 py-2 text-[#151515]"
+                        />
+                      </div>
+
+                      <textarea
+                        rows={8}
+                        value={policyBodyDraft}
+                        onChange={(e) => setPolicyBodyDraft(e.target.value)}
+                        placeholder="Separate paragraphs with a blank line..."
+                        className="w-full rounded-lg border border-[#E0E0E1] px-3 py-2 leading-relaxed text-[#151515]"
                       />
-                    </div>
-                    <input
-                      aria-label="Policy title"
-                      value={policies.find((p) => p.id === selectedPolicyId)?.title || ''}
-                      onChange={(e) => {
-                        const nextTitle = e.target.value;
-                        setPolicies((prev) =>
-                          prev.map((p) => (p.id === selectedPolicyId ? {...p, title: nextTitle} : p))
-                        );
-                      }}
-                      className="w-full rounded-lg border border-[#E0E0E1] px-3 py-2 font-semibold text-[#151515]"
-                    />
-                    <textarea
-                      rows={9}
-                      value={policyBodyDraft}
-                      onChange={(e) => setPolicyBodyDraft(e.target.value)}
-                      placeholder="Separate paragraphs with a blank line..."
-                      className="w-full rounded-lg border border-[#E0E0E1] px-3 py-2 leading-relaxed text-[#151515]"
-                    />
-                    <button
-                      type="button"
-                      disabled={savingPolicies}
-                      onClick={async () => {
-                        const paras = policyBodyDraft
-                          .split(/\n{2,}/)
-                          .map((s) => s.trim())
-                          .filter(Boolean);
-                        if (paras.length === 0) {
-                          return flash(false, 'Policy text must contain at least one paragraph.');
-                        }
-                        const updatedList = policies.map((p) =>
-                          p.id === selectedPolicyId ? {...p, body: paras} : p
-                        );
-                        setPolicies(updatedList);
-                        setSavingPolicies(true);
-                        try {
-                          const res = await authFetch('/api/admin/policies', {
-                            method: 'PUT',
-                            headers: {'Content-Type': 'application/json'},
-                            body: JSON.stringify({policies: updatedList}),
-                          });
-                          const d = await res.json();
-                          if (!res.ok) return flash(false, d.error || 'Could not save policies.');
-                          flash(true, 'Website policy updated publicly.');
-                        } catch {
-                          flash(false, 'Network error saving website policy.');
-                        } finally {
-                          setSavingPolicies(false);
-                        }
-                      }}
-                      className="rounded-lg bg-[#2B40B6] px-4 py-2 font-semibold text-white hover:bg-[#0B0B60] cursor-pointer disabled:opacity-50"
-                    >
-                      Save Policy Updates
-                    </button>
-                  </>
-                )}
+                      <button
+                        type="button"
+                        disabled={savingPolicies}
+                        onClick={async () => {
+                          const paras = policyBodyDraft
+                            .split(/\n{2,}/)
+                            .map((s) => s.trim())
+                            .filter(Boolean);
+                          if (paras.length === 0) {
+                            return flash(false, 'Policy text must contain at least one paragraph.');
+                          }
+                          const updatedList = policies.map((p) =>
+                            p.id === activePolicy.id ? {...p, body: paras} : p
+                          );
+                          setPolicies(updatedList);
+                          setSavingPolicies(true);
+                          try {
+                            const res = await authFetch('/api/admin/policies', {
+                              method: 'PUT',
+                              headers: {'Content-Type': 'application/json'},
+                              body: JSON.stringify({policies: updatedList}),
+                            });
+                            const d = await res.json();
+                            if (!res.ok) return flash(false, d.error || 'Could not save policies.');
+                            flash(true, 'Website policy updated successfully.');
+                          } catch {
+                            flash(false, 'Network error saving website policy.');
+                          } finally {
+                            setSavingPolicies(false);
+                          }
+                        }}
+                        className="rounded-lg bg-[#2B40B6] px-4 py-2 font-semibold text-white hover:bg-[#0B0B60] cursor-pointer disabled:opacity-50"
+                      >
+                        Save Policy Updates
+                      </button>
+                    </>
+                  );
+                })()}
               </div>
             </div>
           )}
@@ -10770,7 +11556,12 @@ const AdminStaffConsole: React.FC<AdminWorkspaceProps> = ({
 
       {/* EDIT ADVERTISEMENT CAMPAIGN MODAL */}
       {editingAd && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4 overflow-y-auto">
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-label="Edit Advertisement Campaign"
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4 overflow-y-auto"
+        >
           <form
             onSubmit={handleSaveAdEdit}
             className="w-full max-w-2xl max-h-[90vh] overflow-y-auto rounded-xl border border-[#E0E0E1] bg-white p-6 space-y-3 shadow-xl text-xs"
@@ -10779,11 +11570,12 @@ const AdminStaffConsole: React.FC<AdminWorkspaceProps> = ({
               <div>
                 <h4 className="font-display text-base font-bold text-[#151515]">Edit Advertisement Campaign</h4>
                 <p className="text-[11px] text-[#5A5A62]">
-                  All campaigns remain strictly labelled Sponsored and never use private student records.
+                  Campaign #{editingAd.id} · All campaigns remain strictly labelled Sponsored and never use private student records.
                 </p>
               </div>
               <button
                 type="button"
+                aria-label="Close campaign edit form"
                 onClick={() => setEditingAd(null)}
                 className="rounded-lg p-1.5 text-[#5A5A62] hover:bg-[#F2F2F2] cursor-pointer"
               >
@@ -10793,98 +11585,132 @@ const AdminStaffConsole: React.FC<AdminWorkspaceProps> = ({
 
             <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
               {adData?.advertisers && adData.advertisers.length > 0 && (
-                <select
-                  aria-label="Edit registered advertiser"
-                  value={editingAd.advertiser_id}
-                  onChange={(e) => {
-                    const adv = adData.advertisers?.find((x) => String(x.id) === e.target.value);
-                    setEditingAd({
-                      ...editingAd,
-                      advertiser_id: e.target.value,
-                      advertiser_name: adv ? String(adv.organization_name) : editingAd.advertiser_name,
-                    });
-                  }}
-                  className="sm:col-span-2 rounded-lg border border-[#E0E0E1] px-3 py-2 text-[#151515]"
-                >
-                  <option value="">Registered Advertiser (Optional — or type below)...</option>
-                  {adData.advertisers.map((adv) => (
-                    <option key={String(adv.id)} value={String(adv.id)}>
-                      {String(adv.organization_name)} ({String(adv.category)})
-                    </option>
-                  ))}
-                </select>
+                <div className="sm:col-span-2">
+                  <label className="block text-[11px] font-medium text-[#5A5A62] mb-0.5">
+                    Linked Registered Advertiser (Optional)
+                  </label>
+                  <select
+                    aria-label="Edit registered advertiser"
+                    value={editingAd.advertiser_id}
+                    onChange={(e) => {
+                      const adv = adData.advertisers?.find((x) => String(x.id) === e.target.value);
+                      setEditingAd({
+                        ...editingAd,
+                        advertiser_id: e.target.value,
+                        advertiser_name: adv ? String(adv.organization_name) : editingAd.advertiser_name,
+                      });
+                    }}
+                    className="w-full rounded-lg border border-[#E0E0E1] px-3 py-2 text-[#151515]"
+                  >
+                    <option value="">Registered Advertiser (Optional — or type name below)...</option>
+                    {adData.advertisers.map((adv) => (
+                      <option key={String(adv.id)} value={String(adv.id)}>
+                        {String(adv.organization_name)} ({String(adv.category)}){Number(adv.is_test_data || 0) === 1 ? ' [TEST/DEMO]' : ''}
+                      </option>
+                    ))}
+                  </select>
+                </div>
               )}
-              <input
-                required
-                placeholder="Advertiser Name *"
-                value={editingAd.advertiser_name}
-                onChange={(e) => setEditingAd({...editingAd, advertiser_name: e.target.value})}
-                className="rounded-lg border border-[#E0E0E1] px-3 py-2 text-[#151515]"
-              />
-              <input
-                required
-                placeholder="Campaign Title *"
-                value={editingAd.title}
-                onChange={(e) => setEditingAd({...editingAd, title: e.target.value})}
-                className="rounded-lg border border-[#E0E0E1] px-3 py-2 text-[#151515]"
-              />
-              <select
-                aria-label="Edit campaign format"
-                value={editingAd.format}
-                onChange={(e) => setEditingAd({...editingAd, format: e.target.value})}
-                className="rounded-lg border border-[#E0E0E1] px-3 py-2 text-[#151515]"
-              >
-                <option value="Educational Banner">Educational Banner</option>
-                <option value="Sponsored School Profile">Sponsored School Profile</option>
-                <option value="Admission Announcement">Admission Announcement</option>
-                <option value="Open-Day Promotion">Open-Day Promotion</option>
-                <option value="Sponsored Programme">Sponsored Programme</option>
-                <option value="Product Promotion">Educational Product Promotion</option>
-                <option value="Advertiser Listing">Advertiser Listing</option>
-              </select>
+              <div>
+                <label className="block text-[11px] font-medium text-[#5A5A62] mb-0.5">Advertiser Name *</label>
+                <input
+                  required
+                  placeholder="Advertiser Name *"
+                  value={editingAd.advertiser_name}
+                  onChange={(e) => setEditingAd({...editingAd, advertiser_name: e.target.value})}
+                  className="w-full rounded-lg border border-[#E0E0E1] px-3 py-2 text-[#151515]"
+                />
+              </div>
+              <div>
+                <label className="block text-[11px] font-medium text-[#5A5A62] mb-0.5">Campaign Title *</label>
+                <input
+                  required
+                  placeholder="Campaign Title *"
+                  value={editingAd.title}
+                  onChange={(e) => setEditingAd({...editingAd, title: e.target.value})}
+                  className="w-full rounded-lg border border-[#E0E0E1] px-3 py-2 text-[#151515]"
+                />
+              </div>
+              <div>
+                <label className="block text-[11px] font-medium text-[#5A5A62] mb-0.5">Campaign Type / Format *</label>
+                <select
+                  aria-label="Edit campaign format"
+                  value={editingAd.format}
+                  onChange={(e) => setEditingAd({...editingAd, format: e.target.value})}
+                  className="w-full rounded-lg border border-[#E0E0E1] px-3 py-2 text-[#151515]"
+                >
+                  <option value="Educational Banner">Educational Banner</option>
+                  <option value="Sponsored School Profile">Sponsored School Profile</option>
+                  <option value="Admission Announcement">Admission Announcement</option>
+                  <option value="Open-Day Promotion">Open-Day Promotion</option>
+                  <option value="Sponsored Programme">Sponsored Programme</option>
+                  <option value="Product Promotion">Educational Product Promotion</option>
+                  <option value="Advertiser Listing">Advertiser Listing</option>
+                </select>
+              </div>
+              <div>
+                <label className="block text-[11px] font-medium text-[#5A5A62] mb-0.5">Campaign Category</label>
+                <input
+                  placeholder="Category (e.g. Education, Bookshops, Tutoring & STEM)"
+                  value={editingAd.category}
+                  onChange={(e) => setEditingAd({...editingAd, category: e.target.value})}
+                  className="w-full rounded-lg border border-[#E0E0E1] px-3 py-2 text-[#151515]"
+                />
+              </div>
               <PlacementMultiSelect
                 idPrefix="edit-ad-placement"
                 selected={editingAd.placements}
                 onChange={(placements) => setEditingAd({...editingAd, placements})}
               />
-              <select
-                aria-label="Edit sponsored institution"
-                value={editingAd.school_id}
-                onChange={(e) => setEditingAd({...editingAd, school_id: e.target.value})}
-                className="sm:col-span-2 rounded-lg border border-[#E0E0E1] px-3 py-2 text-[#151515]"
-              >
-                <option value="">Link Sponsored Institution (Optional)...</option>
-                {schools
-                  .filter((s) => !s.is_archived)
-                  .map((s) => (
-                    <option key={s.id} value={String(s.id)}>
-                      {s.name} ({s.region})
-                    </option>
-                  ))}
-              </select>
-              <select
-                aria-label="Edit approval status"
-                value={editingAd.approval_status}
-                onChange={(e) => setEditingAd({...editingAd, approval_status: e.target.value})}
-                className="rounded-lg border border-[#E0E0E1] px-3 py-2 text-[#151515]"
-              >
-                <option value="Approved">Approved</option>
-                <option value="Pending">Pending</option>
-                <option value="Paused">Paused</option>
-                <option value="Expired">Expired</option>
-                <option value="Rejected">Rejected</option>
-              </select>
-              <input
-                type="number"
-                min="0"
-                step="0.01"
-                placeholder="Fee (GHS)"
-                value={editingAd.fee_ghs}
-                onChange={(e) => setEditingAd({...editingAd, fee_ghs: e.target.value})}
-                className="rounded-lg border border-[#E0E0E1] px-3 py-2 font-mono text-[#151515]"
-              />
+              <div className="sm:col-span-2">
+                <label className="block text-[11px] font-medium text-[#5A5A62] mb-0.5">
+                  Linked Sponsored Institution (Optional)
+                </label>
+                <select
+                  aria-label="Edit sponsored institution"
+                  value={editingAd.school_id}
+                  onChange={(e) => setEditingAd({...editingAd, school_id: e.target.value})}
+                  className="w-full rounded-lg border border-[#E0E0E1] px-3 py-2 text-[#151515]"
+                >
+                  <option value="">Link Sponsored Institution (Optional)...</option>
+                  {schools
+                    .filter((s) => !s.is_archived)
+                    .map((s) => (
+                      <option key={s.id} value={String(s.id)}>
+                        {s.name} ({s.region})
+                      </option>
+                    ))}
+                </select>
+              </div>
               <div>
-                <label className="block text-[11px] text-[#5A5A62] mb-0.5">Start Date *</label>
+                <label className="block text-[11px] font-medium text-[#5A5A62] mb-0.5">Approval Status</label>
+                <select
+                  aria-label="Edit approval status"
+                  value={editingAd.approval_status}
+                  onChange={(e) => setEditingAd({...editingAd, approval_status: e.target.value})}
+                  className="w-full rounded-lg border border-[#E0E0E1] px-3 py-2 text-[#151515]"
+                >
+                  <option value="Approved">Approved</option>
+                  <option value="Pending">Pending</option>
+                  <option value="Paused">Paused</option>
+                  <option value="Expired">Expired</option>
+                  <option value="Rejected">Rejected</option>
+                </select>
+              </div>
+              <div>
+                <label className="block text-[11px] font-medium text-[#5A5A62] mb-0.5">Budget / Fee (GHS)</label>
+                <input
+                  type="number"
+                  min="0"
+                  step="0.01"
+                  placeholder="Fee (GHS)"
+                  value={editingAd.fee_ghs}
+                  onChange={(e) => setEditingAd({...editingAd, fee_ghs: e.target.value})}
+                  className="w-full rounded-lg border border-[#E0E0E1] px-3 py-2 font-mono text-[#151515]"
+                />
+              </div>
+              <div>
+                <label className="block text-[11px] font-medium text-[#5A5A62] mb-0.5">Start Date *</label>
                 <input
                   required
                   type="date"
@@ -10894,7 +11720,7 @@ const AdminStaffConsole: React.FC<AdminWorkspaceProps> = ({
                 />
               </div>
               <div>
-                <label className="block text-[11px] text-[#5A5A62] mb-0.5">End Date *</label>
+                <label className="block text-[11px] font-medium text-[#5A5A62] mb-0.5">End Date *</label>
                 <input
                   required
                   type="date"
@@ -10903,15 +11729,32 @@ const AdminStaffConsole: React.FC<AdminWorkspaceProps> = ({
                   className="w-full rounded-lg border border-[#E0E0E1] px-3 py-1.5 text-[#151515]"
                 />
               </div>
-              <input
-                required
-                type="url"
-                placeholder="Destination URL (https://... or http://...)"
-                value={editingAd.destination_url}
-                onChange={(e) => setEditingAd({...editingAd, destination_url: e.target.value})}
-                className="sm:col-span-2 rounded-lg border border-[#E0E0E1] px-3 py-2 text-[#151515]"
-              />
+              <div className="sm:col-span-2">
+                <label className="block text-[11px] font-medium text-[#5A5A62] mb-0.5">
+                  Destination URL (https://..., http://..., or #section) *
+                </label>
+                <input
+                  required
+                  type="text"
+                  placeholder="Destination URL (https://..., http://..., or #prospectus)"
+                  value={editingAd.destination_url}
+                  onChange={(e) => setEditingAd({...editingAd, destination_url: e.target.value})}
+                  className="w-full rounded-lg border border-[#E0E0E1] px-3 py-2 text-[#151515]"
+                />
+              </div>
+              <label className="sm:col-span-2 flex items-center gap-2 rounded-lg border border-[#E0E0E1] bg-[#F8F9FC] px-3 py-2 text-[#424248] cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={editingAd.is_test_data}
+                  onChange={(e) => setEditingAd({...editingAd, is_test_data: e.target.checked})}
+                  className="h-4 w-4 accent-[#2B40B6] cursor-pointer"
+                />
+                <span>Classify as <strong>Test / Demo</strong> campaign (exclude from genuine KPIs, CTR &amp; Revenue)</span>
+              </label>
               <div className="sm:col-span-2 rounded-lg border border-[#E0E0E1] bg-[#F2F2F2] p-2.5 space-y-2">
+                <label className="block text-[11px] font-medium text-[#151515]">
+                  Campaign Banner / Creative (PNG, JPG, WEBP or URL)
+                </label>
                 <div className="flex flex-wrap items-center gap-2">
                   <input
                     type="file"
@@ -10929,7 +11772,7 @@ const AdminStaffConsole: React.FC<AdminWorkspaceProps> = ({
                 {sanitizeExternalUrl(editingAd.banner_url, false, true) && (
                   <div className="flex items-center gap-3">
                     <img
-                      src={sanitizeExternalUrl(editingAd.banner_url, false, true) || undefined}
+                      src={apiUrl(sanitizeExternalUrl(editingAd.banner_url, false, true) || '') || undefined}
                       alt="Campaign banner preview"
                       referrerPolicy="no-referrer"
                       className="h-12 w-20 rounded border border-[#E0E0E1] bg-white object-cover"
@@ -10946,13 +11789,16 @@ const AdminStaffConsole: React.FC<AdminWorkspaceProps> = ({
               </div>
             </div>
 
-            <textarea
-              required
-              rows={3}
-              value={editingAd.description}
-              onChange={(e) => setEditingAd({...editingAd, description: e.target.value})}
-              className="w-full rounded-lg border border-[#E0E0E1] px-3 py-2 text-[#151515]"
-            />
+            <div>
+              <label className="block text-[11px] font-medium text-[#5A5A62] mb-0.5">Campaign Description *</label>
+              <textarea
+                required
+                rows={3}
+                value={editingAd.description}
+                onChange={(e) => setEditingAd({...editingAd, description: e.target.value})}
+                className="w-full rounded-lg border border-[#E0E0E1] px-3 py-2 text-[#151515]"
+              />
+            </div>
 
             <div className="flex justify-end gap-2 border-t border-[#E0E0E1] pt-3">
               <button
@@ -10974,8 +11820,13 @@ const AdminStaffConsole: React.FC<AdminWorkspaceProps> = ({
       )}
 
       {/* EDIT ADVERTISER MODAL */}
-      {editingAdvertiser && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4 overflow-y-auto">
+      {editingAdvertiser && !editingAd && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-label="Edit Advertiser Details"
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4 overflow-y-auto"
+        >
           <form
             onSubmit={handleSaveAdvertiserEdit}
             className="w-full max-w-lg rounded-xl border border-[#E0E0E1] bg-white p-6 space-y-3 shadow-xl text-xs"

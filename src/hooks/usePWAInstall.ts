@@ -1,4 +1,5 @@
 import {useEffect, useState} from 'react';
+import {isNativePlatform} from '../utils/nativeBridge';
 
 interface BeforeInstallPromptEvent extends Event {
   prompt: () => Promise<void>;
@@ -7,10 +8,20 @@ interface BeforeInstallPromptEvent extends Event {
 
 export function usePWAInstall() {
   const [deferredPrompt, setDeferredPrompt] = useState<BeforeInstallPromptEvent | null>(null);
+  const [isNative, setIsNative] = useState(() => isNativePlatform());
   const [isInstalled, setIsInstalled] = useState(false);
   const [isIOS, setIsIOS] = useState(false);
 
   useEffect(() => {
+    const native = isNativePlatform();
+    setIsNative(native);
+    if (native) {
+      setIsInstalled(true);
+      setDeferredPrompt(null);
+      setIsIOS(false);
+      return;
+    }
+
     const isStandalone =
       window.matchMedia('(display-mode: standalone)').matches ||
       (window.navigator as unknown as {standalone?: boolean}).standalone === true;
@@ -38,7 +49,7 @@ export function usePWAInstall() {
   }, []);
 
   const install = async () => {
-    if (!deferredPrompt) return false;
+    if (isNative || !deferredPrompt) return false;
     await deferredPrompt.prompt();
     const {outcome} = await deferredPrompt.userChoice;
     if (outcome === 'accepted') {
@@ -50,9 +61,10 @@ export function usePWAInstall() {
   };
 
   return {
-    isInstallable: !!deferredPrompt,
-    isInstalled,
-    isIOS,
+    isNative,
+    isInstallable: !isNative && !!deferredPrompt,
+    isInstalled: isNative || isInstalled,
+    isIOS: !isNative && isIOS,
     install,
   };
 }

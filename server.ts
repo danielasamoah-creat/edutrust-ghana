@@ -20,6 +20,7 @@ import {
   getFrameAncestors,
   isValidPaymentSecret,
   logActivity,
+  normalizeOrigin,
   safeCompareStrings,
 } from './src/server/security.ts';
 import {seedIfEmpty} from './src/server/seed.ts';
@@ -69,29 +70,36 @@ async function startServer() {
     })
   );
 
-  // Explicit CORS allowlist for API routes
+  // Explicit CORS allowlist for API routes (supports configured web & Capacitor native origins)
   const allowedOrigins = getAllowedOrigins();
   app.use('/api', (req, res, next) => {
     const origin = req.get('origin');
     const host = (req.get('x-forwarded-host') || req.get('host') || '').toLowerCase();
     if (origin) {
       let allowed = false;
-      try {
-        const parsed = new URL(origin);
-        if (parsed.host.toLowerCase() === host || allowedOrigins.has(parsed.origin.toLowerCase())) {
-          allowed = true;
-        } else if (!isProd && (parsed.hostname === 'localhost' || parsed.hostname === '127.0.0.1')) {
-          allowed = true;
+      const normalized = normalizeOrigin(origin);
+      if (normalized) {
+        try {
+          const parsed = new URL(origin);
+          const protocol = parsed.protocol.toLowerCase();
+          if ((protocol === 'http:' || protocol === 'https:') && host && parsed.host.toLowerCase() === host) {
+            allowed = true;
+          } else if (allowedOrigins.has(normalized)) {
+            allowed = true;
+          } else if (!isProd && (parsed.hostname === 'localhost' || parsed.hostname === '127.0.0.1')) {
+            allowed = true;
+          }
+        } catch {
+          allowed = false;
         }
-      } catch {
-        allowed = false;
       }
-      if (allowed) {
-        res.setHeader('Access-Control-Allow-Origin', origin);
+      if (allowed && normalized) {
+        res.setHeader('Access-Control-Allow-Origin', normalized);
         res.setHeader('Vary', 'Origin');
         res.setHeader('Access-Control-Allow-Credentials', 'true');
         res.setHeader('Access-Control-Allow-Methods', 'GET,POST,PUT,PATCH,DELETE,OPTIONS');
         res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization');
+        res.setHeader('Access-Control-Expose-Headers', 'Content-Disposition');
       } else {
         return res.status(403).json({error: 'Origin not allowed by CORS policy.'});
       }
@@ -239,6 +247,7 @@ async function startServer() {
       const ext = path.extname(req.path).toLowerCase();
       res.setHeader('X-Content-Type-Options', 'nosniff');
       res.setHeader('Content-Security-Policy', "default-src 'none'");
+      res.setHeader('Cross-Origin-Resource-Policy', 'cross-origin');
       res.setHeader('Content-Disposition', inlineImageExt.has(ext) ? 'inline' : 'attachment');
       next();
     },

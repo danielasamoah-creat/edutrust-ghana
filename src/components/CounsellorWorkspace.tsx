@@ -216,14 +216,21 @@ export const CounsellorWorkspace: React.FC<CounsellorWorkspaceProps> = ({
   return (
     <div className="space-y-6">
       <div className="flex flex-col gap-4 rounded-xl bg-gradient-to-r from-[#0B0B60] to-[#2B40B6] p-5 text-white shadow-sm sm:flex-row sm:items-center sm:justify-between">
-        <div>
-          <div className="flex items-center gap-2 text-xs font-medium text-white/85">
-            <Shield className="h-4 w-4" />
-            <span>COUNSELLOR WORKSPACE · {user.email}</span>
+        <div className="flex items-center gap-3.5">
+          <img
+            src="/assets/aistudio/WhatsApp_Image_2026-12-02_at_1.20.00_PM_48ae48d9.jpeg"
+            alt="EduTrust Ghana"
+            className="h-12 w-12 shrink-0 rounded-xl border border-[#D4AF37]/70 bg-white p-0.5 object-contain shadow-sm"
+          />
+          <div>
+            <div className="flex items-center gap-2 text-xs font-medium text-white/85">
+              <Shield className="h-4 w-4" />
+              <span>COUNSELLOR WORKSPACE · {user.email}</span>
+            </div>
+            <h1 className="mt-1 font-display text-2xl font-bold text-white">
+              Guidance Counsellor Portal &amp; Confidential Sessions
+            </h1>
           </div>
-          <h1 className="mt-1 font-display text-2xl font-bold text-white">
-            Guidance Counsellor Portal &amp; Confidential Sessions
-          </h1>
         </div>
         <button
           type="button"

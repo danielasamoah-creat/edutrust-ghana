@@ -45,6 +45,7 @@ import {
   type OpportunityRecord,
 } from '../types';
 import {authFetch} from '../utils/authSession';
+import {apiFetch, apiUrl} from '../utils/apiConfig';
 import {sanitizeExternalUrl} from '../utils/url';
 import {AdBanner} from './AdBanner';
 
@@ -328,7 +329,7 @@ export const OpportunitiesModule: React.FC<OpportunitiesModuleProps> = ({
       if (sortOrder !== 'default') params.set('sort', sortOrder);
       params.set('include_expired', 'true');
 
-      const res = await fetch(`/api/public/opportunities?${params.toString()}`);
+      const res = await apiFetch(`/api/public/opportunities?${params.toString()}`);
       if (!res.ok) {
         setErrorMsg('Unable to load opportunities right now. Please try again shortly.');
         return;
@@ -369,7 +370,7 @@ export const OpportunitiesModule: React.FC<OpportunitiesModuleProps> = ({
 
   // Also cache full active list once for guest deadline alerts
   useEffect(() => {
-    fetch('/api/public/opportunities?include_expired=true')
+    apiFetch('/api/public/opportunities?include_expired=true')
       .then((r) => (r.ok ? r.json() : null))
       .then((d) => {
         if (d?.opportunities) setAllActiveCache(d.opportunities);
@@ -506,7 +507,7 @@ export const OpportunitiesModule: React.FC<OpportunitiesModuleProps> = ({
   // Track real view or official application click without interrupting navigation
   const trackOpportunityEvent = (id: number, action: 'view' | 'apply_click') => {
     const payload = JSON.stringify({action});
-    const url = `/api/public/opportunities/${id}/track`;
+    const url = apiUrl(`/api/public/opportunities/${id}/track`);
     if (action === 'apply_click' && typeof navigator !== 'undefined' && navigator.sendBeacon) {
       try {
         const blob = new Blob([payload], {type: 'application/json'});
@@ -1509,7 +1510,7 @@ export const OpportunitiesModule: React.FC<OpportunitiesModuleProps> = ({
 
                       {safeDocUrl && (
                         <a
-                          href={safeDocUrl}
+                          href={apiUrl(safeDocUrl)}
                           target="_blank"
                           rel="noopener noreferrer"
                           className="inline-flex min-h-[36px] items-center gap-1 text-xs font-semibold text-[#2B40B6] hover:underline"
@@ -1794,7 +1795,7 @@ export const OpportunitiesModule: React.FC<OpportunitiesModuleProps> = ({
                   <div className="flex flex-wrap items-center gap-2.5">
                     {safeDocUrl && (
                       <a
-                        href={safeDocUrl}
+                        href={apiUrl(safeDocUrl)}
                         target="_blank"
                         rel="noopener noreferrer"
                         className="inline-flex min-h-[40px] items-center gap-1.5 rounded-lg border border-[#2B40B6] bg-white px-3.5 py-2 text-xs font-semibold text-[#2B40B6] hover:bg-[#F5F7FB]"

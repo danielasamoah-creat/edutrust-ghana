@@ -1,7 +1,8 @@
 import React, {useState} from 'react';
-import {ShieldCheck, X} from 'lucide-react';
+import {X} from 'lucide-react';
 import type {AuthUser} from '../types';
 import {authFetch, setSessionToken} from '../utils/authSession';
+import {apiFetch} from '../utils/apiConfig';
 
 interface AuthModalProps {
   bootstrapRequired: boolean;
@@ -99,7 +100,7 @@ export const AuthModal: React.FC<AuthModalProps> = ({
     setInfo('');
     setBusy(true);
     try {
-      const res = await fetch('/api/auth/password-reset-request', {
+      const res = await apiFetch('/api/auth/password-reset-request', {
         method: 'POST',
         headers: {'Content-Type': 'application/json'},
         body: JSON.stringify({email}),
@@ -124,7 +125,7 @@ export const AuthModal: React.FC<AuthModalProps> = ({
     setInfo('');
     setBusy(true);
     try {
-      const res = await fetch('/api/auth/password-reset-confirm', {
+      const res = await apiFetch('/api/auth/password-reset-confirm', {
         method: 'POST',
         headers: {'Content-Type': 'application/json'},
         body: JSON.stringify({email, resetCode, newPassword: password}),
@@ -146,11 +147,15 @@ export const AuthModal: React.FC<AuthModalProps> = ({
   };
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-[#0B0B60]/65 p-4">
-      <div className="w-full max-w-md overflow-hidden rounded-xl border border-[#E0E0E1] bg-white shadow-xl">
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-[#0B0B60]/65 p-4 pt-[max(1rem,env(safe-area-inset-top,0px))] pb-[max(1rem,env(safe-area-inset-bottom,0px))]">
+      <div className="max-h-[92dvh] w-full max-w-md overflow-y-auto rounded-xl border border-[#E0E0E1] bg-white shadow-xl">
         <div className="flex items-start justify-between bg-gradient-to-r from-[#0B0B60] to-[#2B40B6] px-6 py-4 text-white">
           <div className="flex items-center gap-2.5">
-            <ShieldCheck className="h-5 w-5 text-[#F2F2F2] shrink-0" />
+            <img
+              src="/assets/aistudio/WhatsApp_Image_2026-12-02_at_1.20.00_PM_48ae48d9.jpeg"
+              alt="EduTrust Ghana"
+              className="h-11 w-11 shrink-0 rounded-lg border border-[#D4AF37]/70 bg-white p-0.5 object-contain"
+            />
             <div>
               <h3 className="font-display text-lg font-bold text-white">
                 {mode === 'bootstrap'

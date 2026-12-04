@@ -367,19 +367,56 @@ export function createAuthMiddleware(db: Database.Database) {
   };
 }
 
+const NATIVE_APP_ORIGINS = [
+  'capacitor://localhost',
+  'ionic://localhost',
+  'https://localhost',
+  'http://localhost',
+] as const;
+
+export function isNativeAppOriginsEnabled(): boolean {
+  const raw = (process.env.ALLOW_NATIVE_APP_ORIGINS || '').trim().toLowerCase();
+  return raw === 'true' || raw === '1';
+}
+
+export function normalizeOrigin(raw: unknown): string | null {
+  if (typeof raw !== 'string') return null;
+  const trimmed = raw.trim();
+  if (!trimmed || trimmed === '*' || trimmed === 'MY_APP_URL' || /\s/.test(trimmed)) {
+    return null;
+  }
+  try {
+    const parsed = new URL(trimmed);
+    const protocol = parsed.protocol.toLowerCase();
+    if (
+      protocol !== 'http:' &&
+      protocol !== 'https:' &&
+      protocol !== 'capacitor:' &&
+      protocol !== 'ionic:'
+    ) {
+      return null;
+    }
+    if (!parsed.host || parsed.username || parsed.password) {
+      return null;
+    }
+    return `${protocol}//${parsed.host.toLowerCase()}`;
+  } catch {
+    return null;
+  }
+}
+
 export function getAllowedOrigins(): Set<string> {
   const origins = new Set<string>();
   const candidates = [process.env.APP_URL, ...(process.env.CORS_ORIGIN || '').split(',')];
   for (const item of candidates) {
-    const trimmed = item?.trim();
-    if (!trimmed || trimmed === '*' || trimmed === 'MY_APP_URL') continue;
-    try {
-      const parsed = new URL(trimmed);
-      if (parsed.protocol === 'http:' || parsed.protocol === 'https:') {
-        origins.add(parsed.origin.toLowerCase());
-      }
-    } catch {
-      // ignore invalid URLs
+    const normalized = normalizeOrigin(item);
+    if (normalized) {
+      origins.add(normalized);
+    }
+  }
+  if (isNativeAppOriginsEnabled()) {
+    for (const nativeOrigin of NATIVE_APP_ORIGINS) {
+      origins.add(nativeOrigin);
     }
   }
   return origins;
@@ -434,6 +471,7 @@ export function getEnvironmentDiagnostics() {
     dbPath: process.env.DB_PATH || './data/shs-guide.db',
     sessionSecretSource: cachedSecretSource,
     allowedOrigins: Array.from(allowedOrigins),
+    nativeAppOriginsEnabled: isNativeAppOriginsEnabled(),
     frameAncestors,
     warnings,
   };
@@ -453,10 +491,15 @@ export function createCsrfOriginMiddleware() {
     const allowedOrigins = getAllowedOrigins();
 
     const checkUrlOrigin = (raw: string): boolean => {
+      const normalized = normalizeOrigin(raw);
+      if (!normalized) return false;
       try {
         const parsed = new URL(raw);
-        if (host && parsed.host.toLowerCase() === host) return true;
-        if (allowedOrigins.has(parsed.origin.toLowerCase())) return true;
+        const protocol = parsed.protocol.toLowerCase();
+        if ((protocol === 'http:' || protocol === 'https:') && host && parsed.host.toLowerCase() === host) {
+          return true;
+        }
+        if (allowedOrigins.has(normalized)) return true;
         return false;
       } catch {
         return false;

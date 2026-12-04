@@ -302,7 +302,7 @@ export function createAdminRouter(db: Database.Database): Router {
     const activeAds = (
       db
         .prepare(
-          "SELECT COUNT(*) AS cnt FROM advertisements WHERE approval_status = 'Approved' AND (start_date = '' OR start_date <= ?) AND (end_date = '' OR end_date >= ?)"
+          "SELECT COUNT(*) AS cnt FROM advertisements WHERE is_archived = 0 AND is_test_data = 0 AND approval_status = 'Approved' AND (start_date = '' OR start_date <= ?) AND (end_date = '' OR end_date >= ?)"
         )
         .get(accraToday, accraToday) as {cnt: number}
     ).cnt;
@@ -310,16 +310,30 @@ export function createAdminRouter(db: Database.Database): Router {
     const sponsoredSchools = (
       db
         .prepare(
-          "SELECT COUNT(*) AS cnt FROM advertisements WHERE approval_status = 'Approved' AND (start_date = '' OR start_date <= ?) AND (end_date = '' OR end_date >= ?) AND (school_id IS NOT NULL OR format IN ('Sponsored School Profile', 'Open-Day Promotion', 'Admission Announcement'))"
+          "SELECT COUNT(*) AS cnt FROM advertisements WHERE is_archived = 0 AND is_test_data = 0 AND approval_status = 'Approved' AND (start_date = '' OR start_date <= ?) AND (end_date = '' OR end_date >= ?) AND (school_id IS NOT NULL OR format IN ('Sponsored School Profile', 'Open-Day Promotion', 'Admission Announcement'))"
         )
         .get(accraToday, accraToday) as {cnt: number}
     ).cnt;
 
-    const adTotals = db
+    const totalGenuineAdsCount = (
+      db
+        .prepare('SELECT COUNT(*) AS cnt FROM advertisements WHERE is_archived = 0 AND is_test_data = 0')
+        .get() as {cnt: number}
+    ).cnt;
+    const genuineEventTotals = db
       .prepare(
-        'SELECT COUNT(*) AS total_ads, COALESCE(SUM(impressions_count), 0) AS total_impressions, COALESCE(SUM(clicks_count), 0) AS total_clicks FROM advertisements'
+        `SELECT
+           COALESCE(SUM(CASE WHEN event_type = 'impression' THEN 1 ELSE 0 END), 0) AS total_impressions,
+           COALESCE(SUM(CASE WHEN event_type = 'click' THEN 1 ELSE 0 END), 0) AS total_clicks
+         FROM ad_events
+         WHERE is_test_data = 0`
       )
-      .get() as {total_ads: number; total_impressions: number; total_clicks: number};
+      .get() as {total_impressions: number; total_clicks: number};
+    const adTotals = {
+      total_ads: totalGenuineAdsCount,
+      total_impressions: genuineEventTotals.total_impressions,
+      total_clicks: genuineEventTotals.total_clicks,
+    };
     const adCtrPercent =
       adTotals.total_impressions > 0
         ? Number(((adTotals.total_clicks / adTotals.total_impressions) * 100).toFixed(2))
@@ -327,10 +341,23 @@ export function createAdminRouter(db: Database.Database): Router {
     const rawTopAds = isAdmin
       ? (db
           .prepare(
-            `SELECT id, advertiser_name, title, placement, format, approval_status, start_date, end_date,
-               impressions_count, clicks_count, fee_ghs
-             FROM advertisements
-             ORDER BY impressions_count DESC, clicks_count DESC, id DESC
+            `SELECT a.id, a.advertiser_name, a.title, a.placement, a.format, a.approval_status,
+                    a.is_archived, a.is_test_data, a.start_date, a.end_date, a.fee_ghs,
+                    COALESCE(ev.impressions, 0) AS impressions_count,
+                    COALESCE(ev.clicks, 0) AS clicks_count,
+                    COALESCE(ev.impressions, 0) AS recorded_impressions,
+                    COALESCE(ev.clicks, 0) AS recorded_clicks
+             FROM advertisements a
+             LEFT JOIN (
+               SELECT advertisement_id,
+                      SUM(CASE WHEN event_type = 'impression' THEN 1 ELSE 0 END) AS impressions,
+                      SUM(CASE WHEN event_type = 'click' THEN 1 ELSE 0 END) AS clicks
+               FROM ad_events
+               WHERE is_test_data = 0
+               GROUP BY advertisement_id
+             ) ev ON ev.advertisement_id = a.id
+             WHERE a.is_test_data = 0
+             ORDER BY recorded_impressions DESC, recorded_clicks DESC, a.is_archived ASC, a.id DESC
              LIMIT 6`
           )
           .all() as Array<Record<string, unknown>>)
@@ -362,13 +389,17 @@ export function createAdminRouter(db: Database.Database): Router {
     });
 
     const openSupportTickets = isAdmin
-      ? (db.prepare("SELECT COUNT(*) AS cnt FROM support_requests WHERE status != 'Resolved'").get() as {cnt: number}).cnt
+      ? (
+          db
+            .prepare("SELECT COUNT(*) AS cnt FROM support_requests WHERE status NOT IN ('Resolved', 'Closed')")
+            .get() as {cnt: number}
+        ).cnt
       : 0;
 
     const adRevenueGhs = isAdmin
       ? ((
           db
-            .prepare("SELECT COALESCE(SUM(amount_ghs), 0) AS total FROM ad_payments WHERE status IN ('Verified', 'Recorded')")
+            .prepare("SELECT COALESCE(SUM(amount_ghs), 0) AS total FROM ad_payments WHERE is_test_data = 0 AND status IN ('Verified', 'Recorded')")
             .get() as {total: number}
         ).total)
       : 0;
@@ -390,20 +421,20 @@ export function createAdminRouter(db: Database.Database): Router {
     ).cnt;
     const adEventsLast7Days = (
       db
-        .prepare("SELECT COUNT(*) AS cnt FROM ad_events WHERE created_at >= datetime('now', '-7 days')")
+        .prepare("SELECT COUNT(*) AS cnt FROM ad_events WHERE is_test_data = 0 AND created_at >= datetime('now', '-7 days')")
         .get() as {cnt: number}
     ).cnt;
     const adImpressionsLast7Days = (
       db
         .prepare(
-          "SELECT COUNT(*) AS cnt FROM ad_events WHERE event_type = 'impression' AND created_at >= datetime('now', '-7 days')"
+          "SELECT COUNT(*) AS cnt FROM ad_events WHERE is_test_data = 0 AND event_type = 'impression' AND created_at >= datetime('now', '-7 days')"
         )
         .get() as {cnt: number}
     ).cnt;
     const adClicksLast7Days = (
       db
         .prepare(
-          "SELECT COUNT(*) AS cnt FROM ad_events WHERE event_type = 'click' AND created_at >= datetime('now', '-7 days')"
+          "SELECT COUNT(*) AS cnt FROM ad_events WHERE is_test_data = 0 AND event_type = 'click' AND created_at >= datetime('now', '-7 days')"
         )
         .get() as {cnt: number}
     ).cnt;
@@ -2124,6 +2155,15 @@ export function createAdminRouter(db: Database.Database): Router {
       : [];
 
     const isDateVerified = Boolean(b.is_date_verified && startDate) ? 1 : 0;
+    const publishedAtRaw = typeof b.published_at === 'string' ? b.published_at.trim() : '';
+    if (publishedAtRaw && !/^\d{4}-\d{2}-\d{2}$/.test(publishedAtRaw)) {
+      return res.status(400).json({error: 'Publication date must use YYYY-MM-DD format.'});
+    }
+    const publishedAt = publishedAtRaw || new Date().toISOString().slice(0, 10);
+    const issuingAuthority =
+      typeof b.issuing_authority === 'string' && b.issuing_authority.trim()
+        ? b.issuing_authority.trim().slice(0, 160)
+        : 'WAEC Ghana';
 
     const info = db
       .prepare(
@@ -2131,8 +2171,8 @@ export function createAdminRouter(db: Database.Database): Router {
           exam_type, candidate_category, sitting_label, academic_year,
           start_date, end_date, is_date_verified, timetable_status,
           timetable_pdf_url, official_source_url, registration_window,
-          registration_guidance, papers_json, source_attribution, is_published
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+          registration_guidance, papers_json, issuing_authority, published_at, source_attribution, is_published
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
       )
       .run(
         examType,
@@ -2148,6 +2188,8 @@ export function createAdminRouter(db: Database.Database): Router {
         String(b.registration_window || '').trim(),
         String(b.registration_guidance || '').trim(),
         JSON.stringify(papers),
+        issuingAuthority,
+        publishedAt,
         String(b.source_attribution || 'WAEC Ghana (Official Portal)').trim(),
         b.is_published === 0 || b.is_published === false ? 0 : 1
       );
@@ -2238,6 +2280,19 @@ export function createAdminRouter(db: Database.Database): Router {
         ? Number(existing.is_date_verified || 0)
         : 0;
 
+    const publishedAtRaw = typeof b.published_at === 'string' ? b.published_at.trim() : '';
+    if (publishedAtRaw && !/^\d{4}-\d{2}-\d{2}$/.test(publishedAtRaw)) {
+      return res.status(400).json({error: 'Publication date must use YYYY-MM-DD format.'});
+    }
+    const nextPublishedAt =
+      publishedAtRaw ||
+      String(existing.published_at || '').trim() ||
+      new Date().toISOString().slice(0, 10);
+    const nextIssuingAuthority =
+      typeof b.issuing_authority === 'string' && b.issuing_authority.trim()
+        ? b.issuing_authority.trim().slice(0, 160)
+        : String(existing.issuing_authority || '').trim() || 'WAEC Ghana';
+
     db.prepare(
       `UPDATE exam_schedules SET
         exam_type = ?,
@@ -2253,6 +2308,8 @@ export function createAdminRouter(db: Database.Database): Router {
         registration_window = ?,
         registration_guidance = ?,
         papers_json = ?,
+        issuing_authority = ?,
+        published_at = ?,
         source_attribution = ?,
         is_published = ?,
         updated_at = datetime('now')
@@ -2273,6 +2330,8 @@ export function createAdminRouter(db: Database.Database): Router {
       typeof b.registration_window === 'string' ? b.registration_window.trim() : existing.registration_window,
       typeof b.registration_guidance === 'string' ? b.registration_guidance.trim() : existing.registration_guidance,
       papersJson,
+      nextIssuingAuthority,
+      nextPublishedAt,
       typeof b.source_attribution === 'string' && b.source_attribution.trim()
         ? b.source_attribution.trim()
         : existing.source_attribution,
@@ -2875,27 +2934,161 @@ export function createAdminRouter(db: Database.Database): Router {
     res.send(csv);
   });
 
-  // --- SUPPORT REQUESTS (ADMIN ONLY) ---
-  router.get('/support', requireRole(...ADMIN_ROLES), (_req, res) => {
-    const tickets = db.prepare('SELECT * FROM support_requests ORDER BY id DESC').all();
-    res.json({tickets});
+  // --- SUPPORT REQUESTS, COMPLAINTS & HELP CENTRE FAQS (ADMIN ONLY) ---
+  const SUPPORT_ATTACH_DIR = path.resolve(process.cwd(), 'data', 'support-attachments');
+  const COMPLAINT_CATEGORIES = new Set([
+    'Incorrect Information',
+    'Report Suspicious Advertisement',
+    'Complaint / Safeguarding',
+    'School Update Request',
+    'Privacy & Data Request',
+  ]);
+
+  router.get('/support', requireRole(...ADMIN_ROLES), (req, res) => {
+    const statusFilter = typeof req.query.status === 'string' ? req.query.status.trim() : '';
+    const categoryFilter = typeof req.query.category === 'string' ? req.query.category.trim() : '';
+    const complaintsOnly = req.query.complaintsOnly === '1' || req.query.complaintsOnly === 'true';
+
+    const conds: string[] = ['1 = 1'];
+    const params: unknown[] = [];
+    if (statusFilter && statusFilter !== 'All') {
+      conds.push('status = ?');
+      params.push(statusFilter);
+    }
+    if (categoryFilter && categoryFilter !== 'All') {
+      conds.push('category = ?');
+      params.push(categoryFilter);
+    }
+    if (complaintsOnly) {
+      const list = Array.from(COMPLAINT_CATEGORIES);
+      conds.push(`category IN (${list.map(() => '?').join(',')})`);
+      params.push(...list);
+    }
+
+    const rawTickets = db
+      .prepare(
+        `SELECT id, ticket_code, user_id, category, sender_name, sender_email, sender_phone,
+                subject, message, target_reference, attachment_name, attachment_mime, attachment_size_bytes,
+                status, priority, assigned_to, assigned_to_name, admin_response,
+                resolved_at, closed_at, created_at, updated_at
+         FROM support_requests
+         WHERE ${conds.join(' AND ')}
+         ORDER BY CASE status WHEN 'Open' THEN 0 WHEN 'In Review' THEN 1 WHEN 'Awaiting User' THEN 2 WHEN 'Resolved' THEN 3 ELSE 4 END, id DESC`
+      )
+      .all(...params) as Array<Record<string, unknown>>;
+
+    const ticketIds = rawTickets.map((t) => Number(t.id));
+    const messagesByTicket = new Map<number, Array<Record<string, unknown>>>();
+    if (ticketIds.length > 0) {
+      const msgs = db
+        .prepare(
+          `SELECT id, ticket_id, sender_role, sender_name, sender_user_id, body, created_at
+           FROM support_ticket_messages
+           WHERE ticket_id IN (${ticketIds.map(() => '?').join(',')})
+           ORDER BY id ASC`
+        )
+        .all(...ticketIds) as Array<Record<string, unknown>>;
+      for (const m of msgs) {
+        const tid = Number(m.ticket_id);
+        const list = messagesByTicket.get(tid) || [];
+        list.push(m);
+        messagesByTicket.set(tid, list);
+      }
+    }
+
+    const tickets = rawTickets.map((t) => ({
+      ...t,
+      messages: messagesByTicket.get(Number(t.id)) || [],
+    }));
+
+    const staffAssignees = db
+      .prepare(
+        `SELECT id, full_name, email, role
+         FROM users
+         WHERE is_active = 1 AND role IN ('super_admin', 'admin', 'teacher', 'content_manager', 'counsellor')
+         ORDER BY full_name ASC`
+      )
+      .all();
+
+    res.json({tickets, staffAssignees});
   });
 
   router.patch('/support/:id', requireRole(...ADMIN_ROLES), (req, res) => {
     const id = Number(req.params.id);
-    if (!Number.isInteger(id)) return res.status(400).json({error: 'Invalid ticket ID.'});
-    const {status, admin_response} = req.body || {};
-    const safeStatus = ['Open', 'In Review', 'Resolved'].includes(status) ? status : null;
-    const info = db
-      .prepare(
+    if (!Number.isInteger(id) || id <= 0) return res.status(400).json({error: 'Invalid ticket ID.'});
+    const existing = db.prepare('SELECT id, ticket_code, status, admin_response FROM support_requests WHERE id = ?').get(id) as
+      | {id: number; ticket_code: string; status: string; admin_response: string}
+      | undefined;
+    if (!existing) return res.status(404).json({error: 'Support ticket not found.'});
+
+    const b = req.body || {};
+    const safeStatus = ['Open', 'In Review', 'Awaiting User', 'Resolved', 'Closed'].includes(String(b.status))
+      ? String(b.status)
+      : null;
+    const safePriority = ['Low', 'Normal', 'High', 'Urgent'].includes(String(b.priority))
+      ? String(b.priority)
+      : null;
+
+    let assignedToClause: number | null | undefined = undefined;
+    let assignedToNameClause: string | undefined = undefined;
+    if (b.assigned_to !== undefined) {
+      if (b.assigned_to === null || b.assigned_to === '' || Number(b.assigned_to) === 0) {
+        assignedToClause = null;
+        assignedToNameClause = '';
+      } else {
+        const staffId = Number(b.assigned_to);
+        const staffUser = db
+          .prepare('SELECT id, full_name FROM users WHERE id = ? AND is_active = 1')
+          .get(staffId) as {id: number; full_name: string} | undefined;
+        if (!staffUser) {
+          return res.status(400).json({error: 'Selected assignee account does not exist or is inactive.'});
+        }
+        assignedToClause = staffUser.id;
+        assignedToNameClause = staffUser.full_name;
+      }
+    }
+
+    const rawResponse = typeof b.admin_response === 'string' ? b.admin_response.trim() : null;
+    const explicitReply = typeof b.reply_message === 'string' ? b.reply_message.trim() : '';
+
+    const resolvedAtUpdate =
+      safeStatus === 'Resolved' ? "datetime('now')" : 'resolved_at';
+    const closedAtUpdate =
+      safeStatus === 'Closed' ? "datetime('now')" : safeStatus ? "''" : 'closed_at';
+
+    const tx = db.transaction(() => {
+      db.prepare(
         `UPDATE support_requests SET
           status = COALESCE(?, status),
+          priority = COALESCE(?, priority),
+          assigned_to = CASE WHEN ? THEN ? ELSE assigned_to END,
+          assigned_to_name = CASE WHEN ? THEN ? ELSE assigned_to_name END,
           admin_response = COALESCE(?, admin_response),
+          resolved_at = ${resolvedAtUpdate},
+          closed_at = ${closedAtUpdate},
           updated_at = datetime('now')
          WHERE id = ?`
-      )
-      .run(safeStatus, admin_response ?? null, id);
-    if (info.changes === 0) return res.status(404).json({error: 'Support ticket not found.'});
+      ).run(
+        safeStatus,
+        safePriority,
+        assignedToClause !== undefined ? 1 : 0,
+        assignedToClause ?? null,
+        assignedToNameClause !== undefined ? 1 : 0,
+        assignedToNameClause ?? '',
+        explicitReply ? explicitReply : rawResponse,
+        id
+      );
+
+      const textToAppend = explicitReply || (rawResponse && rawResponse !== (existing.admin_response || '').trim() ? rawResponse : '');
+      if (textToAppend) {
+        db.prepare(
+          `INSERT INTO support_ticket_messages (ticket_id, sender_role, sender_name, sender_user_id, body)
+           VALUES (?, 'staff', ?, ?, ?)`
+        ).run(id, req.user?.full_name || 'Support Administrator', req.user?.id ?? null, textToAppend.slice(0, 4000));
+      }
+    });
+    tx();
+
     logActivity(db, {
       actorUserId: req.user?.id,
       actorEmail: req.user?.email,
@@ -2903,7 +3096,230 @@ export function createAdminRouter(db: Database.Database): Router {
       action: 'UPDATE_SUPPORT_TICKET',
       targetType: 'support_request',
       targetId: id,
-      details: `Status -> ${safeStatus || 'updated'}`,
+      details: `${existing.ticket_code}: Status=${safeStatus || existing.status}${assignedToNameClause !== undefined ? ` Assignee=${assignedToNameClause || 'Unassigned'}` : ''}`,
+      ipAddress: req.ip || '',
+    });
+    res.json({ok: true});
+  });
+
+  router.post('/support/:id/reply', requireRole(...ADMIN_ROLES), (req, res) => {
+    const id = Number(req.params.id);
+    if (!Number.isInteger(id) || id <= 0) return res.status(400).json({error: 'Invalid ticket ID.'});
+    const existing = db.prepare('SELECT id, ticket_code, status FROM support_requests WHERE id = ?').get(id) as
+      | {id: number; ticket_code: string; status: string}
+      | undefined;
+    if (!existing) return res.status(404).json({error: 'Support ticket not found.'});
+
+    const body = typeof req.body?.body === 'string' ? req.body.body.trim() : '';
+    if (body.length < 2 || body.length > 4000) {
+      return res.status(400).json({error: 'Reply text must be between 2 and 4000 characters.'});
+    }
+    const nextStatus = ['Open', 'In Review', 'Awaiting User', 'Resolved', 'Closed'].includes(String(req.body?.status))
+      ? String(req.body.status)
+      : existing.status === 'Open'
+      ? 'In Review'
+      : existing.status;
+
+    const tx = db.transaction(() => {
+      db.prepare(
+        `INSERT INTO support_ticket_messages (ticket_id, sender_role, sender_name, sender_user_id, body)
+         VALUES (?, 'staff', ?, ?, ?)`
+      ).run(id, req.user?.full_name || 'Support Administrator', req.user?.id ?? null, body);
+
+      db.prepare(
+        `UPDATE support_requests
+         SET status = ?,
+             admin_response = ?,
+             resolved_at = CASE WHEN ? = 'Resolved' THEN datetime('now') ELSE resolved_at END,
+             closed_at = CASE WHEN ? = 'Closed' THEN datetime('now') ELSE '' END,
+             updated_at = datetime('now')
+         WHERE id = ?`
+      ).run(nextStatus, body, nextStatus, nextStatus, id);
+    });
+    tx();
+
+    logActivity(db, {
+      actorUserId: req.user?.id,
+      actorEmail: req.user?.email,
+      actorRole: req.user?.role,
+      action: 'REPLY_SUPPORT_TICKET',
+      targetType: 'support_request',
+      targetId: id,
+      details: `Staff response added to ${existing.ticket_code} (${nextStatus})`,
+      ipAddress: req.ip || '',
+    });
+    res.status(201).json({ok: true});
+  });
+
+  router.get('/support/:id/attachment', requireRole(...ADMIN_ROLES), (req, res) => {
+    const id = Number(req.params.id);
+    if (!Number.isInteger(id) || id <= 0) return res.status(400).json({error: 'Invalid ticket ID.'});
+    const row = db
+      .prepare('SELECT attachment_name, attachment_stored_name, attachment_mime FROM support_requests WHERE id = ?')
+      .get(id) as
+      | {attachment_name: string; attachment_stored_name: string; attachment_mime: string}
+      | undefined;
+    if (!row || !row.attachment_stored_name) {
+      return res.status(404).json({error: 'No attachment found for this ticket.'});
+    }
+    const safeFile = path.basename(row.attachment_stored_name);
+    const resolvedPath = path.resolve(SUPPORT_ATTACH_DIR, safeFile);
+    if (!resolvedPath.startsWith(SUPPORT_ATTACH_DIR + path.sep) || !fs.existsSync(resolvedPath)) {
+      return res.status(404).json({error: 'Attachment file is missing from storage.'});
+    }
+    const downloadName = path.basename(row.attachment_name || safeFile).replace(/["\r\n]/g, '');
+    res.setHeader('Content-Type', row.attachment_mime || 'application/octet-stream');
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('Content-Security-Policy', "default-src 'none'");
+    res.setHeader('Content-Disposition', `attachment; filename="${downloadName}"`);
+    return res.sendFile(resolvedPath);
+  });
+
+  router.get('/support/export.csv', requireRole(...ADMIN_ROLES), (_req, res) => {
+    const rows = db
+      .prepare(
+        `SELECT ticket_code, category, priority, status, sender_name, sender_email, sender_phone,
+                subject, target_reference, assigned_to_name, attachment_name, admin_response, created_at, updated_at
+         FROM support_requests
+         ORDER BY id DESC`
+      )
+      .all() as Array<Record<string, unknown>>;
+    const headers = [
+      'Ticket Code',
+      'Category',
+      'Priority',
+      'Status',
+      'Sender Name',
+      'Sender Email',
+      'Sender Phone',
+      'Subject',
+      'Target Reference',
+      'Assigned To',
+      'Attachment',
+      'Latest Staff Response',
+      'Created At',
+      'Updated At',
+    ];
+    const lines = [headers.join(',')];
+    for (const r of rows) {
+      lines.push(
+        [
+          r.ticket_code,
+          r.category,
+          r.priority,
+          r.status,
+          r.sender_name,
+          r.sender_email,
+          r.sender_phone,
+          r.subject,
+          r.target_reference,
+          r.assigned_to_name,
+          r.attachment_name,
+          r.admin_response,
+          r.created_at,
+          r.updated_at,
+        ]
+          .map((v) => csvEscape(v))
+          .join(',')
+      );
+    }
+    res.setHeader('Content-Type', 'text/csv; charset=utf-8');
+    res.setHeader('Content-Disposition', 'attachment; filename="edutrust-support-records.csv"');
+    res.send(lines.join('\n'));
+  });
+
+  // --- HELP CENTRE FAQS MANAGEMENT (ADMIN ONLY) ---
+  router.get('/faqs', requireRole(...ADMIN_ROLES), (_req, res) => {
+    const faqs = db
+      .prepare('SELECT * FROM support_faqs ORDER BY sort_order ASC, id ASC')
+      .all();
+    res.json({faqs});
+  });
+
+  router.post('/faqs', requireRole(...ADMIN_ROLES), (req, res) => {
+    const b = req.body || {};
+    const category = typeof b.category === 'string' && b.category.trim() ? b.category.trim().slice(0, 80) : 'General & Policies';
+    const question = typeof b.question === 'string' ? b.question.trim() : '';
+    const answer = typeof b.answer === 'string' ? b.answer.trim() : '';
+    const sortOrder = Number.isFinite(Number(b.sort_order)) ? Number(b.sort_order) : 0;
+    const isFeatured = b.is_featured ? 1 : 0;
+    const isPublished = b.is_published === 0 || b.is_published === false ? 0 : 1;
+
+    if (question.length < 5 || answer.length < 10) {
+      return res.status(400).json({error: 'FAQ question and detailed answer are required.'});
+    }
+
+    const info = db
+      .prepare(
+        `INSERT INTO support_faqs (category, question, answer, sort_order, is_featured, is_published)
+         VALUES (?, ?, ?, ?, ?, ?)`
+      )
+      .run(category, question.slice(0, 400), answer.slice(0, 4000), sortOrder, isFeatured, isPublished);
+
+    logActivity(db, {
+      actorUserId: req.user?.id,
+      actorEmail: req.user?.email,
+      actorRole: req.user?.role,
+      action: 'CREATE_FAQ',
+      targetType: 'support_faq',
+      targetId: Number(info.lastInsertRowid),
+      details: question.slice(0, 120),
+      ipAddress: req.ip || '',
+    });
+    res.status(201).json({ok: true, id: Number(info.lastInsertRowid)});
+  });
+
+  router.put('/faqs/:id', requireRole(...ADMIN_ROLES), (req, res) => {
+    const id = Number(req.params.id);
+    if (!Number.isInteger(id) || id <= 0) return res.status(400).json({error: 'Invalid FAQ ID.'});
+    const b = req.body || {};
+    const category = typeof b.category === 'string' && b.category.trim() ? b.category.trim().slice(0, 80) : 'General & Policies';
+    const question = typeof b.question === 'string' ? b.question.trim() : '';
+    const answer = typeof b.answer === 'string' ? b.answer.trim() : '';
+    const sortOrder = Number.isFinite(Number(b.sort_order)) ? Number(b.sort_order) : 0;
+    const isFeatured = b.is_featured ? 1 : 0;
+    const isPublished = b.is_published === 0 || b.is_published === false ? 0 : 1;
+
+    if (question.length < 5 || answer.length < 10) {
+      return res.status(400).json({error: 'FAQ question and detailed answer are required.'});
+    }
+
+    const info = db
+      .prepare(
+        `UPDATE support_faqs
+         SET category = ?, question = ?, answer = ?, sort_order = ?, is_featured = ?, is_published = ?, updated_at = datetime('now')
+         WHERE id = ?`
+      )
+      .run(category, question.slice(0, 400), answer.slice(0, 4000), sortOrder, isFeatured, isPublished, id);
+    if (info.changes === 0) return res.status(404).json({error: 'FAQ not found.'});
+
+    logActivity(db, {
+      actorUserId: req.user?.id,
+      actorEmail: req.user?.email,
+      actorRole: req.user?.role,
+      action: 'UPDATE_FAQ',
+      targetType: 'support_faq',
+      targetId: id,
+      details: question.slice(0, 120),
+      ipAddress: req.ip || '',
+    });
+    res.json({ok: true});
+  });
+
+  router.delete('/faqs/:id', requireRole(...ADMIN_ROLES), (req, res) => {
+    const id = Number(req.params.id);
+    if (!Number.isInteger(id) || id <= 0) return res.status(400).json({error: 'Invalid FAQ ID.'});
+    const info = db.prepare('DELETE FROM support_faqs WHERE id = ?').run(id);
+    if (info.changes === 0) return res.status(404).json({error: 'FAQ not found.'});
+
+    logActivity(db, {
+      actorUserId: req.user?.id,
+      actorEmail: req.user?.email,
+      actorRole: req.user?.role,
+      action: 'DELETE_FAQ',
+      targetType: 'support_faq',
+      targetId: id,
+      details: `Deleted FAQ #${id}`,
       ipAddress: req.ip || '',
     });
     res.json({ok: true});
@@ -2918,7 +3334,7 @@ export function createAdminRouter(db: Database.Database): Router {
          FROM advertisements a
          LEFT JOIN schools s ON s.id = a.school_id
          LEFT JOIN advertisers adv ON adv.id = a.advertiser_id
-         ORDER BY a.id DESC`
+         ORDER BY a.is_archived ASC, a.is_test_data ASC, a.id DESC`
       )
       .all() as Array<Record<string, unknown>>;
 
@@ -2932,14 +3348,38 @@ export function createAdminRouter(db: Database.Database): Router {
       placementsByAd.set(pr.advertisement_id, list);
     }
 
+    const adEventCountsRows = db
+      .prepare(
+        `SELECT advertisement_id, event_type, is_test_data, COUNT(*) AS cnt
+         FROM ad_events
+         GROUP BY advertisement_id, event_type, is_test_data`
+      )
+      .all() as Array<{advertisement_id: number; event_type: string; is_test_data: number; cnt: number}>;
+
+    const trackedTotalsByAd = new Map<number, {imp: number; clk: number; genuineImp: number; genuineClk: number}>();
+    for (const row of adEventCountsRows) {
+      const cur = trackedTotalsByAd.get(row.advertisement_id) || {imp: 0, clk: 0, genuineImp: 0, genuineClk: 0};
+      if (row.event_type === 'impression') {
+        cur.imp += row.cnt;
+        if (Number(row.is_test_data || 0) === 0) cur.genuineImp += row.cnt;
+      } else if (row.event_type === 'click') {
+        cur.clk += row.cnt;
+        if (Number(row.is_test_data || 0) === 0) cur.genuineClk += row.cnt;
+      }
+      trackedTotalsByAd.set(row.advertisement_id, cur);
+    }
+
     const ads: Array<Record<string, unknown>> = rawAds.map((a) => {
       const adId = Number(a.id);
+      const isArchived = Number(a.is_archived || 0) === 1;
+      const isTestData = Number(a.is_test_data || 0) === 1;
       const approvalStatus = String(a.approval_status || 'Pending');
       const startDate = String(a.start_date || '');
       const endDate = String(a.end_date || '');
       const isDateExpired = approvalStatus === 'Expired' || (Boolean(endDate) && endDate < today);
-      const isScheduled = approvalStatus === 'Approved' && Boolean(startDate) && startDate > today;
+      const isScheduled = !isArchived && approvalStatus === 'Approved' && Boolean(startDate) && startDate > today;
       const isCurrentlyLive =
+        !isArchived &&
         approvalStatus === 'Approved' &&
         (!startDate || startDate <= today) &&
         (!endDate || endDate >= today);
@@ -2951,28 +3391,38 @@ export function createAdminRouter(db: Database.Database): Router {
           : legacyPlacement
             ? [legacyPlacement]
             : [];
+      const tracked = trackedTotalsByAd.get(adId) || {imp: 0, clk: 0, genuineImp: 0, genuineClk: 0};
       return {
         ...a,
+        is_archived: isArchived ? 1 : 0,
+        is_test_data: isTestData ? 1 : 0,
         placement: placements[0] || legacyPlacement,
         placements,
+        recorded_impressions: isTestData ? tracked.imp : tracked.genuineImp,
+        recorded_clicks: isTestData ? tracked.clk : tracked.genuineClk,
         is_currently_live: isCurrentlyLive,
         is_scheduled: isScheduled,
         is_date_expired: isDateExpired,
       };
     });
 
-    const advertisers = db.prepare('SELECT * FROM advertisers ORDER BY id DESC').all();
+    const advertisers = db.prepare('SELECT * FROM advertisers ORDER BY is_test_data ASC, id DESC').all();
     const enquiries = db.prepare('SELECT * FROM ad_enquiries ORDER BY id DESC').all();
     const payments = db
       .prepare(
-        `SELECT p.*, COALESCE(a.title, 'Campaign #' || p.advertisement_id) AS ad_title,
-                COALESCE(a.advertiser_name, 'Unknown Advertiser') AS advertiser_name
+        `SELECT p.*,
+                COALESCE(a.title, 'Campaign #' || p.advertisement_id) AS ad_title,
+                COALESCE(a.advertiser_name, 'Unknown Advertiser') AS advertiser_name,
+                COALESCE(a.is_archived, 0) AS campaign_archived,
+                CASE WHEN p.is_test_data = 1 OR COALESCE(a.is_test_data, 0) = 1 THEN 1 ELSE 0 END AS is_test_data
          FROM ad_payments p
          LEFT JOIN advertisements a ON a.id = p.advertisement_id
          ORDER BY p.id DESC`
       )
       .all() as Array<Record<string, unknown>>;
 
+    let genuineTotalAds = 0;
+    let archivedCount = 0;
     let activeCount = 0;
     let scheduledCount = 0;
     let pendingCount = 0;
@@ -2980,26 +3430,29 @@ export function createAdminRouter(db: Database.Database): Router {
     let expiredCount = 0;
     let rejectedCount = 0;
     let sponsoredSchoolsCount = 0;
-    let totalImpressions = 0;
-    let totalClicks = 0;
 
-    const eventRowsByPlacement = db
+    let testAdsCount = 0;
+    let testArchivedCount = 0;
+    let testTrackedImpressions = 0;
+    let testTrackedClicks = 0;
+    let testSeededImpressions = 0;
+    let testSeededClicks = 0;
+
+    const genuineEventRowsByPlacement = db
       .prepare(
-        `SELECT advertisement_id, placement, event_type, COUNT(*) AS cnt
+        `SELECT placement, event_type, COUNT(*) AS cnt
          FROM ad_events
-         WHERE trim(placement) != ''
-         GROUP BY advertisement_id, placement, event_type`
+         WHERE is_test_data = 0 AND trim(placement) != ''
+         GROUP BY placement, event_type`
       )
-      .all() as Array<{advertisement_id: number; placement: string; event_type: string; cnt: number}>;
+      .all() as Array<{placement: string; event_type: string; cnt: number}>;
 
-    const trackedTotalsByAd = new Map<number, {imp: number; clk: number}>();
     const byPlacement = new Map<
       string,
       {placement: string; campaigns: number; active: number; impressions: number; clicks: number}
     >();
 
-    for (const ev of eventRowsByPlacement) {
-      const adSum = trackedTotalsByAd.get(ev.advertisement_id) || {imp: 0, clk: 0};
+    for (const ev of genuineEventRowsByPlacement) {
       const entry = byPlacement.get(ev.placement) || {
         placement: ev.placement,
         campaigns: 0,
@@ -3007,24 +3460,31 @@ export function createAdminRouter(db: Database.Database): Router {
         impressions: 0,
         clicks: 0,
       };
-      if (ev.event_type === 'impression') {
-        entry.impressions += ev.cnt;
-        adSum.imp += ev.cnt;
-      } else if (ev.event_type === 'click') {
-        entry.clicks += ev.cnt;
-        adSum.clk += ev.cnt;
-      }
-      trackedTotalsByAd.set(ev.advertisement_id, adSum);
+      if (ev.event_type === 'impression') entry.impressions += ev.cnt;
+      else if (ev.event_type === 'click') entry.clicks += ev.cnt;
       byPlacement.set(ev.placement, entry);
     }
 
     for (const a of ads) {
-      const adId = Number(a.id);
+      const isTest = Number(a.is_test_data || 0) === 1;
+      const isArchived = Number(a.is_archived || 0) === 1;
+      if (isTest) {
+        testAdsCount += 1;
+        if (isArchived) testArchivedCount += 1;
+        testTrackedImpressions += Number(a.recorded_impressions || 0);
+        testTrackedClicks += Number(a.recorded_clicks || 0);
+        testSeededImpressions += Number(a.impressions_count || 0);
+        testSeededClicks += Number(a.clicks_count || 0);
+        continue;
+      }
+
+      if (isArchived) {
+        archivedCount += 1;
+        continue;
+      }
+
+      genuineTotalAds += 1;
       const status = String(a.approval_status || 'Pending');
-      const imp = Number(a.impressions_count || 0);
-      const clk = Number(a.clicks_count || 0);
-      totalImpressions += imp;
-      totalClicks += clk;
 
       if (a.school_id !== null && a.school_id !== undefined) {
         sponsoredSchoolsCount += 1;
@@ -3049,32 +3509,36 @@ export function createAdminRouter(db: Database.Database): Router {
         if (a.is_currently_live) entry.active += 1;
         byPlacement.set(pl, entry);
       }
-
-      // Attribute any unattributed baseline counts cleanly to the campaign's primary placement
-      const tracked = trackedTotalsByAd.get(adId) || {imp: 0, clk: 0};
-      const unattributedImp = Math.max(0, imp - tracked.imp);
-      const unattributedClk = Math.max(0, clk - tracked.clk);
-      if (unattributedImp > 0 || unattributedClk > 0) {
-        const primaryPl = adPlacements[0] || String(a.placement || 'Unassigned');
-        const entry = byPlacement.get(primaryPl) || {
-          placement: primaryPl,
-          campaigns: 0,
-          active: 0,
-          impressions: 0,
-          clicks: 0,
-        };
-        entry.impressions += unattributedImp;
-        entry.clicks += unattributedClk;
-        byPlacement.set(primaryPl, entry);
-      }
     }
+
+    const genuineAggregateEvents = db
+      .prepare(
+        `SELECT
+           COALESCE(SUM(CASE WHEN event_type = 'impression' THEN 1 ELSE 0 END), 0) AS imp,
+           COALESCE(SUM(CASE WHEN event_type = 'click' THEN 1 ELSE 0 END), 0) AS clk
+         FROM ad_events
+         WHERE is_test_data = 0`
+      )
+      .get() as {imp: number; clk: number};
+
+    const totalImpressions = Number(genuineAggregateEvents.imp || 0);
+    const totalClicks = Number(genuineAggregateEvents.clk || 0);
 
     let recordedRevenueGhs = 0;
     let recordedPaymentsCount = 0;
     let pendingPaymentsGhs = 0;
+    let testPaymentsCount = 0;
+    let testPaymentsGhs = 0;
     for (const p of payments) {
       const st = String(p.status || '');
       const amt = Number(p.amount_ghs || 0);
+      if (Number(p.is_test_data || 0) === 1) {
+        if (st === 'Verified' || st === 'Recorded') {
+          testPaymentsCount += 1;
+          testPaymentsGhs += amt;
+        }
+        continue;
+      }
       if (st === 'Verified' || st === 'Recorded') {
         recordedRevenueGhs += amt;
         recordedPaymentsCount += 1;
@@ -3097,7 +3561,8 @@ export function createAdminRouter(db: Database.Database): Router {
       enquiries,
       payments,
       summary: {
-        totalAds: ads.length,
+        totalAds: genuineTotalAds,
+        archivedCount,
         activeCount,
         scheduledCount,
         pendingCount,
@@ -3111,6 +3576,16 @@ export function createAdminRouter(db: Database.Database): Router {
         recordedRevenueGhs: Number(recordedRevenueGhs.toFixed(2)),
         recordedPaymentsCount,
         pendingPaymentsGhs: Number(pendingPaymentsGhs.toFixed(2)),
+      },
+      testSummary: {
+        testAdsCount,
+        testArchivedCount,
+        testTrackedImpressions,
+        testTrackedClicks,
+        testSeededImpressions,
+        testSeededClicks,
+        testPaymentsCount,
+        testPaymentsGhs: Number(testPaymentsGhs.toFixed(2)),
       },
       placementBreakdown,
       gatewayConfig: {
@@ -3284,9 +3759,11 @@ export function createAdminRouter(db: Database.Database): Router {
     if (!b.advertiser_name || !b.title || !b.description || !b.destination_url || !b.start_date || !b.end_date) {
       return res.status(400).json({error: 'Advertiser name, title, description, destination URL, and dates are required.'});
     }
-    const safeDestUrl = sanitizeExternalUrl(b.destination_url, false);
+    const safeDestUrl = sanitizeExternalUrl(b.destination_url, true);
     if (!safeDestUrl) {
-      return res.status(400).json({error: 'Destination URL must be a valid https:// or http:// link.'});
+      return res.status(400).json({
+        error: 'Destination URL must be a valid https://, http://, or internal #section link (e.g. #prospectus, #stem, #tvet).',
+      });
     }
     if (String(b.start_date) > String(b.end_date)) {
       return res.status(400).json({error: 'Campaign end date must be on or after start date.'});
@@ -3333,13 +3810,14 @@ export function createAdminRouter(db: Database.Database): Router {
     if (!Number.isFinite(parsedFee) || parsedFee < 0) {
       return res.status(400).json({error: 'Campaign fee must be zero or a positive number.'});
     }
+    const isTestData = b.is_test_data === true || b.is_test_data === 1 || b.is_test_data === '1' ? 1 : 0;
     const createAdTx = db.transaction(() => {
       const info = db
         .prepare(
           `INSERT INTO advertisements (
             advertiser_id, advertiser_name, title, description, format, category, placement,
-            destination_url, banner_url, school_id, start_date, end_date, fee_ghs, approval_status
-          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+            destination_url, banner_url, school_id, start_date, end_date, fee_ghs, approval_status, is_test_data
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
         )
         .run(
           advertiserId,
@@ -3355,7 +3833,8 @@ export function createAdminRouter(db: Database.Database): Router {
           String(b.start_date),
           String(b.end_date),
           parsedFee,
-          safeApprovalStatus
+          safeApprovalStatus,
+          isTestData
         );
       const newAdId = Number(info.lastInsertRowid);
       const insertPlStmt = db.prepare(
@@ -3374,10 +3853,10 @@ export function createAdminRouter(db: Database.Database): Router {
       action: 'CREATE_ADVERTISEMENT',
       targetType: 'advertisement',
       targetId: newAdId,
-      details: `${b.title} [${selectedPlacements.join(', ')}]`,
+      details: `${b.title} [${selectedPlacements.join(', ')}]${isTestData ? ' [TEST/DEMO]' : ''}`,
       ipAddress: req.ip || '',
     });
-    res.status(201).json({id: newAdId, placements: selectedPlacements});
+    res.status(201).json({id: newAdId, placements: selectedPlacements, is_test_data: isTestData});
   });
 
   const handleUpdateAd = (req: Parameters<Router['patch']>[1] extends (req: infer R, ...args: never[]) => unknown ? R : never, res: Parameters<Router['patch']>[1] extends (req: never, res: infer S, ...args: never[]) => unknown ? S : never) => {
@@ -3408,9 +3887,11 @@ export function createAdminRouter(db: Database.Database): Router {
 
     let safeDestUrl: string | null = null;
     if (b.destination_url !== undefined) {
-      const sanitized = sanitizeExternalUrl(String(b.destination_url), false);
+      const sanitized = sanitizeExternalUrl(String(b.destination_url), true);
       if (!sanitized) {
-        return res.status(400).json({error: 'Destination URL must be a valid https:// or http:// link.'});
+        return res.status(400).json({
+          error: 'Destination URL must be a valid https://, http://, or internal #section link (e.g. #prospectus, #stem, #tvet).',
+        });
       }
       safeDestUrl = sanitized;
     }
@@ -3468,6 +3949,9 @@ export function createAdminRouter(db: Database.Database): Router {
       }
     }
 
+    const nextIsTestData: number | null =
+      b.is_test_data === undefined ? null : b.is_test_data === true || b.is_test_data === 1 || b.is_test_data === '1' ? 1 : 0;
+
     const updateAdTx = db.transaction(() => {
       db.prepare(
         `UPDATE advertisements SET
@@ -3485,6 +3969,7 @@ export function createAdminRouter(db: Database.Database): Router {
           end_date = COALESCE(?, end_date),
           fee_ghs = COALESCE(?, fee_ghs),
           approval_status = COALESCE(?, approval_status),
+          is_test_data = COALESCE(?, is_test_data),
           updated_at = datetime('now')
          WHERE id = ?`
       ).run(
@@ -3502,8 +3987,14 @@ export function createAdminRouter(db: Database.Database): Router {
         typeof b.end_date === 'string' && b.end_date.trim() ? b.end_date.trim() : null,
         b.fee_ghs !== undefined && b.fee_ghs !== '' ? Number(b.fee_ghs) : null,
         b.approval_status ? String(b.approval_status) : null,
+        nextIsTestData,
         id
       );
+
+      if (nextIsTestData !== null) {
+        db.prepare('UPDATE ad_events SET is_test_data = ? WHERE advertisement_id = ?').run(nextIsTestData, id);
+        db.prepare('UPDATE ad_payments SET is_test_data = ? WHERE advertisement_id = ?').run(nextIsTestData, id);
+      }
 
       if (nextPlacements !== null) {
         db.prepare('DELETE FROM advertisement_placements WHERE advertisement_id = ?').run(id);
@@ -3533,21 +4024,65 @@ export function createAdminRouter(db: Database.Database): Router {
   router.patch('/ads/:id', requireRole(...ADMIN_ROLES), handleUpdateAd);
   router.put('/ads/:id', requireRole(...ADMIN_ROLES), handleUpdateAd);
 
-  router.delete('/ads/:id', requireRole(...ADMIN_ROLES), (req, res) => {
+  // Permanent deletion is disabled so advertising payment records and event history are preserved permanently.
+  router.delete('/ads/:id', requireRole(...ADMIN_ROLES), (_req, res) => {
+    return res.status(405).json({
+      error: 'Permanent campaign deletion is disabled to preserve payment records and event history. Archive the campaign instead.',
+    });
+  });
+
+  router.post('/ads/:id/archive', requireRole(...ADMIN_ROLES), (req, res) => {
     const id = Number(req.params.id);
-    if (!Number.isInteger(id)) return res.status(400).json({error: 'Invalid advertisement ID.'});
-    const info = db.prepare('DELETE FROM advertisements WHERE id = ?').run(id);
-    if (info.changes === 0) return res.status(404).json({error: 'Advertisement not found.'});
+    if (!Number.isInteger(id) || id <= 0) return res.status(400).json({error: 'Invalid advertisement ID.'});
+    const existing = db.prepare('SELECT id, title, is_archived FROM advertisements WHERE id = ?').get(id) as
+      | {id: number; title: string; is_archived: number}
+      | undefined;
+    if (!existing) return res.status(404).json({error: 'Advertisement not found.'});
+    if (Number(existing.is_archived || 0) === 1) {
+      return res.json({ok: true, alreadyArchived: true});
+    }
+    db.prepare(
+      "UPDATE advertisements SET is_archived = 1, archived_at = datetime('now'), archived_by = ?, updated_at = datetime('now') WHERE id = ?"
+    ).run(req.user?.id ?? null, id);
+    checkpointDb(db);
     logActivity(db, {
       actorUserId: req.user?.id,
       actorEmail: req.user?.email,
       actorRole: req.user?.role,
-      action: 'DELETE_ADVERTISEMENT',
+      action: 'ARCHIVE_ADVERTISEMENT',
       targetType: 'advertisement',
       targetId: id,
+      details: `Archived campaign: ${existing.title} (payments & event history preserved)`,
       ipAddress: req.ip || '',
     });
-    res.json({ok: true});
+    res.json({ok: true, is_archived: 1});
+  });
+
+  router.post('/ads/:id/restore', requireRole(...ADMIN_ROLES), (req, res) => {
+    const id = Number(req.params.id);
+    if (!Number.isInteger(id) || id <= 0) return res.status(400).json({error: 'Invalid advertisement ID.'});
+    const existing = db.prepare('SELECT id, title, is_archived FROM advertisements WHERE id = ?').get(id) as
+      | {id: number; title: string; is_archived: number}
+      | undefined;
+    if (!existing) return res.status(404).json({error: 'Advertisement not found.'});
+    if (Number(existing.is_archived || 0) === 0) {
+      return res.json({ok: true, alreadyActive: true});
+    }
+    db.prepare(
+      "UPDATE advertisements SET is_archived = 0, archived_at = '', archived_by = NULL, updated_at = datetime('now') WHERE id = ?"
+    ).run(id);
+    checkpointDb(db);
+    logActivity(db, {
+      actorUserId: req.user?.id,
+      actorEmail: req.user?.email,
+      actorRole: req.user?.role,
+      action: 'RESTORE_ADVERTISEMENT',
+      targetType: 'advertisement',
+      targetId: id,
+      details: `Restored campaign: ${existing.title}`,
+      ipAddress: req.ip || '',
+    });
+    res.json({ok: true, is_archived: 0});
   });
 
   router.patch('/ad-enquiries/:id', requireRole(...ADMIN_ROLES), (req, res) => {
@@ -3580,7 +4115,9 @@ export function createAdminRouter(db: Database.Database): Router {
     if (!Number.isFinite(amt) || amt <= 0) {
       return res.status(400).json({error: 'Payment amount must be greater than zero.'});
     }
-    const adExists = db.prepare('SELECT id FROM advertisements WHERE id = ?').get(Number(advertisement_id));
+    const adExists = db
+      .prepare('SELECT id, is_test_data FROM advertisements WHERE id = ?')
+      .get(Number(advertisement_id)) as {id: number; is_test_data: number} | undefined;
     if (!adExists) {
       return res.status(404).json({error: 'Referenced advertisement does not exist.'});
     }
@@ -3593,10 +4130,11 @@ export function createAdminRouter(db: Database.Database): Router {
     const safeProvider = ['Manual', 'Paystack', 'Flutterwave', 'Hubtel'].includes(provider) ? provider : 'Manual';
     // Never fabricate external gateway verification: external providers stay 'Pending' until signed webhook arrives
     const status = safeProvider === 'Manual' ? 'Recorded' : 'Pending';
+    const isTestFlag = Number(adExists.is_test_data || 0) === 1 || Boolean(req.body?.is_test_data) ? 1 : 0;
     const info = db
       .prepare(
-        `INSERT INTO ad_payments (advertisement_id, provider, reference, amount_ghs, status, notes, recorded_by)
-         VALUES (?, ?, ?, ?, ?, ?, ?)`
+        `INSERT INTO ad_payments (advertisement_id, provider, reference, amount_ghs, status, notes, recorded_by, is_test_data)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?)`
       )
       .run(
         Number(advertisement_id),
@@ -3605,7 +4143,8 @@ export function createAdminRouter(db: Database.Database): Router {
         amt,
         status,
         String(notes || ''),
-        req.user?.id ?? null
+        req.user?.id ?? null,
+        isTestFlag
       );
     logActivity(db, {
       actorUserId: req.user?.id,
@@ -3614,37 +4153,50 @@ export function createAdminRouter(db: Database.Database): Router {
       action: 'RECORD_AD_PAYMENT',
       targetType: 'ad_payment',
       targetId: Number(info.lastInsertRowid),
-      details: `${safeProvider} GHS ${amt.toFixed(2)} (${cleanRef})`,
+      details: `${safeProvider} GHS ${amt.toFixed(2)} (${cleanRef})${isTestFlag ? ' [TEST/DEMO]' : ''}`,
       ipAddress: req.ip || '',
     });
-    res.status(201).json({id: Number(info.lastInsertRowid), status});
+    res.status(201).json({id: Number(info.lastInsertRowid), status, is_test_data: isTestFlag});
   });
 
-  router.get('/export/ad-revenue.csv', requireRole(...ADMIN_ROLES), (_req, res) => {
+  router.get('/export/ad-revenue.csv', requireRole(...ADMIN_ROLES), (req, res) => {
+    const includeTest = req.query.include_test === '1' || req.query.include_test === 'true';
     const rows = db
       .prepare(
         `SELECT p.reference,
+                CASE WHEN p.is_test_data = 1 OR COALESCE(a.is_test_data, 0) = 1 THEN 'TEST/DEMO' ELSE 'Genuine' END AS classification,
                 COALESCE(a.advertiser_name, 'Unknown Advertiser') AS advertiser_name,
                 COALESCE(a.title, 'Campaign #' || p.advertisement_id) AS title,
+                CASE WHEN COALESCE(a.is_archived, 0) = 1 THEN 'Yes' ELSE 'No' END AS campaign_archived,
                 p.provider, p.amount_ghs, p.currency, p.status, p.paid_at,
-                COALESCE(a.impressions_count, 0) AS impressions_count,
-                COALESCE(a.clicks_count, 0) AS clicks_count
+                COALESCE(ev.impressions, 0) AS recorded_impressions,
+                COALESCE(ev.clicks, 0) AS recorded_clicks
          FROM ad_payments p
          LEFT JOIN advertisements a ON a.id = p.advertisement_id
+         LEFT JOIN (
+           SELECT advertisement_id,
+                  SUM(CASE WHEN event_type = 'impression' AND is_test_data = 0 THEN 1 ELSE 0 END) AS impressions,
+                  SUM(CASE WHEN event_type = 'click' AND is_test_data = 0 THEN 1 ELSE 0 END) AS clicks
+           FROM ad_events
+           GROUP BY advertisement_id
+         ) ev ON ev.advertisement_id = p.advertisement_id
+         ${includeTest ? '' : 'WHERE p.is_test_data = 0 AND COALESCE(a.is_test_data, 0) = 0'}
          ORDER BY p.paid_at DESC`
       )
       .all() as Array<Record<string, unknown>>;
     const headers = [
       'reference',
+      'classification',
       'advertiser_name',
       'title',
+      'campaign_archived',
       'provider',
       'amount_ghs',
       'currency',
       'status',
       'paid_at',
-      'impressions_count',
-      'clicks_count',
+      'recorded_impressions',
+      'recorded_clicks',
     ];
     const csv = [headers.join(','), ...rows.map((r) => headers.map((h) => csvEscape(r[h])).join(','))].join('\n');
     res.setHeader('Content-Type', 'text/csv; charset=utf-8');
@@ -4096,14 +4648,16 @@ export function createAdminRouter(db: Database.Database): Router {
     const isFeatured = b.is_featured === true || b.is_featured === 1 ? 1 : 0;
     const slug = `${title.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/(^-|-$)/g, '')}-${Date.now().toString(36).slice(-4)}`;
 
+    const resourceYear = typeof b.resource_year === 'string' ? b.resource_year.trim().slice(0, 40) : '';
+
     const info = db
       .prepare(
         `INSERT INTO learning_resources (
-          slug, title, category, subject, level_tag, education_level, exam_type,
+          slug, title, category, subject, level_tag, education_level, exam_type, resource_year,
           summary, content_body, resource_type, file_url, answer_guide_url, answer_guide_body,
           external_url, copyright_owner, copyright_confirmed, source_attribution, license_type,
           is_published, is_featured, file_size_bytes, answer_guide_size_bytes, created_by
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?, ?, ?, ?, ?)`
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?, ?, ?, ?, ?)`
       )
       .run(
         slug,
@@ -4113,6 +4667,7 @@ export function createAdminRouter(db: Database.Database): Router {
         String(b.level_tag || b.education_level || 'JHS & SHS').trim(),
         String(b.education_level || 'JHS & SHS').trim(),
         String(b.exam_type || 'General').trim(),
+        resourceYear,
         summary,
         contentBody,
         rType,
@@ -4215,6 +4770,7 @@ export function createAdminRouter(db: Database.Database): Router {
           level_tag = COALESCE(?, level_tag),
           education_level = COALESCE(?, education_level),
           exam_type = COALESCE(?, exam_type),
+          resource_year = COALESCE(?, resource_year),
           summary = COALESCE(?, summary),
           content_body = COALESCE(?, content_body),
           resource_type = COALESCE(?, resource_type),
@@ -4239,6 +4795,7 @@ export function createAdminRouter(db: Database.Database): Router {
         typeof b.level_tag === 'string' ? b.level_tag.trim() : null,
         typeof b.education_level === 'string' && b.education_level.trim() ? b.education_level.trim() : null,
         typeof b.exam_type === 'string' && b.exam_type.trim() ? b.exam_type.trim() : null,
+        typeof b.resource_year === 'string' ? b.resource_year.trim().slice(0, 40) : null,
         typeof b.summary === 'string' && b.summary.trim() ? b.summary.trim() : null,
         typeof b.content_body === 'string' ? b.content_body : null,
         rType,
@@ -5412,6 +5969,8 @@ export function createAdminRouter(db: Database.Database): Router {
       support_requests: db.prepare('SELECT * FROM support_requests').all(),
       advertisers: db.prepare('SELECT * FROM advertisers').all(),
       advertisements: db.prepare('SELECT * FROM advertisements').all(),
+      advertisement_placements: db.prepare('SELECT * FROM advertisement_placements').all(),
+      ad_events: db.prepare('SELECT * FROM ad_events').all(),
       ad_payments: db.prepare('SELECT * FROM ad_payments').all(),
       app_settings: db.prepare('SELECT * FROM app_settings').all(),
     };
@@ -5623,11 +6182,16 @@ export function createAdminRouter(db: Database.Database): Router {
       return res.status(400).json({error: 'External link must be a valid https:// or http:// URL.'});
     }
     const isPublished = b.is_published === 0 || b.is_published === false ? 0 : 1;
+    const publishedAtRaw = typeof b.published_at === 'string' ? b.published_at.trim() : '';
+    if (publishedAtRaw && !/^\d{4}-\d{2}-\d{2}$/.test(publishedAtRaw)) {
+      return res.status(400).json({error: 'Publication date must use YYYY-MM-DD format.'});
+    }
+    const publishedAt = publishedAtRaw || new Date().toISOString().slice(0, 10);
     const info = db
       .prepare(
         `INSERT INTO platform_announcements (
-          title, category, summary, action_label, action_target, external_url, source_attribution, is_published, created_by
-         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`
+          title, category, summary, action_label, action_target, external_url, source_attribution, is_published, published_at, created_by
+         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
       )
       .run(
         title,
@@ -5640,6 +6204,7 @@ export function createAdminRouter(db: Database.Database): Router {
           ? b.source_attribution.trim()
           : 'EduTrust Ghana Editorial Notice',
         isPublished,
+        publishedAt,
         req.user?.id ?? null
       );
     checkpointDb(db);
@@ -5687,6 +6252,11 @@ export function createAdminRouter(db: Database.Database): Router {
         : String(existing.category);
     const nextPublished =
       b.is_published === undefined ? Number(existing.is_published) : b.is_published === 0 || b.is_published === false ? 0 : 1;
+    const publishedAtRaw = typeof b.published_at === 'string' ? b.published_at.trim() : '';
+    if (publishedAtRaw && !/^\d{4}-\d{2}-\d{2}$/.test(publishedAtRaw)) {
+      return res.status(400).json({error: 'Publication date must use YYYY-MM-DD format.'});
+    }
+    const nextPublishedAt = publishedAtRaw || String(existing.published_at || '').slice(0, 10) || new Date().toISOString().slice(0, 10);
 
     db.prepare(
       `UPDATE platform_announcements SET
@@ -5697,6 +6267,7 @@ export function createAdminRouter(db: Database.Database): Router {
         action_target = COALESCE(?, action_target),
         external_url = ?,
         source_attribution = COALESCE(?, source_attribution),
+        published_at = ?,
         is_published = ?,
         updated_at = datetime('now')
        WHERE id = ?`
@@ -5708,6 +6279,7 @@ export function createAdminRouter(db: Database.Database): Router {
       typeof b.action_target === 'string' ? b.action_target.trim() : null,
       nextExternalUrl,
       typeof b.source_attribution === 'string' ? b.source_attribution.trim() : null,
+      nextPublishedAt,
       nextPublished,
       id
     );
@@ -5855,10 +6427,15 @@ export function createAdminRouter(db: Database.Database): Router {
           cleanedPolicies.push({
             id: typeof raw.id === 'string' && raw.id.trim() ? raw.id.trim() : `policy-${idx + 1}`,
             title: raw.title.trim(),
+            category:
+              typeof raw.category === 'string' && raw.category.trim() ? raw.category.trim().slice(0, 80) : 'Platform Policy',
             updated:
               typeof raw.updated === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(raw.updated.trim())
                 ? raw.updated.trim()
                 : getAccraNow().date,
+            status: raw.status === 'Draft' ? 'Draft' : 'Published',
+            requires_legal_review: typeof raw.requires_legal_review === 'boolean' ? raw.requires_legal_review : true,
+            review_note: typeof raw.review_note === 'string' ? raw.review_note.trim().slice(0, 500) : '',
             body: bodyList,
           });
         }

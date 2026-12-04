@@ -747,9 +747,9 @@ export function seedIfEmpty(db: Database.Database): void {
       candStmt.run(...cd);
     }
 
-    // 12. Advertisers, Approved Contextual Ads & Sample Manual Payment
+    // 12. Advertisers, Approved Contextual Ads & Sample Manual Payment (Classified strictly as TEST/DEMO)
     const advStmt = db.prepare(
-      'INSERT INTO advertisers (organization_name, category, contact_name, contact_email, contact_phone, website, is_verified) VALUES (?, ?, ?, ?, ?, ?, 1)'
+      'INSERT INTO advertisers (organization_name, category, contact_name, contact_email, contact_phone, website, is_verified, is_test_data) VALUES (?, ?, ?, ?, ?, ?, 1, 1)'
     );
     const adv1 = Number(advStmt.run('Akan Academic Books & Stationers', 'Bookshops & Publishers', 'Kofi Annan-Bediako', 'books@example-gh.org', '+233200000001', 'https://shsguide.local/sponsor-books').lastInsertRowid);
     const adv2 = Number(advStmt.run('Ghana STEM Youth Workshop', 'STEM & Tutoring Providers', 'Ama Owusu-Ansah', 'stem@example-gh.org', '+233200000002', 'https://shsguide.local/sponsor-stem').lastInsertRowid);
@@ -758,17 +758,23 @@ export function seedIfEmpty(db: Database.Database): void {
     const adStmt = db.prepare(`
       INSERT INTO advertisements (
         advertiser_id, advertiser_name, title, description, format, category, placement,
-        destination_url, start_date, end_date, fee_ghs, approval_status, impressions_count, clicks_count
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'Approved', ?, ?)
+        destination_url, start_date, end_date, fee_ghs, approval_status, impressions_count, clicks_count, is_test_data
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'Approved', ?, ?, 1)
     `);
-    const ad1Id = Number(adStmt.run(adv1, 'Akan Academic Books & Stationers', 'Approved WASSCE Core & Elective Workbook Bundles', 'Contextual curriculum study guides and scientific calculators for incoming SHS 1 boarding and day students.', 'Educational Product Promotion'.replace('Educational Product Promotion', 'Product Promotion'), 'Bookshops', 'Admission Prospectus', '#prospectus', '2026-01-01', '2027-12-31', 1200, 142, 19).lastInsertRowid);
+    const ad1Id = Number(adStmt.run(adv1, 'Akan Academic Books & Stationers', 'Approved WASSCE Core & Elective Workbook Bundles', 'Contextual curriculum study guides and scientific calculators for incoming SHS 1 boarding and day students.', 'Product Promotion', 'Bookshops', 'Admission Prospectus', '#prospectus', '2026-01-01', '2027-12-31', 1200, 142, 19).lastInsertRowid);
     const ad2Id = Number(adStmt.run(adv2, 'Ghana STEM Youth Workshop', 'Holiday Robotics & Coding Bootcamps for SHS Freshers', 'Hands-on microcontroller, Python, and physics problem-solving workshops in Accra, Kumasi, and Takoradi.', 'Educational Banner', 'Tutoring & STEM', 'STEM', '#stem', '2026-01-01', '2027-12-31', 1800, 98, 14).lastInsertRowid);
     const ad3Id = Number(adStmt.run(adv3, 'Accredited Technical Careers Fair', 'Explore CTVET Accredited Engineering & Solar Trades', 'Attend regional career open days showcasing Electrical Installation, Solar PV, and ICT Hardware certifications.', 'Open-Day Promotion', 'TVET Institutions', 'TVET', '#tvet', '2026-01-01', '2027-12-31', 1500, 76, 11).lastInsertRowid);
-    adStmt.run(adv1, 'Akan Academic Books & Stationers', 'Back-to-SHS Trunk, Chop Box & Stationery Directory Guide', 'Compare approved boarding supplies and verified stationery stockists before reporting day.', 'Advertiser Listing', 'Bookshops', 'School Directory', '#prospectus', '2026-01-01', '2027-12-31', 900, 115, 12);
+    const ad4Id = Number(adStmt.run(adv1, 'Akan Academic Books & Stationers', 'Back-to-SHS Trunk, Chop Box & Stationery Directory Guide', 'Compare approved boarding supplies and verified stationery stockists before reporting day.', 'Advertiser Listing', 'Bookshops', 'School Directory', '#prospectus', '2026-01-01', '2027-12-31', 900, 115, 12).lastInsertRowid);
+
+    const adPlStmt = db.prepare('INSERT OR IGNORE INTO advertisement_placements (advertisement_id, placement) VALUES (?, ?)');
+    adPlStmt.run(ad1Id, 'Admission Prospectus');
+    adPlStmt.run(ad2Id, 'STEM');
+    adPlStmt.run(ad3Id, 'TVET');
+    adPlStmt.run(ad4Id, 'School Directory');
 
     const payStmt = db.prepare(`
-      INSERT INTO ad_payments (advertisement_id, provider, reference, amount_ghs, status, notes)
-      VALUES (?, ?, ?, ?, ?, ?)
+      INSERT INTO ad_payments (advertisement_id, provider, reference, amount_ghs, status, notes, is_test_data)
+      VALUES (?, ?, ?, ?, ?, ?, 1)
     `);
     payStmt.run(ad1Id, 'Manual', 'MAN-SHSG-2026-001', 1200, 'Recorded', 'Initial annual placement invoice recorded manually by administrator.');
     payStmt.run(ad2Id, 'Manual', 'MAN-SHSG-2026-002', 1800, 'Recorded', 'STEM sectional sponsorship recorded manually.');

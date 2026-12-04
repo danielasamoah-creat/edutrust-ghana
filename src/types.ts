@@ -605,6 +605,7 @@ export interface LearningResource {
   level_tag: string;
   education_level?: string;
   exam_type?: string;
+  resource_year?: string;
   summary: string;
   content_body: string;
   resource_type: 'Article' | 'PDF' | 'Video Link' | 'External Resource';
@@ -716,9 +717,37 @@ export interface ExamScheduleRecord {
   registration_window: string;
   registration_guidance: string;
   papers: ExamSchedulePaper[];
+  issuing_authority?: string;
+  published_at?: string;
   source_attribution: string;
   is_published: number;
   updated_at: string;
+}
+
+export interface StudentExamNotification {
+  key: string;
+  kind: 'announcement' | 'schedule';
+  title: string;
+  message: string;
+  issuing_authority: string;
+  published_at: string;
+  action_target: string;
+  external_url: string;
+  is_read: boolean;
+}
+
+export interface StudentExamSupportState {
+  savedResourceIds: number[];
+  recentResourceViews: Array<{
+    item_id: number;
+    title: string;
+    subtitle: string;
+    viewed_at: string;
+  }>;
+  completedTasks: string[];
+  practiceResults: Record<string, {chosen: number; checked: boolean}>;
+  readNotificationKeys: string[];
+  examNotifications: StudentExamNotification[];
 }
 
 export interface ExamRegionalOffice {
@@ -835,7 +864,11 @@ export interface PlatformAnnouncement {
 export interface PolicyItem {
   id: string;
   title: string;
+  category?: string;
   updated: string;
+  status?: 'Published' | 'Draft';
+  requires_legal_review?: boolean;
+  review_note?: string;
   body: string[];
 }
 
@@ -852,6 +885,79 @@ export interface SupportInfo {
   cssps_portal_url?: string;
   bece_guidance_note?: string;
   wassce_guidance_note?: string;
+}
+
+export const SUPPORT_FAQ_CATEGORIES = [
+  'Student Support',
+  'Parent & Guardian Support',
+  'Teacher & Educator Support',
+  'Account & Login Assistance',
+  'Technical Support',
+  'Educational Guidance',
+  'General & Policies',
+] as const;
+
+export const SUPPORT_TICKET_CATEGORIES = [
+  'General Support',
+  'Student Support',
+  'Parent & Guardian Support',
+  'Teacher & Educator Support',
+  'Account & Login Assistance',
+  'Technical Problem',
+  'Educational Guidance',
+  'Incorrect Information',
+  'School Update Request',
+  'Report Suspicious Advertisement',
+  'Complaint / Safeguarding',
+  'Privacy & Data Request',
+  'Suggestion',
+] as const;
+
+export interface SupportFaq {
+  id: number;
+  category: string;
+  question: string;
+  answer: string;
+  sort_order: number;
+  is_featured: number;
+  is_published: number;
+  updated_at: string;
+}
+
+export interface SupportTicketMessage {
+  id: number;
+  ticket_id: number;
+  sender_role: 'user' | 'staff';
+  sender_name: string;
+  sender_user_id: number | null;
+  body: string;
+  created_at: string;
+}
+
+export interface SupportTicket {
+  id: number;
+  ticket_code: string;
+  user_id?: number | null;
+  category: string;
+  sender_name: string;
+  sender_email: string;
+  sender_phone: string;
+  subject: string;
+  message: string;
+  target_reference: string;
+  attachment_name: string;
+  attachment_mime?: string;
+  attachment_size_bytes: number;
+  status: 'Open' | 'In Review' | 'Awaiting User' | 'Resolved' | 'Closed';
+  priority: 'Low' | 'Normal' | 'High' | 'Urgent';
+  assigned_to?: number | null;
+  assigned_to_name?: string;
+  admin_response: string;
+  resolved_at?: string;
+  closed_at?: string;
+  created_at: string;
+  updated_at: string;
+  messages?: SupportTicketMessage[];
 }
 
 

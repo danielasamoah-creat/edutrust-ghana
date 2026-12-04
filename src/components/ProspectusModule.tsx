@@ -45,6 +45,15 @@ import {
   type School,
 } from '../types';
 import {authFetch} from '../utils/authSession';
+import {apiFetch, apiUrl} from '../utils/apiConfig';
+import {
+  downloadPublicFile,
+  isNativePlatform,
+  openExternalUrl,
+  pushBackInterceptor,
+  saveJsPdfDocument,
+  shareContent,
+} from '../utils/nativeBridge';
 import {sanitizeExternalUrl} from '../utils/url';
 import {AdBanner} from './AdBanner';
 
@@ -342,13 +351,13 @@ export const ProspectusModule: React.FC<ProspectusModuleProps> = ({
           .then((r) => (r.ok ? r.json() : null))
           .then((d) => d?.progress || null)
           .catch(() => null)
-      : fetch(`/api/public/checklist/${encodeURIComponent(sessionKey)}`)
+      : apiFetch(`/api/public/checklist/${encodeURIComponent(sessionKey)}`)
           .then((r) => (r.ok ? r.json() : null))
           .then((d) => d?.progress || null)
           .catch(() => null);
 
     Promise.all([
-      fetch('/api/public/prospectuses')
+      apiFetch('/api/public/prospectuses')
         .then((r) => r.json())
         .then((d) => ({
           list: (d.prospectuses || []) as ProspectusRecord[],
@@ -372,7 +381,7 @@ export const ProspectusModule: React.FC<ProspectusModuleProps> = ({
         if (user && !effectiveProgress) {
           // Migrate guest progress seamlessly if student just signed in
           try {
-            const guestRes = await fetch(`/api/public/checklist/${encodeURIComponent(sessionKey)}`);
+            const guestRes = await apiFetch(`/api/public/checklist/${encodeURIComponent(sessionKey)}`);
             if (guestRes.ok) {
               const gd = await guestRes.json();
               if (gd?.progress) effectiveProgress = gd.progress;
@@ -557,7 +566,7 @@ export const ProspectusModule: React.FC<ProspectusModuleProps> = ({
         checked_items: nextChecked,
       };
       try {
-        await fetch(`/api/public/checklist/${encodeURIComponent(sessionKey)}`, {
+        await apiFetch(`/api/public/checklist/${encodeURIComponent(sessionKey)}`, {
           method: 'PUT',
           headers: {'Content-Type': 'application/json'},
           body: JSON.stringify(payload),
@@ -578,6 +587,14 @@ export const ProspectusModule: React.FC<ProspectusModuleProps> = ({
     [boardingMode, selectedSchoolId, schoolUseGroup, activeProspectus?.id, selectedProspectusId, sessionKey, user]
   );
 
+  useEffect(() => {
+    if (!previewProspectus) return;
+    return pushBackInterceptor(() => {
+      setPreviewProspectus(null);
+      return true;
+    });
+  }, [previewProspectus]);
+
   const toggleItem = (id: string) => {
     const next = checkedItems.includes(id)
       ? checkedItems.filter((x) => x !== id)
@@ -587,7 +604,7 @@ export const ProspectusModule: React.FC<ProspectusModuleProps> = ({
   };
 
   const trackProspectusView = useCallback((id: number) => {
-    fetch(`/api/public/prospectuses/${id}/track`, {method: 'POST'})
+    apiFetch(`/api/public/prospectuses/${id}/track`, {method: 'POST'})
       .then((r) => (r.ok ? r.json() : null))
       .then((d) => {
         if (d?.ok) {
@@ -806,23 +823,21 @@ export const ProspectusModule: React.FC<ProspectusModuleProps> = ({
       .replace(/[^a-z0-9]+/g, '-')
       .replace(/(^-|-$)/g, '')
       .slice(0, 40);
-    doc.save(`edutrust-${fileSlug}-${boardingMode.toLowerCase()}-checklist.pdf`);
+    void saveJsPdfDocument(doc, `edutrust-${fileSlug}-${boardingMode.toLowerCase()}-checklist.pdf`);
   };
 
   const handleShare = async () => {
     const summary = `EduTrust Ghana Admission Checklist (${completionPct}% ready${
       selectedSchoolObj ? ` for ${selectedSchoolObj.name}` : activeProspectus ? ` · ${activeProspectus.title}` : ''
     }) — ${window.location.href}`;
-    try {
-      if (navigator.share) {
-        await navigator.share({title: 'EduTrust Ghana Admission Checklist', text: summary, url: window.location.href});
-      } else {
-        await navigator.clipboard.writeText(summary);
-        setShareNote('Checklist summary copied to clipboard.');
-        setTimeout(() => setShareNote(''), 2500);
-      }
-    } catch {
-      // ignore cancel
+    const result = await shareContent({
+      title: 'EduTrust Ghana Admission Checklist',
+      text: summary,
+      url: window.location.href,
+    });
+    if (result === 'clipboard') {
+      setShareNote('Checklist summary copied to clipboard.');
+      setTimeout(() => setShareNote(''), 2500);
     }
   };
 
@@ -1478,7 +1493,7 @@ export const ProspectusModule: React.FC<ProspectusModuleProps> = ({
                         Preview Prospectus PDF
                       </button>
                       <a
-                        href={`/api/public/prospectuses/${activeProspectus.id}/file?disposition=attachment`}
+                        href={apiUrl(`/api/public/prospectuses/${activeProspectus.id}/file?disposition=attachment`)}
                         className="inline-flex min-h-[40px] items-center gap-1.5 rounded-lg border border-[#2B40B6] bg-white px-3.5 py-2 text-xs font-semibold text-[#2B40B6] hover:bg-[#2B40B6] hover:text-white"
                       >
                         <FileDown className="h-3.5 w-3.5" />
@@ -1488,7 +1503,7 @@ export const ProspectusModule: React.FC<ProspectusModuleProps> = ({
                   )}
                   {!canRenderInlinePdf(activeProspectus) && safePdfUrl && (
                     <a
-                      href={safePdfUrl}
+                      href={apiUrl(safePdfUrl)}
                       target="_blank"
                       rel="noopener noreferrer"
                       className="inline-flex min-h-[40px] items-center gap-1.5 rounded-lg bg-[#0B0B60] px-3.5 py-2 text-xs font-semibold text-white hover:bg-[#2B40B6]"
@@ -2086,8 +2101,8 @@ export const ProspectusModule: React.FC<ProspectusModuleProps> = ({
 
       {/* INLINE PDF PREVIEW MODAL */}
       {previewProspectus && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-3 sm:p-6">
-          <div className="flex h-[90vh] w-full max-w-5xl flex-col overflow-hidden rounded-2xl border border-[#E0E0E1] bg-white shadow-2xl">
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-3 pt-[max(0.75rem,env(safe-area-inset-top,0px))] pb-[max(0.75rem,env(safe-area-inset-bottom,0px))] sm:p-6">
+          <div className="flex h-[90dvh] w-full max-w-5xl flex-col overflow-hidden rounded-2xl border border-[#E0E0E1] bg-white shadow-2xl">
             <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[#E0E0E1] bg-[#070B45] px-5 py-3.5 text-white">
               <div className="min-w-0">
                 <div className="text-[11px] font-semibold text-[#F2D06B]">
@@ -2095,9 +2110,34 @@ export const ProspectusModule: React.FC<ProspectusModuleProps> = ({
                 </div>
                 <h3 className="font-display text-base font-bold truncate">{previewProspectus.title}</h3>
               </div>
-              <div className="flex items-center gap-2 shrink-0">
+              <div className="flex flex-wrap items-center gap-2 shrink-0">
                 <a
-                  href={`/api/public/prospectuses/${previewProspectus.id}/file?disposition=attachment`}
+                  href={apiUrl(`/api/public/prospectuses/${previewProspectus.id}/file?disposition=inline&track=1`)}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  onClick={(e) => {
+                    if (isNativePlatform()) {
+                      e.preventDefault();
+                      void openExternalUrl(
+                        apiUrl(`/api/public/prospectuses/${previewProspectus.id}/file?disposition=inline&track=1`)
+                      );
+                    }
+                  }}
+                  className="inline-flex items-center gap-1.5 rounded-lg border border-white/25 bg-white/10 px-3 py-1.5 text-xs font-semibold text-white hover:bg-white/20"
+                >
+                  <ExternalLink className="h-3.5 w-3.5" /> Open Full PDF
+                </a>
+                <a
+                  href={apiUrl(`/api/public/prospectuses/${previewProspectus.id}/file?disposition=attachment`)}
+                  onClick={(e) => {
+                    if (isNativePlatform()) {
+                      e.preventDefault();
+                      void downloadPublicFile(
+                        apiUrl(`/api/public/prospectuses/${previewProspectus.id}/file?disposition=attachment`),
+                        `${previewProspectus.title || 'prospectus'}.pdf`
+                      );
+                    }
+                  }}
                   className="inline-flex items-center gap-1.5 rounded-lg bg-[#D4AF37] px-3 py-1.5 text-xs font-bold text-[#070B45] hover:bg-[#F2D06B]"
                 >
                   <FileDown className="h-3.5 w-3.5" /> Download PDF
@@ -2114,7 +2154,7 @@ export const ProspectusModule: React.FC<ProspectusModuleProps> = ({
             </div>
             <iframe
               title={`Preview of ${previewProspectus.title}`}
-              src={`/api/public/prospectuses/${previewProspectus.id}/file?disposition=inline&track=1`}
+              src={apiUrl(`/api/public/prospectuses/${previewProspectus.id}/file?disposition=inline&track=1`)}
               className="flex-1 w-full bg-[#F5F7FB]"
             />
           </div>

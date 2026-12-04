@@ -12,15 +12,16 @@ export default defineConfig(() => {
       tailwindcss(),
       VitePWA({
         registerType: 'autoUpdate',
+        injectRegister: false,
         includeAssets: [
-          'icon.svg',
-          'logo-full.svg',
-          'logo-transparent.svg',
-          'logo-splash.svg',
+          'favicon.ico',
+          'favicon-32x32.png',
           'apple-touch-icon.png',
           'pwa-192x192.png',
           'pwa-512x512.png',
           'pwa-maskable-512x512.png',
+          'logo-splash.png',
+          'assets/aistudio/WhatsApp_Image_2026-12-02_at_1.20.00_PM_48ae48d9.jpeg',
         ],
         manifest: {
           id: '/',

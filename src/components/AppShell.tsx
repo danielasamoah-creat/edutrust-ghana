@@ -32,6 +32,8 @@ import {
 } from 'lucide-react';
 import type {AuthUser, DirectorySection, PlatformAnnouncement, Programme, School} from '../types';
 import {sanitizeExternalUrl} from '../utils/url';
+import {apiFetch} from '../utils/apiConfig';
+import {pushBackInterceptor} from '../utils/nativeBridge';
 import {PWAInstallButton} from './PWAInstallButton';
 
 export type MainSection =
@@ -159,6 +161,35 @@ export const AppShell: React.FC<AppShellProps> = ({
     };
   }, []);
 
+  useEffect(() => {
+    if (!mobileMenuOpen && !mobileSearchOpen && !notificationsOpen && !profileOpen && !searchFocused) {
+      return;
+    }
+    return pushBackInterceptor(() => {
+      if (mobileMenuOpen) {
+        setMobileMenuOpen(false);
+        return true;
+      }
+      if (notificationsOpen) {
+        setNotificationsOpen(false);
+        return true;
+      }
+      if (profileOpen) {
+        setProfileOpen(false);
+        return true;
+      }
+      if (mobileSearchOpen) {
+        setMobileSearchOpen(false);
+        return true;
+      }
+      if (searchFocused) {
+        setSearchFocused(false);
+        return true;
+      }
+      return false;
+    });
+  }, [mobileMenuOpen, mobileSearchOpen, notificationsOpen, profileOpen, searchFocused]);
+
   // Debounced live query to /api/public/schools for Global Search
   useEffect(() => {
     const trimmed = globalQuery.trim();
@@ -171,7 +202,7 @@ export const AppShell: React.FC<AppShellProps> = ({
     setSearchingSchools(true);
     const timer = setTimeout(async () => {
       try {
-        const res = await fetch(
+        const res = await apiFetch(
           `/api/public/schools?directory_section=All&limit=5&q=${encodeURIComponent(trimmed)}`
         );
         if (!active) return;
@@ -393,11 +424,11 @@ export const AppShell: React.FC<AppShellProps> = ({
       matchingServices.length > 0);
 
   return (
-    <div className="min-h-screen bg-[#F5F7FB] text-[#0F172A]">
+    <div className="min-h-screen min-h-[100dvh] bg-[#F5F7FB] text-[#0F172A]">
       {/* Persistent Desktop Navigation Sidebar */}
       <aside
         aria-label="Primary Platform Sidebar"
-        className={`no-print hidden lg:fixed lg:inset-y-0 lg:left-0 lg:z-40 lg:flex lg:flex-col bg-gradient-to-b from-[#070B45] via-[#0B0B60] to-[#0E1870] text-white border-r border-white/10 transition-[width] duration-200 ${
+        className={`no-print hidden lg:fixed lg:inset-y-0 lg:left-0 lg:z-40 lg:flex lg:flex-col bg-gradient-to-b from-[#070B45] via-[#0B0B60] to-[#0E1870] text-white border-r border-white/10 pt-[env(safe-area-inset-top,0px)] pb-[env(safe-area-inset-bottom,0px)] pl-[env(safe-area-inset-left,0px)] transition-[width] duration-200 ${
           sidebarCollapsed ? 'lg:w-[76px]' : 'lg:w-64'
         }`}
       >
@@ -409,9 +440,9 @@ export const AppShell: React.FC<AppShellProps> = ({
             className="flex min-w-0 items-center gap-2.5 text-left cursor-pointer"
           >
             <img
-              src="/icon.svg"
+              src="/assets/aistudio/WhatsApp_Image_2026-12-02_at_1.20.00_PM_48ae48d9.jpeg"
               alt="EduTrust Ghana"
-              className="h-9 w-9 shrink-0 rounded-lg border border-[#D4AF37]/60 object-contain"
+              className="h-10 w-10 shrink-0 rounded-lg border border-[#D4AF37]/60 bg-white p-0.5 object-contain"
             />
             {!sidebarCollapsed && (
               <div className="min-w-0">
@@ -502,12 +533,12 @@ export const AppShell: React.FC<AppShellProps> = ({
 
       {/* Main Column Container offset by Sidebar Width on Desktop */}
       <div
-        className={`flex min-h-screen flex-col transition-[padding] duration-200 ${
+        className={`flex min-h-screen min-h-[100dvh] flex-col transition-[padding] duration-200 ${
           sidebarCollapsed ? 'lg:pl-[76px]' : 'lg:pl-64'
         }`}
       >
         {/* Clean Sticky Top Navigation Bar */}
-        <header className="no-print sticky top-0 z-30 border-b border-slate-200 bg-white/95 backdrop-blur-md">
+        <header className="no-print sticky top-0 z-30 border-b border-slate-200 bg-white/95 pt-[env(safe-area-inset-top,0px)] pl-[env(safe-area-inset-left,0px)] pr-[env(safe-area-inset-right,0px)] backdrop-blur-md">
           <div className="mx-auto flex h-14 lg:h-16 max-w-7xl items-center justify-between gap-3 px-4 sm:px-6">
             {/* Left Zone: Mobile Drawer Toggle / Brand OR Desktop Sidebar Collapse + Breadcrumb */}
             <div className="flex min-w-0 items-center gap-2.5">
@@ -540,9 +571,9 @@ export const AppShell: React.FC<AppShellProps> = ({
                 className="flex items-center gap-2 text-left lg:hidden cursor-pointer min-w-0"
               >
                 <img
-                  src="/icon.svg"
+                  src="/assets/aistudio/WhatsApp_Image_2026-12-02_at_1.20.00_PM_48ae48d9.jpeg"
                   alt="EduTrust Ghana"
-                  className="h-7 w-7 shrink-0 rounded-md border border-[#D4AF37]/60 object-contain"
+                  className="h-8 w-8 shrink-0 rounded-md border border-[#D4AF37]/60 bg-white p-0.5 object-contain"
                 />
                 <span className="truncate font-display text-sm font-bold text-[#0B0B60]">
                   EduTrust Ghana
@@ -719,7 +750,7 @@ export const AppShell: React.FC<AppShellProps> = ({
                 </button>
 
                 {notificationsOpen && (
-                  <div className="absolute right-0 top-full z-50 mt-2 w-80 sm:w-96 overflow-hidden rounded-xl border border-slate-200 bg-white shadow-lg">
+                  <div className="absolute right-0 top-full z-50 mt-2 w-[min(20rem,calc(100vw-2rem))] sm:w-96 overflow-hidden rounded-xl border border-slate-200 bg-white shadow-lg">
                     <div className="flex items-center justify-between border-b border-slate-100 bg-[#F5F7FB] px-4 py-3">
                       <span className="font-display text-xs font-bold text-[#0F172A]">
                         Educational Announcements ({announcements.length})
@@ -892,13 +923,13 @@ export const AppShell: React.FC<AppShellProps> = ({
               onClick={() => setMobileMenuOpen(false)}
               className="fixed inset-0 bg-[#070B45]/60 backdrop-blur-sm"
             />
-            <div className="relative z-10 flex w-full max-w-xs flex-col bg-gradient-to-b from-[#070B45] to-[#0B0B60] text-white shadow-2xl">
+            <div className="relative z-10 flex max-h-[100dvh] w-full max-w-xs flex-col bg-gradient-to-b from-[#070B45] to-[#0B0B60] pt-[env(safe-area-inset-top,0px)] pb-[env(safe-area-inset-bottom,0px)] pl-[env(safe-area-inset-left,0px)] text-white shadow-2xl">
               <div className="flex items-center justify-between border-b border-white/15 px-4 py-3.5">
                 <div className="flex items-center gap-2.5">
                   <img
-                    src="/icon.svg"
+                    src="/assets/aistudio/WhatsApp_Image_2026-12-02_at_1.20.00_PM_48ae48d9.jpeg"
                     alt="EduTrust Ghana"
-                    className="h-8 w-8 rounded-lg border border-[#D4AF37]/60 object-contain"
+                    className="h-9 w-9 shrink-0 rounded-lg border border-[#D4AF37]/60 bg-white p-0.5 object-contain"
                   />
                   <div>
                     <div className="font-display text-sm font-bold text-white">EduTrust Ghana</div>
@@ -985,7 +1016,7 @@ export const AppShell: React.FC<AppShellProps> = ({
         )}
 
         {/* Primary Viewport Content */}
-        <main className="mx-auto w-full max-w-7xl flex-1 px-4 py-6 pb-20 sm:px-6 sm:py-8 lg:pb-10">
+        <main className="mx-auto w-full max-w-7xl flex-1 overflow-x-clip px-4 py-6 pb-[calc(5rem+env(safe-area-inset-bottom,0px))] pl-[max(1rem,env(safe-area-inset-left,0px))] pr-[max(1rem,env(safe-area-inset-right,0px))] sm:px-6 sm:py-8 lg:pb-10">
           {children}
         </main>
 
@@ -994,7 +1025,7 @@ export const AppShell: React.FC<AppShellProps> = ({
         )}
 
         {/* Clean Branded Footer */}
-        <footer className="no-print mt-auto border-t border-slate-200 bg-[#070B45] text-slate-200 pb-16 lg:pb-0">
+        <footer className="no-print mt-auto border-t border-slate-200 bg-[#070B45] pb-[calc(3.75rem+env(safe-area-inset-bottom,0px))] text-slate-200 lg:pb-[env(safe-area-inset-bottom,0px)]">
           <div aria-hidden="true" className="grid h-1 w-full grid-cols-3">
             <div className="bg-[#2B40B6]" />
             <div className="bg-[#D4AF37]" />
@@ -1006,9 +1037,9 @@ export const AppShell: React.FC<AppShellProps> = ({
               <div className="space-y-2">
                 <div className="flex items-center gap-2.5">
                   <img
-                    src="/icon.svg"
+                    src="/assets/aistudio/WhatsApp_Image_2026-12-02_at_1.20.00_PM_48ae48d9.jpeg"
                     alt="EduTrust Ghana"
-                    className="h-8 w-8 rounded-lg border border-[#D4AF37]/50 object-contain"
+                    className="h-10 w-10 shrink-0 rounded-lg border border-[#D4AF37]/60 bg-white p-0.5 object-contain"
                   />
                   <div>
                     <div className="font-display text-sm font-bold text-white">EduTrust Ghana</div>
@@ -1096,10 +1127,10 @@ export const AppShell: React.FC<AppShellProps> = ({
         </footer>
       </div>
 
-      {/* Convenient Mobile Bottom Navigation Bar (5 Ergonomic Thumb Targets, compact 56px height) */}
+      {/* Convenient Mobile Bottom Navigation Bar (5 Ergonomic Thumb Targets, compact 56px height + safe area) */}
       <nav
         aria-label="Mobile Bottom Navigation"
-        className="no-print fixed bottom-0 left-0 right-0 z-40 grid h-14 grid-cols-5 border-t border-slate-200 bg-white/95 backdrop-blur-md lg:hidden"
+        className="mobile-bottom-nav no-print fixed bottom-0 left-0 right-0 z-40 grid min-h-[calc(3.5rem+env(safe-area-inset-bottom,0px))] grid-cols-5 border-t border-slate-200 bg-white/95 pb-[env(safe-area-inset-bottom,0px)] pl-[env(safe-area-inset-left,0px)] pr-[env(safe-area-inset-right,0px)] backdrop-blur-md lg:hidden"
       >
         {[
           {

@@ -1,4 +1,4 @@
-import React, {useState} from 'react';
+import React, {useEffect, useState} from 'react';
 import {
   AlertTriangle,
   Bookmark,
@@ -21,6 +21,8 @@ import {
 } from 'lucide-react';
 import type {ProspectusRecord, School} from '../types';
 import {sanitizeExternalUrl} from '../utils/url';
+import {apiUrl} from '../utils/apiConfig';
+import {pushBackInterceptor} from '../utils/nativeBridge';
 
 export interface SchoolProfilePayload {
   school: School;
@@ -77,6 +79,13 @@ export const SchoolProfileModal: React.FC<SchoolProfileModalProps> = ({
   const {school, programmes, prospectuses} = profile;
   const [activeTab, setActiveTab] = useState<ProfileSectionTab>('all');
   const [logoFailed, setLogoFailed] = useState(false);
+
+  useEffect(() => {
+    return pushBackInterceptor(() => {
+      onClose();
+      return true;
+    });
+  }, [onClose]);
 
   const safeLogoUrl = sanitizeExternalUrl(school.logo_url, false, true);
   const safeWebsiteUrl = sanitizeExternalUrl(school.website);
@@ -145,11 +154,11 @@ export const SchoolProfileModal: React.FC<SchoolProfileModalProps> = ({
       role="dialog"
       aria-modal="true"
       aria-labelledby="school-profile-title"
-      className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-[#070B45]/70 sm:p-4 backdrop-blur-[2px]"
+      className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-[#070B45]/70 pt-[env(safe-area-inset-top,0px)] sm:p-4 backdrop-blur-[2px]"
       onClick={onClose}
     >
       <div
-        className="flex max-h-[94vh] sm:max-h-[90vh] w-full max-w-4xl flex-col overflow-hidden rounded-t-2xl sm:rounded-2xl border border-slate-200 bg-white shadow-2xl"
+        className="flex max-h-[92dvh] sm:max-h-[90dvh] w-full max-w-4xl flex-col overflow-hidden rounded-t-2xl sm:rounded-2xl border border-slate-200 bg-white pb-[env(safe-area-inset-bottom,0px)] shadow-2xl"
         onClick={(e) => e.stopPropagation()}
       >
         {/* Ghana 3-Colour Heritage Trim */}
@@ -165,7 +174,7 @@ export const SchoolProfileModal: React.FC<SchoolProfileModalProps> = ({
             <div className="flex min-w-0 items-start gap-3.5 sm:gap-4">
               {safeLogoUrl && !logoFailed ? (
                 <img
-                  src={safeLogoUrl}
+                  src={apiUrl(safeLogoUrl)}
                   alt={`${school.name} logo`}
                   referrerPolicy="no-referrer"
                   onError={() => setLogoFailed(true)}
@@ -523,7 +532,7 @@ export const SchoolProfileModal: React.FC<SchoolProfileModalProps> = ({
                           <div className="flex flex-wrap gap-2">
                             {safePdf && (
                               <a
-                                href={safePdf}
+                                href={apiUrl(safePdf)}
                                 target="_blank"
                                 rel="noopener noreferrer"
                                 className="inline-flex items-center gap-1 rounded-lg bg-[#0B0B60] px-3 py-1.5 text-xs font-semibold text-white hover:bg-[#2B40B6]"
@@ -598,13 +607,13 @@ export const SchoolProfileModal: React.FC<SchoolProfileModalProps> = ({
                       return (
                         <a
                           key={`${safeImg}-${idx}`}
-                          href={safeImg}
+                          href={apiUrl(safeImg)}
                           target="_blank"
                           rel="noopener noreferrer"
                           className="overflow-hidden rounded-lg border border-slate-200 bg-[#F5F7FB]"
                         >
                           <img
-                            src={safeImg}
+                            src={apiUrl(safeImg)}
                             alt={`${school.name} campus view ${idx + 1}`}
                             referrerPolicy="no-referrer"
                             className="h-32 w-full object-cover"

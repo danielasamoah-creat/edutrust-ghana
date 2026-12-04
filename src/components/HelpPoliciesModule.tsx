@@ -15,6 +15,7 @@ import {
 } from 'lucide-react';
 import type {PlatformAnnouncement, PolicyItem, SupportInfo} from '../types';
 import {sanitizeExternalUrl} from '../utils/url';
+import {apiFetch} from '../utils/apiConfig';
 
 const FAQS = [
   {
@@ -147,7 +148,7 @@ export const HelpPoliciesModule: React.FC<{initialSubTab?: 'support' | 'advertis
 
   useEffect(() => {
     let cancelled = false;
-    Promise.all([fetch('/api/public/policies'), fetch('/api/public/announcements')])
+    Promise.all([apiFetch('/api/public/policies'), apiFetch('/api/public/announcements')])
       .then(async ([polRes, annRes]) => {
         if (cancelled) return;
         if (polRes.ok) {
@@ -196,7 +197,7 @@ export const HelpPoliciesModule: React.FC<{initialSubTab?: 'support' | 'advertis
     e.preventDefault();
     setSupStatus(null);
     try {
-      const res = await fetch('/api/public/support', {
+      const res = await apiFetch('/api/public/support', {
         method: 'POST',
         headers: {'Content-Type': 'application/json'},
         body: JSON.stringify({
@@ -228,7 +229,7 @@ export const HelpPoliciesModule: React.FC<{initialSubTab?: 'support' | 'advertis
     e.preventDefault();
     setAdStatus(null);
     try {
-      const res = await fetch('/api/public/ad-enquiry', {
+      const res = await apiFetch('/api/public/ad-enquiry', {
         method: 'POST',
         headers: {'Content-Type': 'application/json'},
         body: JSON.stringify({
@@ -670,38 +671,58 @@ export const HelpPoliciesModule: React.FC<{initialSubTab?: 'support' | 'advertis
         <div className="space-y-6">
           <div className="rounded-xl border border-[#E0E0E1] bg-white p-6">
             <h3 className="font-display text-lg font-semibold text-[#151515]">
-              Original EduTrust Ghana Logo Suite
+              Official EduTrust Ghana Logo Suite
             </h3>
             <p className="mt-1 text-sm text-[#424248]">
-              Clean open-book, shield, and checkmark vector & icon assets in Royal Blue, Deep Navy, White, and restrained Gold accents prepared for web, PWA, Android, and iOS distribution.
+              Official EduTrust Ghana navy blue and golden-yellow brand mark and derived app-icon assets prepared at exact aspect ratios for web, PWA, Android, and iOS distribution.
             </p>
             <div className="mt-5 grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
               <div className="rounded-xl border border-[#E0E0E1] bg-[#F2F2F2] p-4 text-center">
-                <img src="/logo-full.svg" alt="Full Application Logo" className="mx-auto h-16 object-contain" />
-                <div className="mt-3 text-xs font-semibold text-[#151515]">Full Website Logo</div>
-                <a href="/logo-full.svg" download className="mt-1 inline-block text-xs font-medium text-[#2B40B6] hover:text-[#0B0B60] hover:underline">
-                  Download SVG
+                <img
+                  src="/assets/aistudio/WhatsApp_Image_2026-12-02_at_1.20.00_PM_48ae48d9.jpeg"
+                  alt="Official EduTrust Ghana Logo"
+                  className="mx-auto h-16 w-16 rounded-xl bg-white p-1 object-contain"
+                />
+                <div className="mt-3 text-xs font-semibold text-[#151515]">Official Brand Logo</div>
+                <a
+                  href="/assets/aistudio/WhatsApp_Image_2026-12-02_at_1.20.00_PM_48ae48d9.jpeg"
+                  download="EduTrust-Ghana-Official-Logo.jpeg"
+                  className="mt-1 inline-block text-xs font-medium text-[#2B40B6] hover:text-[#0B0B60] hover:underline"
+                >
+                  Download JPEG
                 </a>
               </div>
               <div className="rounded-xl border border-[#E0E0E1] bg-[#F2F2F2] p-4 text-center">
-                <img src="/logo-transparent.svg" alt="Transparent Logo Mark" className="mx-auto h-16 object-contain" />
-                <div className="mt-3 text-xs font-semibold text-[#151515]">Transparent Brand Mark</div>
-                <a href="/logo-transparent.svg" download className="mt-1 inline-block text-xs font-medium text-[#2B40B6] hover:text-[#0B0B60] hover:underline">
-                  Download SVG
-                </a>
-              </div>
-              <div className="rounded-xl border border-[#E0E0E1] bg-[#F2F2F2] p-4 text-center">
-                <img src="/pwa-192x192.png" alt="Square App Icon" className="mx-auto h-16 w-16 rounded-xl object-cover" />
-                <div className="mt-3 text-xs font-semibold text-[#151515]">Square App Icon (PNG)</div>
+                <img
+                  src="/pwa-512x512.png"
+                  alt="EduTrust Ghana App Icon"
+                  className="mx-auto h-16 w-16 rounded-xl bg-white p-1 object-contain"
+                />
+                <div className="mt-3 text-xs font-semibold text-[#151515]">App Icon (512×512 PNG)</div>
                 <a href="/pwa-512x512.png" download className="mt-1 inline-block text-xs font-medium text-[#2B40B6] hover:text-[#0B0B60] hover:underline">
                   Download 512px PNG
                 </a>
               </div>
               <div className="rounded-xl border border-[#E0E0E1] bg-[#F2F2F2] p-4 text-center">
-                <img src="/logo-splash.svg" alt="Mobile Splash Screen Logo" className="mx-auto h-16 w-16 rounded-xl object-cover" />
-                <div className="mt-3 text-xs font-semibold text-[#151515]">Mobile Splash Logo</div>
-                <a href="/logo-splash.svg" download className="mt-1 inline-block text-xs font-medium text-[#2B40B6] hover:text-[#0B0B60] hover:underline">
-                  Download SVG
+                <img
+                  src="/pwa-maskable-512x512.png"
+                  alt="Maskable Mobile Icon"
+                  className="mx-auto h-16 w-16 rounded-xl bg-white p-1 object-contain"
+                />
+                <div className="mt-3 text-xs font-semibold text-[#151515]">Maskable App Icon</div>
+                <a href="/pwa-maskable-512x512.png" download className="mt-1 inline-block text-xs font-medium text-[#2B40B6] hover:text-[#0B0B60] hover:underline">
+                  Download Maskable PNG
+                </a>
+              </div>
+              <div className="rounded-xl border border-[#E0E0E1] bg-[#F2F2F2] p-4 text-center">
+                <img
+                  src="/apple-touch-icon.png"
+                  alt="Apple Touch &amp; Favicon Asset"
+                  className="mx-auto h-16 w-16 rounded-xl bg-white p-1 object-contain"
+                />
+                <div className="mt-3 text-xs font-semibold text-[#151515]">Apple Touch &amp; Favicon</div>
+                <a href="/apple-touch-icon.png" download className="mt-1 inline-block text-xs font-medium text-[#2B40B6] hover:text-[#0B0B60] hover:underline">
+                  Download 180px PNG
                 </a>
               </div>
             </div>

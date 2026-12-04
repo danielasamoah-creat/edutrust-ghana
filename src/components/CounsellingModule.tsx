@@ -55,6 +55,7 @@ import {
 } from '../types';
 import {AdBanner} from './AdBanner';
 import {authFetch} from '../utils/authSession';
+import {apiFetch} from '../utils/apiConfig';
 import {sanitizeExternalUrl} from '../utils/url';
 
 interface CounsellingModuleProps {
@@ -441,7 +442,7 @@ export const CounsellingModule: React.FC<CounsellingModuleProps> = ({
   const loadCounsellors = useCallback(async () => {
     setLoadingCounsellors(true);
     try {
-      const res = await fetch('/api/public/counsellors');
+      const res = await apiFetch('/api/public/counsellors');
       if (res.ok) {
         const d = await res.json();
         setCounsellors(d.counsellors || []);
@@ -495,7 +496,7 @@ export const CounsellingModule: React.FC<CounsellingModuleProps> = ({
   useEffect(() => {
     loadCounsellors();
 
-    fetch('/api/public/career-assessment')
+    apiFetch('/api/public/career-assessment')
       .then((r) => (r.ok ? r.json() : null))
       .then((d: {tracks?: CareerAssessmentTrack[]} | null) => {
         if (d?.tracks) setPublishedTracksCount(d.tracks.length);
@@ -503,7 +504,7 @@ export const CounsellingModule: React.FC<CounsellingModuleProps> = ({
       .catch(() => {});
 
     setLoadingPathways(true);
-    fetch('/api/public/careers')
+    apiFetch('/api/public/careers')
       .then((r) => (r.ok ? r.json() : null))
       .then((d: {careers?: CareerPathway[]; categoryCounts?: Record<string, number>} | null) => {
         if (d?.careers) setCareerPathways(d.careers);
@@ -513,7 +514,7 @@ export const CounsellingModule: React.FC<CounsellingModuleProps> = ({
       .finally(() => setLoadingPathways(false));
 
     setLoadingResources(true);
-    fetch('/api/public/learning-resources')
+    apiFetch('/api/public/learning-resources')
       .then((r) => (r.ok ? r.json() : null))
       .then((d: {resources?: LearningResource[]} | null) => {
         if (d?.resources) {
@@ -861,7 +862,7 @@ export const CounsellingModule: React.FC<CounsellingModuleProps> = ({
   };
 
   const refreshBookingDetails = async (ref: string, verify: string) => {
-    const res = await fetch('/api/public/bookings/lookup', {
+    const res = await apiFetch('/api/public/bookings/lookup', {
       method: 'POST',
       headers: {'Content-Type': 'application/json'},
       body: JSON.stringify({booking_ref: ref, contact_verify: verify}),
@@ -878,7 +879,7 @@ export const CounsellingModule: React.FC<CounsellingModuleProps> = ({
     setLookupError('');
     setLookupActionMsg('');
     try {
-      const res = await fetch('/api/public/bookings/lookup', {
+      const res = await apiFetch('/api/public/bookings/lookup', {
         method: 'POST',
         headers: {'Content-Type': 'application/json'},
         body: JSON.stringify({booking_ref: lookupRef, contact_verify: lookupContact}),
@@ -910,7 +911,7 @@ export const CounsellingModule: React.FC<CounsellingModuleProps> = ({
       return;
     }
     try {
-      const res = await fetch(`/api/public/bookings/${encodeURIComponent(foundBooking.booking_ref)}`, {
+      const res = await apiFetch(`/api/public/bookings/${encodeURIComponent(foundBooking.booking_ref)}`, {
         method: 'PATCH',
         headers: {'Content-Type': 'application/json'},
         body: JSON.stringify({
@@ -948,7 +949,7 @@ export const CounsellingModule: React.FC<CounsellingModuleProps> = ({
     setSupBusy(true);
     setSupResult(null);
     try {
-      const res = await fetch('/api/public/support', {
+      const res = await apiFetch('/api/public/support', {
         method: 'POST',
         headers: {'Content-Type': 'application/json'},
         body: JSON.stringify({

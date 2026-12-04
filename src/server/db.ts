@@ -326,15 +326,47 @@ export function initSchema(db: Database.Database): void {
     CREATE TABLE IF NOT EXISTS support_requests (
       id INTEGER PRIMARY KEY AUTOINCREMENT,
       ticket_code TEXT NOT NULL UNIQUE,
-      category TEXT NOT NULL CHECK (category IN ('Technical Problem', 'Incorrect Information', 'Suggestion', 'School Update Request', 'General Support')),
+      user_id INTEGER REFERENCES users(id) ON DELETE SET NULL,
+      category TEXT NOT NULL,
       sender_name TEXT NOT NULL,
       sender_email TEXT NOT NULL,
       sender_phone TEXT NOT NULL DEFAULT '',
       subject TEXT NOT NULL,
       message TEXT NOT NULL,
-      status TEXT NOT NULL CHECK (status IN ('Open', 'In Review', 'Resolved')) DEFAULT 'Open',
+      target_reference TEXT NOT NULL DEFAULT '',
+      attachment_name TEXT NOT NULL DEFAULT '',
+      attachment_stored_name TEXT NOT NULL DEFAULT '',
+      attachment_mime TEXT NOT NULL DEFAULT '',
+      attachment_size_bytes INTEGER NOT NULL DEFAULT 0,
+      status TEXT NOT NULL CHECK (status IN ('Open', 'In Review', 'Awaiting User', 'Resolved', 'Closed')) DEFAULT 'Open',
+      priority TEXT NOT NULL CHECK (priority IN ('Low', 'Normal', 'High', 'Urgent')) DEFAULT 'Normal',
+      assigned_to INTEGER REFERENCES users(id) ON DELETE SET NULL,
+      assigned_to_name TEXT NOT NULL DEFAULT '',
       admin_response TEXT NOT NULL DEFAULT '',
+      resolved_at TEXT NOT NULL DEFAULT '',
+      closed_at TEXT NOT NULL DEFAULT '',
       created_at TEXT NOT NULL DEFAULT (datetime('now')),
+      updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+    );
+
+    CREATE TABLE IF NOT EXISTS support_ticket_messages (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      ticket_id INTEGER NOT NULL REFERENCES support_requests(id) ON DELETE CASCADE,
+      sender_role TEXT NOT NULL CHECK (sender_role IN ('user', 'staff')),
+      sender_name TEXT NOT NULL,
+      sender_user_id INTEGER REFERENCES users(id) ON DELETE SET NULL,
+      body TEXT NOT NULL,
+      created_at TEXT NOT NULL DEFAULT (datetime('now'))
+    );
+
+    CREATE TABLE IF NOT EXISTS support_faqs (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      category TEXT NOT NULL,
+      question TEXT NOT NULL,
+      answer TEXT NOT NULL,
+      sort_order INTEGER NOT NULL DEFAULT 0,
+      is_featured INTEGER NOT NULL DEFAULT 0,
+      is_published INTEGER NOT NULL DEFAULT 1,
       updated_at TEXT NOT NULL DEFAULT (datetime('now'))
     );
 
@@ -347,6 +379,7 @@ export function initSchema(db: Database.Database): void {
       contact_phone TEXT NOT NULL DEFAULT '',
       website TEXT NOT NULL DEFAULT '',
       is_verified INTEGER NOT NULL DEFAULT 0,
+      is_test_data INTEGER NOT NULL DEFAULT 0,
       created_at TEXT NOT NULL DEFAULT (datetime('now'))
     );
 
@@ -368,21 +401,27 @@ export function initSchema(db: Database.Database): void {
       approval_status TEXT NOT NULL CHECK (approval_status IN ('Pending', 'Approved', 'Paused', 'Rejected', 'Expired')) DEFAULT 'Pending',
       impressions_count INTEGER NOT NULL DEFAULT 0,
       clicks_count INTEGER NOT NULL DEFAULT 0,
+      is_archived INTEGER NOT NULL DEFAULT 0,
+      archived_at TEXT NOT NULL DEFAULT '',
+      archived_by INTEGER REFERENCES users(id) ON DELETE SET NULL,
+      is_test_data INTEGER NOT NULL DEFAULT 0,
       created_at TEXT NOT NULL DEFAULT (datetime('now')),
       updated_at TEXT NOT NULL DEFAULT (datetime('now'))
     );
 
     CREATE TABLE IF NOT EXISTS ad_events (
       id INTEGER PRIMARY KEY AUTOINCREMENT,
-      advertisement_id INTEGER NOT NULL REFERENCES advertisements(id) ON DELETE CASCADE,
+      advertisement_id INTEGER NOT NULL REFERENCES advertisements(id) ON DELETE RESTRICT,
       event_type TEXT NOT NULL CHECK (event_type IN ('impression', 'click')),
       placement TEXT NOT NULL DEFAULT '',
+      visitor_hash TEXT NOT NULL DEFAULT '',
+      is_test_data INTEGER NOT NULL DEFAULT 0,
       created_at TEXT NOT NULL DEFAULT (datetime('now'))
     );
 
     CREATE TABLE IF NOT EXISTS ad_payments (
       id INTEGER PRIMARY KEY AUTOINCREMENT,
-      advertisement_id INTEGER NOT NULL REFERENCES advertisements(id) ON DELETE CASCADE,
+      advertisement_id INTEGER NOT NULL REFERENCES advertisements(id) ON DELETE RESTRICT,
       provider TEXT NOT NULL CHECK (provider IN ('Manual', 'Paystack', 'Flutterwave', 'Hubtel')),
       reference TEXT NOT NULL UNIQUE,
       amount_ghs REAL NOT NULL,
@@ -392,6 +431,7 @@ export function initSchema(db: Database.Database): void {
       recorded_by INTEGER REFERENCES users(id) ON DELETE SET NULL,
       webhook_payload_hash TEXT,
       verified_at TEXT,
+      is_test_data INTEGER NOT NULL DEFAULT 0,
       paid_at TEXT NOT NULL DEFAULT (datetime('now'))
     );
 
@@ -528,6 +568,7 @@ export function initSchema(db: Database.Database): void {
       level_tag TEXT NOT NULL DEFAULT 'JHS & SHS',
       education_level TEXT NOT NULL DEFAULT 'JHS & SHS',
       exam_type TEXT NOT NULL DEFAULT 'General',
+      resource_year TEXT NOT NULL DEFAULT '',
       summary TEXT NOT NULL,
       content_body TEXT NOT NULL DEFAULT '',
       resource_type TEXT NOT NULL CHECK (resource_type IN ('Article', 'PDF', 'Video Link', 'External Resource')) DEFAULT 'Article',
@@ -619,8 +660,17 @@ export function initSchema(db: Database.Database): void {
       registration_window TEXT NOT NULL DEFAULT '',
       registration_guidance TEXT NOT NULL DEFAULT '',
       papers_json TEXT NOT NULL DEFAULT '[]',
+      issuing_authority TEXT NOT NULL DEFAULT 'WAEC Ghana',
+      published_at TEXT NOT NULL DEFAULT '',
       source_attribution TEXT NOT NULL DEFAULT 'WAEC Ghana (Official Portal)',
       is_published INTEGER NOT NULL DEFAULT 1,
+      updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+    );
+
+    CREATE TABLE IF NOT EXISTS student_exam_progress (
+      user_id INTEGER PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
+      completed_tasks_json TEXT NOT NULL DEFAULT '[]',
+      practice_results_json TEXT NOT NULL DEFAULT '{}',
       updated_at TEXT NOT NULL DEFAULT (datetime('now'))
     );
 
@@ -2620,6 +2670,402 @@ export function migrateSchema(db: Database.Database): void {
       name: 'career_pathways_category_backfill_v22',
       run: () => {
         applyCareerPathwayEnrichments(db);
+      },
+    },
+    {
+      version: 23,
+      name: 'exam_support_metadata_and_student_progress_v23',
+      run: () => {
+        const lrCols = getColumnNames(db, 'learning_resources');
+        if (!lrCols.has('resource_year')) {
+          db.exec("ALTER TABLE learning_resources ADD COLUMN resource_year TEXT NOT NULL DEFAULT ''");
+        }
+        const schedCols = getColumnNames(db, 'exam_schedules');
+        if (!schedCols.has('issuing_authority')) {
+          db.exec("ALTER TABLE exam_schedules ADD COLUMN issuing_authority TEXT NOT NULL DEFAULT 'WAEC Ghana'");
+        }
+        if (!schedCols.has('published_at')) {
+          db.exec("ALTER TABLE exam_schedules ADD COLUMN published_at TEXT NOT NULL DEFAULT ''");
+        }
+        db.exec(`
+          UPDATE exam_schedules
+          SET issuing_authority = 'WAEC Ghana'
+          WHERE TRIM(issuing_authority) = '';
+
+          UPDATE exam_schedules
+          SET published_at = substr(updated_at, 1, 10)
+          WHERE TRIM(published_at) = '' AND TRIM(updated_at) != '';
+
+          CREATE TABLE IF NOT EXISTS student_exam_progress (
+            user_id INTEGER PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
+            completed_tasks_json TEXT NOT NULL DEFAULT '[]',
+            practice_results_json TEXT NOT NULL DEFAULT '{}',
+            updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+          );
+        `);
+      },
+    },
+    {
+      version: 24,
+      name: 'help_support_tickets_faqs_and_policies_v24',
+      disableForeignKeys: true,
+      run: () => {
+        const srCols = getColumnNames(db, 'support_requests');
+        if (!srCols.has('attachment_stored_name') || !srCols.has('assigned_to')) {
+          db.exec(`
+            CREATE TABLE support_requests_new (
+              id INTEGER PRIMARY KEY AUTOINCREMENT,
+              ticket_code TEXT NOT NULL UNIQUE,
+              user_id INTEGER REFERENCES users(id) ON DELETE SET NULL,
+              category TEXT NOT NULL,
+              sender_name TEXT NOT NULL,
+              sender_email TEXT NOT NULL,
+              sender_phone TEXT NOT NULL DEFAULT '',
+              subject TEXT NOT NULL,
+              message TEXT NOT NULL,
+              target_reference TEXT NOT NULL DEFAULT '',
+              attachment_name TEXT NOT NULL DEFAULT '',
+              attachment_stored_name TEXT NOT NULL DEFAULT '',
+              attachment_mime TEXT NOT NULL DEFAULT '',
+              attachment_size_bytes INTEGER NOT NULL DEFAULT 0,
+              status TEXT NOT NULL CHECK (status IN ('Open', 'In Review', 'Awaiting User', 'Resolved', 'Closed')) DEFAULT 'Open',
+              priority TEXT NOT NULL CHECK (priority IN ('Low', 'Normal', 'High', 'Urgent')) DEFAULT 'Normal',
+              assigned_to INTEGER REFERENCES users(id) ON DELETE SET NULL,
+              assigned_to_name TEXT NOT NULL DEFAULT '',
+              admin_response TEXT NOT NULL DEFAULT '',
+              resolved_at TEXT NOT NULL DEFAULT '',
+              closed_at TEXT NOT NULL DEFAULT '',
+              created_at TEXT NOT NULL DEFAULT (datetime('now')),
+              updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+            );
+
+            INSERT INTO support_requests_new (
+              id, ticket_code, category, sender_name, sender_email, sender_phone,
+              subject, message, status, admin_response, created_at, updated_at
+            )
+            SELECT
+              id, ticket_code, category, sender_name, sender_email, sender_phone,
+              subject, message,
+              CASE WHEN status IN ('Open', 'In Review', 'Awaiting User', 'Resolved', 'Closed') THEN status ELSE 'Open' END,
+              admin_response, created_at, updated_at
+            FROM support_requests;
+
+            DROP TABLE support_requests;
+            ALTER TABLE support_requests_new RENAME TO support_requests;
+          `);
+        }
+
+        db.exec(`
+          CREATE TABLE IF NOT EXISTS support_ticket_messages (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            ticket_id INTEGER NOT NULL REFERENCES support_requests(id) ON DELETE CASCADE,
+            sender_role TEXT NOT NULL CHECK (sender_role IN ('user', 'staff')),
+            sender_name TEXT NOT NULL,
+            sender_user_id INTEGER REFERENCES users(id) ON DELETE SET NULL,
+            body TEXT NOT NULL,
+            created_at TEXT NOT NULL DEFAULT (datetime('now'))
+          );
+
+          CREATE TABLE IF NOT EXISTS support_faqs (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            category TEXT NOT NULL,
+            question TEXT NOT NULL,
+            answer TEXT NOT NULL,
+            sort_order INTEGER NOT NULL DEFAULT 0,
+            is_featured INTEGER NOT NULL DEFAULT 0,
+            is_published INTEGER NOT NULL DEFAULT 1,
+            updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+          );
+        `);
+
+        // Backfill threaded messages for any pre-existing support_requests without messages
+        const existingTickets = db
+          .prepare('SELECT id, sender_name, message, admin_response, created_at, updated_at FROM support_requests')
+          .all() as Array<{
+          id: number;
+          sender_name: string;
+          message: string;
+          admin_response: string;
+          created_at: string;
+          updated_at: string;
+        }>;
+        const msgCountStmt = db.prepare('SELECT COUNT(*) AS cnt FROM support_ticket_messages WHERE ticket_id = ?');
+        const insertMsgStmt = db.prepare(
+          `INSERT INTO support_ticket_messages (ticket_id, sender_role, sender_name, sender_user_id, body, created_at)
+           VALUES (?, ?, ?, NULL, ?, ?)`
+        );
+        for (const t of existingTickets) {
+          const existingMsgs = (msgCountStmt.get(t.id) as {cnt: number}).cnt;
+          if (existingMsgs === 0) {
+            insertMsgStmt.run(t.id, 'user', t.sender_name, t.message, t.created_at);
+            if (t.admin_response && t.admin_response.trim()) {
+              insertMsgStmt.run(t.id, 'staff', 'EduTrust Support Team', t.admin_response.trim(), t.updated_at || t.created_at);
+            }
+          }
+        }
+
+        // Seed default searchable Help Centre FAQs if empty
+        const faqCnt = (db.prepare('SELECT COUNT(*) AS cnt FROM support_faqs').get() as {cnt: number}).cnt;
+        if (faqCnt === 0) {
+          const seedFaqs: Array<[string, string, string, number, number]> = [
+            [
+              'Student Support',
+              'Is EduTrust Ghana completely free for BECE and WASSCE students?',
+              'Yes. All public school discovery across Ghana’s 16 regions, BECE & WASSCE revision materials, learning notes, scholarships, admission prospectuses, and guidance tools are 100% free with no mandatory registration.',
+              1,
+              1,
+            ],
+            [
+              'Student Support',
+              'Does EduTrust Ghana collect WAEC Result Checker PINs, voucher serials, or index numbers?',
+              'Never. EduTrust Ghana is strictly an independent guidance hub. Always enter your WAEC index number and Result Checker PIN solely on official WAEC portals (ghana.waecdirect.org or eresults.waecgh.org). Never share voucher PINs in support tickets either.',
+              2,
+              1,
+            ],
+            [
+              'Parent & Guardian Support',
+              'How does Parent/Guardian consent work for under-18 career counselling bookings?',
+              'In line with child safeguarding and Ghana’s Data Protection Act, 2012 (Act 843) principles, students under 18 requesting a counsellor appointment must provide guardian consent confirmation and a parent/guardian contact number before booking confirmation.',
+              3,
+              1,
+            ],
+            [
+              'Parent & Guardian Support',
+              'How can parents verify boarding, fees, and CSSPS admission requirements for a school?',
+              'Open any school profile in the School Directory or visit the Admission & Prospectus Centre to view boarding/day status, verified contact details, programmes offered, and downloadable preparation checklists. Always confirm final placement instructions on cssps.gov.gh and with the school’s administration.',
+              4,
+              0,
+            ],
+            [
+              'Teacher & Educator Support',
+              'How do school heads or teachers submit corrections to school profiles or add an institution?',
+              'Submit a Support Ticket under "School Update Request" (or attach an official school update letter in PDF/image format), or email megaprophetgyan@gmail.com. Authorised teachers assigned to a school can also coordinate with administrators to update prospectuses and candidate guidance.',
+              5,
+              1,
+            ],
+            [
+              'Teacher & Educator Support',
+              'Who can access private candidate management records in EduTrust Ghana?',
+              'Private candidate records are restricted strictly to authenticated Super Admins, Administrators, and authorised Teachers. Public visitors, advertisers, students, and unrelated staff roles never have access to private candidate data.',
+              6,
+              0,
+            ],
+            [
+              'Account & Login Assistance',
+              'What should I do if I forget my account password or cannot sign in?',
+              'Click "Forgot Password" inside the Sign In modal. Where automated email delivery is unavailable, the platform generates an Administrator-Assisted Recovery request—or contact our support helpline on +233544660316 / megaprophetgyan@gmail.com with your registered email address.',
+              7,
+              1,
+            ],
+            [
+              'Account & Login Assistance',
+              'How do I track my support ticket response after submitting a request?',
+              'When you submit a support ticket, you receive a unique reference code (such as SHSG-XXXXXX). Open the Support Tickets tab, enter your ticket reference code and email address in the Ticket Tracker, or sign in to view all your tickets and replies automatically under "My Support Tickets".',
+              8,
+              0,
+            ],
+            [
+              'Technical Support',
+              'Why is a PDF study guide or prospectus not opening on my phone?',
+              'Ensure your mobile browser allows inline PDF previews or choose the "Download PDF" button to open the file with your device PDF viewer. If a link fails, submit a "Technical Problem" ticket with the resource title so our team can repair the file promptly.',
+              9,
+              0,
+            ],
+            [
+              'Technical Support',
+              'Can I install EduTrust Ghana on Android or mobile as an offline-ready app?',
+              'Yes. EduTrust Ghana supports Progressive Web App (PWA) installation from Chrome, Edge, or Safari ("Add to Home Screen"). Public school directories and guides cache safely without ever caching private accounts, counselling notes, or support conversations.',
+              10,
+              0,
+            ],
+            [
+              'Educational Guidance',
+              'Does the School Selection Checker or Career Assessment guarantee CSSPS or university admission?',
+              'No. Selection checkers, BECE/WASSCE aggregate tools, and career assessments provide advisory guidance only. Official cut-off aggregates and placement outcomes are decided exclusively by GES/CSSPS, GTEC, CTVET, and admitting institutions each year.',
+              11,
+              1,
+            ],
+            [
+              'Educational Guidance',
+              'Where can JHS and SHS students check verified BECE and WASSCE timetables?',
+              'Visit the BECE & WASSCE Examination Support Centre. Verified examination schedules display their issuing authority (such as WAEC Ghana) and publication date; schedules without confirmed official dates clearly display "Pending Official Release" rather than estimated dates.',
+              12,
+              0,
+            ],
+            [
+              'General & Policies',
+              'Is EduTrust Ghana operated by WAEC, GES, CSSPS, NaCCA, or CTVET?',
+              'No. EduTrust Ghana is an independent Ghana educational guidance platform. We provide curated public guidance and direct outbound links to official portals including waecgh.org, ghana.waecdirect.org, and cssps.gov.gh.',
+              13,
+              1,
+            ],
+            [
+              'General & Policies',
+              'How do I report incorrect school data, misleading adverts, or safeguarding concerns?',
+              'Use the Transparency & Reporting section or submit a Support Ticket selecting "Incorrect Information", "Report Suspicious Advertisement", or "Complaint / Safeguarding". For urgent safeguarding matters, call or WhatsApp +233544660316 immediately.',
+              14,
+              1,
+            ],
+          ];
+          const faqStmt = db.prepare(
+            `INSERT INTO support_faqs (category, question, answer, sort_order, is_featured, is_published)
+             VALUES (?, ?, ?, ?, ?, 1)`
+          );
+          for (const row of seedFaqs) {
+            faqStmt.run(...row);
+          }
+        }
+      },
+    },
+    {
+      version: 25,
+      name: 'advertising_integrity_archiving_and_test_classification_v25',
+      disableForeignKeys: true,
+      run: () => {
+        const advCols = getColumnNames(db, 'advertisers');
+        if (!advCols.has('is_test_data')) {
+          db.exec('ALTER TABLE advertisers ADD COLUMN is_test_data INTEGER NOT NULL DEFAULT 0;');
+        }
+
+        const adCols = getColumnNames(db, 'advertisements');
+        if (!adCols.has('is_archived')) {
+          db.exec('ALTER TABLE advertisements ADD COLUMN is_archived INTEGER NOT NULL DEFAULT 0;');
+        }
+        if (!adCols.has('archived_at')) {
+          db.exec("ALTER TABLE advertisements ADD COLUMN archived_at TEXT NOT NULL DEFAULT '';");
+        }
+        if (!adCols.has('archived_by')) {
+          db.exec('ALTER TABLE advertisements ADD COLUMN archived_by INTEGER REFERENCES users(id) ON DELETE SET NULL;');
+        }
+        if (!adCols.has('is_test_data')) {
+          db.exec('ALTER TABLE advertisements ADD COLUMN is_test_data INTEGER NOT NULL DEFAULT 0;');
+        }
+
+        // Rebuild ad_events without ON DELETE CASCADE and add visitor_hash + is_test_data
+        const eventFks = db.pragma('foreign_key_list(ad_events)') as Array<{on_delete?: string}>;
+        const eventCols = getColumnNames(db, 'ad_events');
+        if (
+          eventFks.some((fk) => String(fk.on_delete || '').toUpperCase() === 'CASCADE') ||
+          !eventCols.has('visitor_hash') ||
+          !eventCols.has('is_test_data')
+        ) {
+          const hasVisitorHash = eventCols.has('visitor_hash');
+          const hasTestFlag = eventCols.has('is_test_data');
+          db.exec(`
+            CREATE TABLE ad_events_v25 (
+              id INTEGER PRIMARY KEY AUTOINCREMENT,
+              advertisement_id INTEGER NOT NULL REFERENCES advertisements(id) ON DELETE RESTRICT,
+              event_type TEXT NOT NULL CHECK (event_type IN ('impression', 'click')),
+              placement TEXT NOT NULL DEFAULT '',
+              visitor_hash TEXT NOT NULL DEFAULT '',
+              is_test_data INTEGER NOT NULL DEFAULT 0,
+              created_at TEXT NOT NULL DEFAULT (datetime('now'))
+            );
+
+            INSERT INTO ad_events_v25 (
+              id, advertisement_id, event_type, placement, visitor_hash, is_test_data, created_at
+            )
+            SELECT
+              id,
+              advertisement_id,
+              event_type,
+              placement,
+              ${hasVisitorHash ? 'visitor_hash' : "''"},
+              ${hasTestFlag ? 'is_test_data' : '0'},
+              created_at
+            FROM ad_events;
+
+            DROP TABLE ad_events;
+            ALTER TABLE ad_events_v25 RENAME TO ad_events;
+          `);
+        }
+
+        // Rebuild ad_payments without ON DELETE CASCADE and add is_test_data
+        const payFks = db.pragma('foreign_key_list(ad_payments)') as Array<{on_delete?: string}>;
+        const payCols = getColumnNames(db, 'ad_payments');
+        if (
+          payFks.some((fk) => String(fk.on_delete || '').toUpperCase() === 'CASCADE') ||
+          !payCols.has('is_test_data')
+        ) {
+          const hasPayTestFlag = payCols.has('is_test_data');
+          db.exec(`
+            CREATE TABLE ad_payments_v25 (
+              id INTEGER PRIMARY KEY AUTOINCREMENT,
+              advertisement_id INTEGER NOT NULL REFERENCES advertisements(id) ON DELETE RESTRICT,
+              provider TEXT NOT NULL CHECK (provider IN ('Manual', 'Paystack', 'Flutterwave', 'Hubtel')),
+              reference TEXT NOT NULL UNIQUE,
+              amount_ghs REAL NOT NULL,
+              currency TEXT NOT NULL DEFAULT 'GHS',
+              status TEXT NOT NULL CHECK (status IN ('Pending', 'Verified', 'Recorded', 'Failed')) DEFAULT 'Recorded',
+              notes TEXT NOT NULL DEFAULT '',
+              recorded_by INTEGER REFERENCES users(id) ON DELETE SET NULL,
+              webhook_payload_hash TEXT,
+              verified_at TEXT,
+              is_test_data INTEGER NOT NULL DEFAULT 0,
+              paid_at TEXT NOT NULL DEFAULT (datetime('now'))
+            );
+
+            INSERT INTO ad_payments_v25 (
+              id, advertisement_id, provider, reference, amount_ghs, currency, status,
+              notes, recorded_by, webhook_payload_hash, verified_at, is_test_data, paid_at
+            )
+            SELECT
+              id, advertisement_id, provider, reference, amount_ghs, currency, status,
+              notes, recorded_by, webhook_payload_hash, verified_at,
+              ${hasPayTestFlag ? 'is_test_data' : '0'},
+              paid_at
+            FROM ad_payments;
+
+            DROP TABLE ad_payments;
+            ALTER TABLE ad_payments_v25 RENAME TO ad_payments;
+          `);
+        }
+
+        // Ensure advertisement_placements is backfilled for existing campaigns and indexed
+        db.exec(`
+          INSERT OR IGNORE INTO advertisement_placements (advertisement_id, placement)
+          SELECT id, placement
+          FROM advertisements
+          WHERE TRIM(placement) != '';
+
+          CREATE INDEX IF NOT EXISTS idx_ads_active_archive
+            ON advertisements(is_archived, approval_status, is_test_data, start_date, end_date);
+          CREATE INDEX IF NOT EXISTS idx_ad_placements_ad
+            ON advertisement_placements(advertisement_id, placement);
+          CREATE INDEX IF NOT EXISTS idx_ad_events_dedup
+            ON ad_events(advertisement_id, event_type, placement, visitor_hash, created_at);
+          CREATE INDEX IF NOT EXISTS idx_ad_events_ad_type
+            ON ad_events(advertisement_id, event_type, is_test_data);
+          CREATE INDEX IF NOT EXISTS idx_ad_events_created
+            ON ad_events(created_at);
+          CREATE INDEX IF NOT EXISTS idx_ad_payments_ad_status
+            ON ad_payments(advertisement_id, status, is_test_data);
+
+          -- Preserve & classify seeded synthetic advertisers, campaigns, payments, and their events as TEST/DEMO
+          UPDATE advertisers
+          SET is_test_data = 1
+          WHERE lower(contact_email) LIKE '%@example-gh.org'
+             OR lower(website) LIKE '%shsguide.local%';
+
+          UPDATE advertisements
+          SET is_test_data = 1
+          WHERE advertiser_id IN (SELECT id FROM advertisers WHERE is_test_data = 1)
+             OR title IN (
+               'Approved WASSCE Core & Elective Workbook Bundles',
+               'Holiday Robotics & Coding Bootcamps for SHS Freshers',
+               'Explore CTVET Accredited Engineering & Solar Trades',
+               'Back-to-SHS Trunk, Chop Box & Stationery Directory Guide'
+             );
+
+          UPDATE ad_payments
+          SET is_test_data = 1
+          WHERE reference IN ('MAN-SHSG-2026-001', 'MAN-SHSG-2026-002', 'MAN-SHSG-2026-003')
+             OR advertisement_id IN (SELECT id FROM advertisements WHERE is_test_data = 1);
+
+          UPDATE ad_events
+          SET is_test_data = 1
+          WHERE advertisement_id IN (SELECT id FROM advertisements WHERE is_test_data = 1);
+        `);
       },
     },
   ];

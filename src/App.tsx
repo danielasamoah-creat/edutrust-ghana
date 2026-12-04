@@ -1,4 +1,4 @@
-import React, {useCallback, useEffect, useMemo, useState} from 'react';
+import React, {useCallback, useEffect, useMemo, useRef, useState} from 'react';
 import type {
   AuthUser,
   DirectorySection,
@@ -7,10 +7,18 @@ import type {
   Programme,
   School,
   StudentCounsellingNotification,
+  StudentExamNotification,
   Subject,
   SubjectCombination,
 } from './types';
-import {authFetch, setSessionToken} from './utils/authSession';
+import {authFetch, clearSessionToken, restoreNativeSessionToken} from './utils/authSession';
+import {apiFetch} from './utils/apiConfig';
+import {
+  pushBackInterceptor,
+  registerAndroidBackButton,
+  setupNativeExternalLinkHandler,
+  setupNativeLifecycle,
+} from './utils/nativeBridge';
 import {SchoolsModule} from './components/SchoolsModule';
 import {StudentGuidanceModule, type StudentGuidanceTab} from './components/StudentGuidanceModule';
 import {ResultsCheckerModule} from './components/ResultsCheckerModule';
@@ -50,16 +58,17 @@ export default function App() {
   const [announcements, setAnnouncements] = useState<PlatformAnnouncement[]>([]);
   const [studentOppAlerts, setStudentOppAlerts] = useState<OpportunityDeadlineNotification[]>([]);
   const [studentCounsellingAlerts, setStudentCounsellingAlerts] = useState<StudentCounsellingNotification[]>([]);
+  const [studentExamAlerts, setStudentExamAlerts] = useState<StudentExamNotification[]>([]);
 
   const isStaffUser = Boolean(user && user.role !== 'public_user');
 
   const loadPublicData = useCallback(async () => {
     try {
       const [ovRes, scRes, prRes, annRes] = await Promise.all([
-        fetch('/api/public/overview'),
-        fetch('/api/public/schools'),
-        fetch('/api/public/programmes'),
-        fetch('/api/public/announcements'),
+        apiFetch('/api/public/overview'),
+        apiFetch('/api/public/schools'),
+        apiFetch('/api/public/programmes'),
+        apiFetch('/api/public/announcements'),
       ]);
       if (ovRes.ok) setOverview(await ovRes.json());
       if (scRes.ok) {
@@ -83,11 +92,12 @@ export default function App() {
 
   const loadAuthState = useCallback(async () => {
     try {
+      await restoreNativeSessionToken();
       const res = await authFetch('/api/auth/me');
       if (res.ok) {
         const data = await res.json();
         setUser(data.user || null);
-        if (!data.user) setSessionToken(null);
+        if (!data.user) await clearSessionToken();
         setBootstrapRequired(Boolean(data.bootstrapRequired));
         setEmailResetAvailable(Boolean(data.emailResetAvailable));
       }
@@ -100,12 +110,14 @@ export default function App() {
     if (!user) {
       setStudentOppAlerts([]);
       setStudentCounsellingAlerts([]);
+      setStudentExamAlerts([]);
       return;
     }
     try {
-      const [oppRes, counselRes] = await Promise.all([
+      const [oppRes, counselRes, examRes] = await Promise.all([
         authFetch('/api/public/student/opportunities/state'),
         authFetch('/api/public/student/counselling/state'),
+        authFetch('/api/public/student/exam-support/state'),
       ]);
       if (oppRes.ok) {
         const data = await oppRes.json();
@@ -114,6 +126,10 @@ export default function App() {
       if (counselRes.ok) {
         const cData = await counselRes.json();
         setStudentCounsellingAlerts(Array.isArray(cData.notifications) ? cData.notifications : []);
+      }
+      if (examRes.ok) {
+        const eData = await examRes.json();
+        setStudentExamAlerts(Array.isArray(eData.examNotifications) ? eData.examNotifications : []);
       }
     } catch {
       // ignore offline
@@ -166,8 +182,22 @@ export default function App() {
         is_published: 1,
         published_at: c.updated_at || c.appointment_date,
       }));
-    return [...unreadCounselAlerts, ...unreadOppAlerts, ...announcements];
-  }, [studentOppAlerts, studentCounsellingAlerts, announcements]);
+    const unreadExamScheduleAlerts: PlatformAnnouncement[] = studentExamAlerts
+      .filter((e) => !e.is_read && e.kind === 'schedule')
+      .map((e, idx) => ({
+        id: -30000 - idx,
+        title: `Verified Exam Date: ${e.title}`,
+        category: 'Examinations',
+        summary: e.message,
+        action_label: 'Open Exam Centre',
+        action_target: e.action_target || 'results-checker',
+        external_url: e.external_url || '',
+        source_attribution: e.issuing_authority || 'WAEC Ghana',
+        is_published: 1,
+        published_at: e.published_at,
+      }));
+    return [...unreadCounselAlerts, ...unreadOppAlerts, ...unreadExamScheduleAlerts, ...announcements];
+  }, [studentOppAlerts, studentCounsellingAlerts, studentExamAlerts, announcements]);
 
   const clearInitialSchoolId = useCallback(() => {
     setSchoolsInitialId(null);
@@ -233,7 +263,7 @@ export default function App() {
       } else if (normalized === 'programmes' || normalized === 'programme-guide') {
         setGuidanceTab('programmes');
         setSection('guidance');
-      } else if (normalized === 'stem') {
+      } else if (normalized === 'stem' || normalized === 'stem-hub' || normalized === 'stem-learning-hub') {
         setGuidanceTab('stem');
         setSection('guidance');
       } else if (normalized === 'tvet') {
@@ -292,16 +322,116 @@ export default function App() {
         setSection(normalized as MainSection);
       }
 
-      window.scrollTo({top: 0, behavior: 'smooth'});
+      try {
+        window.scrollTo({top: 0, behavior: 'smooth'});
+      } catch {
+        // Ignore scroll errors in restricted contexts
+      }
     },
     [isStaffUser]
   );
+
+  const navHistoryRef = useRef<
+    Array<{
+      section: MainSection;
+      schoolsSectionTab: DirectorySection | 'All';
+      schoolsViewMode: 'directory' | 'compare';
+      guidanceTab: StudentGuidanceTab;
+      resultsExamTab: 'bece' | 'wassce';
+    }>
+  >([
+    {
+      section: 'home',
+      schoolsSectionTab: 'SHS',
+      schoolsViewMode: 'directory',
+      guidanceTab: 'programmes',
+      resultsExamTab: 'bece',
+    },
+  ]);
+
+  useEffect(() => {
+    const current = {section, schoolsSectionTab, schoolsViewMode, guidanceTab, resultsExamTab};
+    const stack = navHistoryRef.current;
+    const last = stack[stack.length - 1];
+    if (
+      !last ||
+      last.section !== current.section ||
+      last.schoolsSectionTab !== current.schoolsSectionTab ||
+      last.schoolsViewMode !== current.schoolsViewMode ||
+      last.guidanceTab !== current.guidanceTab ||
+      last.resultsExamTab !== current.resultsExamTab
+    ) {
+      stack.push(current);
+      if (stack.length > 30) {
+        stack.shift();
+      }
+    }
+  }, [section, schoolsSectionTab, schoolsViewMode, guidanceTab, resultsExamTab]);
+
+  const sectionRef = useRef<MainSection>(section);
+  sectionRef.current = section;
+
+  useEffect(() => {
+    const cleanupLifecycle = setupNativeLifecycle();
+    const cleanupExternalLinks = setupNativeExternalLinkHandler();
+    const cleanupBack = registerAndroidBackButton(() => {
+      const stack = navHistoryRef.current;
+      if (stack.length > 1) {
+        stack.pop();
+        const prev = stack[stack.length - 1];
+        if (prev) {
+          setSchoolsSectionTab(prev.schoolsSectionTab);
+          setSchoolsViewMode(prev.schoolsViewMode);
+          setGuidanceTab(prev.guidanceTab);
+          setResultsExamTab(prev.resultsExamTab);
+          setSection(prev.section);
+          return true;
+        }
+      }
+      if (sectionRef.current !== 'home') {
+        setSection('home');
+        return true;
+      }
+      return false;
+    });
+    return () => {
+      cleanupBack();
+      cleanupExternalLinks();
+      cleanupLifecycle();
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!showAuthModal) return;
+    return pushBackInterceptor(() => {
+      setShowAuthModal(false);
+      return true;
+    });
+  }, [showAuthModal]);
+
+  const initialHashAppliedRef = useRef(false);
+
+  useEffect(() => {
+    const syncFromHash = () => {
+      if (window.location.hash && window.location.hash.length > 1) {
+        navigateTo(window.location.hash);
+      }
+    };
+    if (!initialHashAppliedRef.current) {
+      initialHashAppliedRef.current = true;
+      syncFromHash();
+    }
+    window.addEventListener('hashchange', syncFromHash);
+    return () => {
+      window.removeEventListener('hashchange', syncFromHash);
+    };
+  }, [navigateTo]);
 
   const handleLogout = async () => {
     try {
       await authFetch('/api/auth/logout', {method: 'POST'});
     } finally {
-      setSessionToken(null);
+      await clearSessionToken();
       setUser(null);
       if (section === 'admin') setSection('home');
     }
@@ -340,8 +470,10 @@ export default function App() {
 
           {section === 'results-checker' && (
             <ResultsCheckerModule
+              user={user}
               initialExamTab={resultsExamTab}
               onNavigateSection={(t) => navigateTo(t)}
+              onNotificationsChanged={loadStudentAlerts}
             />
           )}
 

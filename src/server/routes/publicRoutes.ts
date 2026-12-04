@@ -1,24 +1,73 @@
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
-import {Router} from 'express';
+import {Router, type NextFunction, type Request, type Response} from 'express';
+import multer from 'multer';
 import type Database from 'better-sqlite3';
 import {
   createRateLimiter,
   getAccraNow,
+  getSessionSecret,
   isAccraDateTimeInPast,
   parseJsonSafe,
   requireAuth,
   sanitizeExternalUrl,
+  validateUploadedFileMagicBytes,
 } from '../security.ts';
 import {recordBookingHistory} from '../db.ts';
 import {buildLearningResourcePdfBuffer, getLearningMaterialsDir} from '../learningPdfs.ts';
 import {buildSupportInfo, DEFAULT_SUPPORT_INFO, parsePoliciesSetting} from '../policiesDefaults.ts';
-import {ADMISSION_EDUCATION_LEVELS, CAREER_CATEGORIES, SCHOLARSHIP_CATEGORIES} from '../../types.ts';
+import {
+  ADMISSION_EDUCATION_LEVELS,
+  CAREER_CATEGORIES,
+  SCHOLARSHIP_CATEGORIES,
+  SUPPORT_TICKET_CATEGORIES,
+} from '../../types.ts';
+
+const SUPPORT_ATTACH_DIR = path.resolve(process.cwd(), 'data', 'support-attachments');
+if (!fs.existsSync(SUPPORT_ATTACH_DIR)) {
+  fs.mkdirSync(SUPPORT_ATTACH_DIR, {recursive: true});
+}
+const SUPPORT_ALLOWED_MIME = new Set(['application/pdf', 'image/png', 'image/jpeg', 'image/webp']);
+const SUPPORT_ALLOWED_EXT = new Set(['.pdf', '.png', '.jpg', '.jpeg', '.webp']);
+
+const supportUpload = multer({
+  storage: multer.diskStorage({
+    destination: (_req, _file, cb) => cb(null, SUPPORT_ATTACH_DIR),
+    filename: (_req, file, cb) => {
+      const ext = path.extname(file.originalname).toLowerCase();
+      cb(null, `sup-${Date.now()}-${crypto.randomBytes(8).toString('hex')}${ext}`);
+    },
+  }),
+  limits: {fileSize: 5 * 1024 * 1024, files: 1},
+  fileFilter: (_req, file, cb) => {
+    const ext = path.extname(file.originalname).toLowerCase();
+    if (!SUPPORT_ALLOWED_EXT.has(ext) || !SUPPORT_ALLOWED_MIME.has(file.mimetype)) {
+      return cb(new Error('Unsupported attachment type. Allowed: PDF, PNG, JPG, WEBP (max 5 MB).'));
+    }
+    return cb(null, true);
+  },
+});
+
+function optionalSupportAttachment(req: Request, res: Response, next: NextFunction) {
+  if (!req.is('multipart/form-data')) {
+    return next();
+  }
+  return supportUpload.single('attachment')(req, res, (err: unknown) => {
+    if (err) {
+      const msg = err instanceof Error ? err.message : 'Invalid file attachment.';
+      return res.status(400).json({error: msg});
+    }
+    return next();
+  });
+}
 
 export function createPublicRouter(db: Database.Database): Router {
   const router = Router();
   const formLimiter = createRateLimiter(15, 15 * 60 * 1000);
   const adEventLimiter = createRateLimiter(300, 15 * 60 * 1000);
+  const adImpressionLimiter = createRateLimiter(60, 15 * 60 * 1000);
+  const adClickLimiter = createRateLimiter(20, 15 * 60 * 1000);
 
   router.get('/overview', (_req, res) => {
     const activeFilter = "is_archived = 0 AND verification_status IN ('Verified', 'Provisional', 'Unverified')";
@@ -534,9 +583,10 @@ export function createPublicRouter(db: Database.Database): Router {
           `SELECT DISTINCT school_id
            FROM advertisements
            WHERE school_id IN (${placeholders})
+             AND is_archived = 0
              AND approval_status = 'Approved'
-             AND start_date <= ?
-             AND end_date >= ?`
+             AND (start_date = '' OR start_date <= ?)
+             AND (end_date = '' OR end_date >= ?)`
         )
         .all(...schoolIds, todayAccra, todayAccra) as Array<{school_id: number}>;
       for (const sr of sponsoredRows) {
@@ -1108,6 +1158,7 @@ export function createPublicRouter(db: Database.Database): Router {
     const setPdfHeaders = (byteSize?: number) => {
       res.setHeader('Content-Type', 'application/pdf');
       res.setHeader('X-Content-Type-Options', 'nosniff');
+      res.setHeader('Cross-Origin-Resource-Policy', 'cross-origin');
       res.setHeader('Content-Disposition', `${disposition}; filename="${downloadName}"`);
       res.setHeader('Cache-Control', 'public, max-age=1800');
       if (byteSize && byteSize > 0) {
@@ -1531,9 +1582,11 @@ export function createPublicRouter(db: Database.Database): Router {
              a.placement, a.destination_url, a.banner_url, a.school_id, s.name AS school_name
       FROM advertisements a
       LEFT JOIN schools s ON s.id = a.school_id
-      WHERE a.approval_status = 'Approved'
+      WHERE a.is_archived = 0
+        AND a.approval_status = 'Approved'
         AND (a.start_date = '' OR a.start_date <= ?)
         AND (a.end_date = '' OR a.end_date >= ?)
+        AND (a.school_id IS NULL OR (s.id IS NOT NULL AND s.is_archived = 0))
     `;
     const params: unknown[] = [today, today];
     if (placement) {
@@ -1554,97 +1607,470 @@ export function createPublicRouter(db: Database.Database): Router {
     const ads = rawAds.map((a) => ({
       ...a,
       placement: placement || String(a.placement || ''),
-      destination_url: sanitizeExternalUrl(String(a.destination_url || ''), false) || '',
+      destination_url: sanitizeExternalUrl(String(a.destination_url || ''), true) || '',
     }));
     res.setHeader('Cache-Control', 'no-store');
     res.json({ads});
   });
 
-  router.post('/ads/:id/event', adEventLimiter, (req, res) => {
+  const BOT_USER_AGENT_RE =
+    /bot\b|crawl|spider|slurp|headless|phantom|selenium|playwright|puppeteer|curl\/|wget\/|python-requests|python-urllib|axios\/|node-fetch|undici|go-http-client|scrapy|postman|insomnia|httpclient|java\/|libwww-perl|ahrefs|semrush|mj12bot|bytespider|gptbot|claudebot|bingpreview|facebookexternalhit|whatsapp/i;
+
+  router.post('/ads/:id/event', (req, res) => {
     const id = Number(req.params.id);
     const {event_type, placement} = req.body || {};
     if (!Number.isInteger(id) || id <= 0 || (event_type !== 'impression' && event_type !== 'click')) {
       return res.status(400).json({error: 'Invalid ad event.'});
     }
-    const existingAd = db
-      .prepare('SELECT id, approval_status, start_date, end_date FROM advertisements WHERE id = ?')
-      .get(id) as
-      | {id: number; approval_status: string; start_date: string; end_date: string}
-      | undefined;
-    if (!existingAd) {
-      return res.status(404).json({error: 'Advertisement not found.'});
-    }
-    const today = getAccraNow().date;
-    const isDateEligible =
-      (!existingAd.start_date || existingAd.start_date <= today) &&
-      (!existingAd.end_date || existingAd.end_date >= today);
-    if (existingAd.approval_status !== 'Approved' || !isDateEligible) {
-      return res.json({ok: true, ignored: true});
-    }
-    const col = event_type === 'impression' ? 'impressions_count' : 'clicks_count';
-    const recordTx = db.transaction(() => {
-      db.prepare(`UPDATE advertisements SET ${col} = ${col} + 1 WHERE id = ?`).run(id);
-      db.prepare('INSERT INTO ad_events (advertisement_id, event_type, placement) VALUES (?, ?, ?)').run(
-        id,
-        event_type,
-        String(placement || '').slice(0, 80)
-      );
-      return db
-        .prepare('SELECT impressions_count, clicks_count FROM advertisements WHERE id = ?')
-        .get(id) as {impressions_count: number; clicks_count: number};
-    });
-    const updated = recordTx();
-    res.json({
-      ok: true,
-      impressions_count: updated.impressions_count,
-      clicks_count: updated.clicks_count,
+
+    const limiter = event_type === 'click' ? adClickLimiter : adImpressionLimiter;
+    return limiter(req, res, () => {
+      const purposeHeader = `${req.get('sec-purpose') || ''} ${req.get('purpose') || ''} ${req.get('x-purpose') || ''} ${req.get('x-moz') || ''}`;
+      if (/prefetch|prerender|preview/i.test(purposeHeader)) {
+        return res.json({ok: true, ignored: true, reason: 'prefetch_filtered'});
+      }
+
+      const userAgent = (req.get('user-agent') || '').trim();
+      if (userAgent.length < 8 || BOT_USER_AGENT_RE.test(userAgent)) {
+        return res.json({ok: true, ignored: true, reason: 'bot_filtered'});
+      }
+
+      const cleanPlacement = typeof placement === 'string' ? placement.trim().slice(0, 80) : '';
+      if (!cleanPlacement) {
+        return res.json({ok: true, ignored: true, reason: 'invalid_placement'});
+      }
+
+      const existingAd = db
+        .prepare(
+          `SELECT a.id, a.approval_status, a.is_archived, a.is_test_data, a.placement, a.start_date, a.end_date,
+                  a.school_id, s.id AS linked_school_id, s.is_archived AS linked_school_archived
+           FROM advertisements a
+           LEFT JOIN schools s ON s.id = a.school_id
+           WHERE a.id = ?`
+        )
+        .get(id) as
+        | {
+            id: number;
+            approval_status: string;
+            is_archived: number;
+            is_test_data: number;
+            placement: string;
+            start_date: string;
+            end_date: string;
+            school_id: number | null;
+            linked_school_id: number | null;
+            linked_school_archived: number | null;
+          }
+        | undefined;
+      if (!existingAd) {
+        return res.status(404).json({error: 'Advertisement not found.'});
+      }
+
+      const today = getAccraNow().date;
+      const isDateEligible =
+        (!existingAd.start_date || existingAd.start_date <= today) &&
+        (!existingAd.end_date || existingAd.end_date >= today);
+      const isSchoolEligible =
+        existingAd.school_id === null ||
+        (existingAd.linked_school_id !== null && Number(existingAd.linked_school_archived || 0) === 0);
+
+      if (
+        Number(existingAd.is_archived || 0) === 1 ||
+        existingAd.approval_status !== 'Approved' ||
+        !isDateEligible ||
+        !isSchoolEligible
+      ) {
+        return res.json({ok: true, ignored: true, reason: 'ineligible_campaign'});
+      }
+
+      const assignedRows = db
+        .prepare('SELECT placement FROM advertisement_placements WHERE advertisement_id = ?')
+        .all(id) as Array<{placement: string}>;
+      const assignedPlacements =
+        assignedRows.length > 0
+          ? assignedRows.map((r) => r.placement)
+          : existingAd.placement
+            ? [existingAd.placement]
+            : [];
+      if (!assignedPlacements.includes(cleanPlacement)) {
+        return res.json({ok: true, ignored: true, reason: 'invalid_placement'});
+      }
+
+      const ip = req.ip || req.socket.remoteAddress || 'unknown';
+      const visitorHash = crypto
+        .createHmac('sha256', getSessionSecret())
+        .update(`${ip}|${userAgent.slice(0, 200)}`)
+        .digest('hex');
+
+      if (event_type === 'impression') {
+        const recentImpression = db
+          .prepare(
+            `SELECT id FROM ad_events
+             WHERE advertisement_id = ? AND event_type = 'impression' AND placement = ? AND visitor_hash = ?
+               AND created_at >= datetime('now', '-30 minutes')
+             LIMIT 1`
+          )
+          .get(id, cleanPlacement, visitorHash);
+        if (recentImpression) {
+          return res.json({ok: true, deduplicated: true, reason: 'duplicate_impression'});
+        }
+      } else {
+        const recentClick = db
+          .prepare(
+            `SELECT id FROM ad_events
+             WHERE advertisement_id = ? AND event_type = 'click' AND placement = ? AND visitor_hash = ?
+               AND created_at >= datetime('now', '-60 seconds')
+             LIMIT 1`
+          )
+          .get(id, cleanPlacement, visitorHash);
+        if (recentClick) {
+          return res.json({ok: true, deduplicated: true, reason: 'duplicate_click'});
+        }
+
+        const clicks24h = (
+          db
+            .prepare(
+              `SELECT COUNT(*) AS cnt FROM ad_events
+               WHERE advertisement_id = ? AND event_type = 'click' AND visitor_hash = ?
+                 AND created_at >= datetime('now', '-24 hours')`
+            )
+            .get(id, visitorHash) as {cnt: number}
+        ).cnt;
+        if (clicks24h >= 5) {
+          return res.json({ok: true, deduplicated: true, reason: 'daily_click_cap'});
+        }
+      }
+
+      const col = event_type === 'impression' ? 'impressions_count' : 'clicks_count';
+      const isTestFlag = Number(existingAd.is_test_data || 0) ? 1 : 0;
+      const recordTx = db.transaction(() => {
+        db.prepare(`UPDATE advertisements SET ${col} = ${col} + 1 WHERE id = ?`).run(id);
+        db.prepare(
+          'INSERT INTO ad_events (advertisement_id, event_type, placement, visitor_hash, is_test_data) VALUES (?, ?, ?, ?, ?)'
+        ).run(id, event_type, cleanPlacement, visitorHash, isTestFlag);
+        return db
+          .prepare('SELECT impressions_count, clicks_count FROM advertisements WHERE id = ?')
+          .get(id) as {impressions_count: number; clicks_count: number};
+      });
+      const updated = recordTx();
+      return res.json({
+        ok: true,
+        impressions_count: updated.impressions_count,
+        clicks_count: updated.clicks_count,
+      });
     });
   });
 
-  // Help & Support Submission (Private — never published)
-  router.post('/support', formLimiter, (req, res) => {
-    const {category, sender_name, sender_email, sender_phone, subject, message} = req.body || {};
-    const allowedCategories = [
-      'Technical Problem',
-      'Incorrect Information',
-      'Suggestion',
-      'School Update Request',
-      'General Support',
-    ];
+  const cleanupTempAttachment = (file: Express.Multer.File | undefined) => {
+    if (!file?.path) return;
+    try {
+      if (fs.existsSync(file.path)) fs.unlinkSync(file.path);
+    } catch {
+      // ignore cleanup error
+    }
+  };
+
+  const attachTicketMessages = (ticketRows: Array<Record<string, unknown>>) => {
+    if (ticketRows.length === 0) return [];
+    const ids = ticketRows.map((t) => Number(t.id));
+    const msgRows = db
+      .prepare(
+        `SELECT id, ticket_id, sender_role, sender_name, sender_user_id, body, created_at
+         FROM support_ticket_messages
+         WHERE ticket_id IN (${ids.map(() => '?').join(',')})
+         ORDER BY id ASC`
+      )
+      .all(...ids) as Array<Record<string, unknown>>;
+    const byTicket = new Map<number, Array<Record<string, unknown>>>();
+    for (const m of msgRows) {
+      const tid = Number(m.ticket_id);
+      const list = byTicket.get(tid) || [];
+      list.push(m);
+      byTicket.set(tid, list);
+    }
+    return ticketRows.map((t) => {
+      const {attachment_stored_name: _hiddenPath, ...safeTicket} = t;
+      return {
+        ...safeTicket,
+        messages: byTicket.get(Number(t.id)) || [],
+      };
+    });
+  };
+
+  // Help & Support Submission (Private — supports optional confidential attachment)
+  router.post('/support', formLimiter, optionalSupportAttachment, (req, res) => {
+    const b = req.body || {};
+    const category = typeof b.category === 'string' ? b.category.trim() : '';
+    const sender_name = typeof b.sender_name === 'string' ? b.sender_name : '';
+    const sender_email = typeof b.sender_email === 'string' ? b.sender_email : '';
+    const sender_phone = typeof b.sender_phone === 'string' ? b.sender_phone : '';
+    const subject = typeof b.subject === 'string' ? b.subject : '';
+    const message = typeof b.message === 'string' ? b.message : '';
+    const target_reference = typeof b.target_reference === 'string' ? b.target_reference.trim().slice(0, 240) : '';
+    const priority = ['Low', 'Normal', 'High', 'Urgent'].includes(String(b.priority || 'Normal'))
+      ? String(b.priority || 'Normal')
+      : 'Normal';
+
+    const allowedCategories = SUPPORT_TICKET_CATEGORIES as readonly string[];
     if (!allowedCategories.includes(category)) {
+      cleanupTempAttachment(req.file);
       return res.status(400).json({error: 'Valid support category is required.'});
     }
     if (
-      typeof sender_name !== 'string' ||
       sender_name.trim().length < 2 ||
-      typeof sender_email !== 'string' ||
       !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(sender_email.trim()) ||
-      typeof subject !== 'string' ||
       subject.trim().length < 3 ||
-      typeof message !== 'string' ||
       message.trim().length < 10
     ) {
-      return res.status(400).json({error: 'Please complete your name, valid email, subject, and message (at least 10 characters).'});
+      cleanupTempAttachment(req.file);
+      return res
+        .status(400)
+        .json({error: 'Please complete your name, valid email, subject, and message (at least 10 characters).'});
     }
 
-    const ticketCode = `SHSG-${Date.now().toString(36).toUpperCase().slice(-6)}`;
+    let attachmentName = '';
+    let attachmentStoredName = '';
+    let attachmentMime = '';
+    let attachmentSizeBytes = 0;
+
+    if (req.file) {
+      const ext = path.extname(req.file.originalname).toLowerCase();
+      const magic = validateUploadedFileMagicBytes(req.file.path, ext);
+      if (!magic.valid) {
+        cleanupTempAttachment(req.file);
+        return res.status(400).json({error: magic.reason || 'Attached file failed security validation.'});
+      }
+      attachmentName =
+        path.basename(req.file.originalname).replace(/[\r\n\t\0]/g, '').slice(0, 180) || req.file.filename;
+      attachmentStoredName = req.file.filename;
+      attachmentMime = req.file.mimetype;
+      attachmentSizeBytes = req.file.size;
+    }
+
+    const ticketCode = `SHSG-${Date.now().toString(36).toUpperCase().slice(-5)}${crypto
+      .randomBytes(1)
+      .toString('hex')
+      .toUpperCase()}`;
+
+    const info = db
+      .prepare(
+        `INSERT INTO support_requests (
+          ticket_code, user_id, category, sender_name, sender_email, sender_phone,
+          subject, message, target_reference, attachment_name, attachment_stored_name,
+          attachment_mime, attachment_size_bytes, priority
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+      )
+      .run(
+        ticketCode,
+        req.user?.id ?? null,
+        category,
+        sender_name.trim().slice(0, 140),
+        sender_email.trim().slice(0, 180),
+        sender_phone.trim().slice(0, 40),
+        subject.trim().slice(0, 200),
+        message.trim().slice(0, 4000),
+        target_reference,
+        attachmentName,
+        attachmentStoredName,
+        attachmentMime,
+        attachmentSizeBytes,
+        priority
+      );
+
+    const ticketId = Number(info.lastInsertRowid);
     db.prepare(
-      `INSERT INTO support_requests (ticket_code, category, sender_name, sender_email, sender_phone, subject, message)
-       VALUES (?, ?, ?, ?, ?, ?, ?)`
-    ).run(
-      ticketCode,
-      category,
-      sender_name.trim(),
-      sender_email.trim(),
-      typeof sender_phone === 'string' ? sender_phone.trim() : '',
-      subject.trim(),
-      message.trim()
-    );
+      `INSERT INTO support_ticket_messages (ticket_id, sender_role, sender_name, sender_user_id, body)
+       VALUES (?, 'user', ?, ?, ?)`
+    ).run(ticketId, sender_name.trim().slice(0, 140), req.user?.id ?? null, message.trim().slice(0, 4000));
 
     res.status(201).json({
       ok: true,
       ticket_code: ticketCode,
-      message: 'Your support request has been securely recorded. Our team will respond via email or phone.',
+      status: 'Open',
+      attachment_name: attachmentName,
+      message: 'Your confidential support ticket has been recorded. Keep your reference number to track responses.',
+    });
+  });
+
+  // Authenticated user's own support tickets (strictly isolated to owner user_id or registered email)
+  router.get('/support/my-tickets', requireAuth, (req, res) => {
+    const userId = req.user!.id;
+    const userEmail = req.user!.email.trim().toLowerCase();
+    const rows = db
+      .prepare(
+        `SELECT id, ticket_code, user_id, category, sender_name, sender_email, sender_phone,
+                subject, message, target_reference, attachment_name, attachment_mime, attachment_size_bytes,
+                status, priority, assigned_to_name, admin_response, resolved_at, closed_at, created_at, updated_at
+         FROM support_requests
+         WHERE user_id = ? OR lower(trim(sender_email)) = ?
+         ORDER BY id DESC`
+      )
+      .all(userId, userEmail) as Array<Record<string, unknown>>;
+
+    res.json({tickets: attachTicketMessages(rows)});
+  });
+
+  // Private ticket tracking lookup (requires exact ticket_code + matching email, or authenticated owner)
+  router.post('/support/track', formLimiter, (req, res) => {
+    const code = typeof req.body?.ticket_code === 'string' ? req.body.ticket_code.trim().toUpperCase() : '';
+    const email = typeof req.body?.email === 'string' ? req.body.email.trim().toLowerCase() : '';
+    if (!code || (!email && !req.user)) {
+      return res.status(400).json({error: 'Ticket reference code and email address are required.'});
+    }
+
+    const row = db
+      .prepare(
+        `SELECT id, ticket_code, user_id, category, sender_name, sender_email, sender_phone,
+                subject, message, target_reference, attachment_name, attachment_mime, attachment_size_bytes,
+                status, priority, assigned_to_name, admin_response, resolved_at, closed_at, created_at, updated_at
+         FROM support_requests
+         WHERE upper(trim(ticket_code)) = ?`
+      )
+      .get(code) as Record<string, unknown> | undefined;
+
+    const isOwner =
+      row &&
+      ((req.user && (Number(row.user_id) === req.user.id || String(row.sender_email || '').trim().toLowerCase() === req.user.email.toLowerCase())) ||
+        (email && String(row.sender_email || '').trim().toLowerCase() === email));
+
+    if (!row || !isOwner) {
+      return res.status(404).json({error: 'No matching support ticket was found for that reference code and email address.'});
+    }
+
+    const [enriched] = attachTicketMessages([row]);
+    res.json({ticket: enriched});
+  });
+
+  // Verified user follow-up reply on an open/active support ticket
+  router.post('/support/track/reply', formLimiter, (req, res) => {
+    const code = typeof req.body?.ticket_code === 'string' ? req.body.ticket_code.trim().toUpperCase() : '';
+    const email = typeof req.body?.email === 'string' ? req.body.email.trim().toLowerCase() : '';
+    const body = typeof req.body?.body === 'string' ? req.body.body.trim() : '';
+    if (!code || (!email && !req.user)) {
+      return res.status(400).json({error: 'Ticket reference code and verification email are required.'});
+    }
+    if (body.length < 2 || body.length > 2000) {
+      return res.status(400).json({error: 'Reply message must be between 2 and 2000 characters.'});
+    }
+
+    const row = db
+      .prepare('SELECT id, user_id, sender_name, sender_email, status FROM support_requests WHERE upper(trim(ticket_code)) = ?')
+      .get(code) as {id: number; user_id: number | null; sender_name: string; sender_email: string; status: string} | undefined;
+
+    const isOwner =
+      row &&
+      ((req.user && (Number(row.user_id) === req.user.id || row.sender_email.trim().toLowerCase() === req.user.email.toLowerCase())) ||
+        (email && row.sender_email.trim().toLowerCase() === email));
+
+    if (!row || !isOwner) {
+      return res.status(404).json({error: 'No matching support ticket was found.'});
+    }
+    if (row.status === 'Closed') {
+      return res.status(400).json({error: 'This ticket is closed. Please submit a new support request if you need further assistance.'});
+    }
+
+    db.prepare(
+      `INSERT INTO support_ticket_messages (ticket_id, sender_role, sender_name, sender_user_id, body)
+       VALUES (?, 'user', ?, ?, ?)`
+    ).run(row.id, req.user?.full_name || row.sender_name, req.user?.id ?? null, body);
+
+    db.prepare(
+      `UPDATE support_requests
+       SET status = CASE WHEN status IN ('Awaiting User', 'Resolved') THEN 'Open' ELSE status END,
+           updated_at = datetime('now')
+       WHERE id = ?`
+    ).run(row.id);
+
+    const updatedRow = db
+      .prepare(
+        `SELECT id, ticket_code, user_id, category, sender_name, sender_email, sender_phone,
+                subject, message, target_reference, attachment_name, attachment_mime, attachment_size_bytes,
+                status, priority, assigned_to_name, admin_response, resolved_at, closed_at, created_at, updated_at
+         FROM support_requests WHERE id = ?`
+      )
+      .get(row.id) as Record<string, unknown>;
+    const [enriched] = attachTicketMessages([updatedRow]);
+    res.json({ok: true, ticket: enriched});
+  });
+
+  // Confidential support attachment download (owner or email-verified only, path confined)
+  router.get('/support/tickets/:code/attachment', (req, res) => {
+    const code = typeof req.params.code === 'string' ? req.params.code.trim().toUpperCase() : '';
+    const email = typeof req.query.email === 'string' ? req.query.email.trim().toLowerCase() : '';
+    if (!code || (!email && !req.user)) {
+      return res.status(403).json({error: 'Authorisation is required to access support attachments.'});
+    }
+
+    const row = db
+      .prepare(
+        'SELECT user_id, sender_email, attachment_name, attachment_stored_name, attachment_mime FROM support_requests WHERE upper(trim(ticket_code)) = ?'
+      )
+      .get(code) as
+      | {
+          user_id: number | null;
+          sender_email: string;
+          attachment_name: string;
+          attachment_stored_name: string;
+          attachment_mime: string;
+        }
+      | undefined;
+
+    const isOwner =
+      row &&
+      ((req.user && (Number(row.user_id) === req.user.id || row.sender_email.trim().toLowerCase() === req.user.email.toLowerCase())) ||
+        (email && row.sender_email.trim().toLowerCase() === email));
+
+    if (!row || !isOwner || !row.attachment_stored_name) {
+      return res.status(404).json({error: 'Attachment not found.'});
+    }
+
+    const safeFile = path.basename(row.attachment_stored_name);
+    const resolvedPath = path.resolve(SUPPORT_ATTACH_DIR, safeFile);
+    if (!resolvedPath.startsWith(SUPPORT_ATTACH_DIR + path.sep) || !fs.existsSync(resolvedPath)) {
+      return res.status(404).json({error: 'Attachment file is unavailable.'});
+    }
+
+    const downloadName = path.basename(row.attachment_name || safeFile).replace(/["\r\n]/g, '');
+    res.setHeader('Content-Type', row.attachment_mime || 'application/octet-stream');
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('Content-Security-Policy', "default-src 'none'");
+    res.setHeader('Content-Disposition', `attachment; filename="${downloadName}"`);
+    return res.sendFile(resolvedPath);
+  });
+
+  // Searchable Help Centre FAQs (Published only)
+  router.get('/faqs', (req, res) => {
+    const category = typeof req.query.category === 'string' ? req.query.category.trim() : '';
+    const q = typeof req.query.q === 'string' ? req.query.q.trim() : '';
+    const conds = ['is_published = 1'];
+    const params: unknown[] = [];
+
+    if (category && category !== 'All') {
+      conds.push('category = ?');
+      params.push(category);
+    }
+    if (q) {
+      const like = `%${q}%`;
+      conds.push('(question LIKE ? OR answer LIKE ? OR category LIKE ?)');
+      params.push(like, like, like);
+    }
+
+    const faqs = db
+      .prepare(
+        `SELECT id, category, question, answer, sort_order, is_featured, is_published, updated_at
+         FROM support_faqs
+         WHERE ${conds.join(' AND ')}
+         ORDER BY is_featured DESC, sort_order ASC, id ASC`
+      )
+      .all(...params);
+
+    const catRows = db
+      .prepare('SELECT DISTINCT category FROM support_faqs WHERE is_published = 1 ORDER BY category ASC')
+      .all() as Array<{category: string}>;
+
+    res.json({
+      faqs,
+      categories: catRows.map((c) => c.category),
     });
   });
 
@@ -2332,7 +2758,9 @@ export function createPublicRouter(db: Database.Database): Router {
     }
   };
 
-  const enrichLearningResource = (row: Record<string, unknown>) => {
+  const enrichLearningResource = (
+    row: Record<string, unknown>
+  ): Record<string, unknown> & {file_size_bytes: number; answer_guide_size_bytes: number} => {
     const storedMainSize = Number(row.file_size_bytes || 0);
     const storedGuideSize = Number(row.answer_guide_size_bytes || 0);
     const mainSize = storedMainSize > 0 ? storedMainSize : resolveLocalLearningFileSize(String(row.file_url || ''));
@@ -2346,7 +2774,7 @@ export function createPublicRouter(db: Database.Database): Router {
 
   // --- EDUCATIONAL LEARNING CENTRE ---
   router.get('/learning-resources', (req, res) => {
-    const {category, subject, level, resource_type, exam_type, has_answer_guide, featured, ids, sort, q} = req.query;
+    const {category, subject, level, resource_type, exam_type, year, has_answer_guide, featured, ids, sort, q} = req.query;
     const conds: string[] = ['is_published = 1', 'copyright_confirmed = 1'];
     const params: unknown[] = [];
 
@@ -2390,15 +2818,24 @@ export function createPublicRouter(db: Database.Database): Router {
       conds.push('exam_type LIKE ?');
       params.push(`%${exam_type.trim()}%`);
     }
+    if (typeof year === 'string' && year.trim() && year !== 'All') {
+      const cleanYear = year.trim();
+      if (cleanYear === 'Curriculum / General') {
+        conds.push("TRIM(resource_year) = ''");
+      } else {
+        conds.push('resource_year = ?');
+        params.push(cleanYear);
+      }
+    }
     if (has_answer_guide === 'true' || has_answer_guide === '1') {
       conds.push("(TRIM(answer_guide_url) != '' OR TRIM(answer_guide_body) != '')");
     }
     if (typeof q === 'string' && q.trim()) {
       const like = `%${q.trim()}%`;
       conds.push(
-        '(title LIKE ? OR subject LIKE ? OR summary LIKE ? OR category LIKE ? OR level_tag LIKE ? OR exam_type LIKE ?)'
+        '(title LIKE ? OR subject LIKE ? OR summary LIKE ? OR category LIKE ? OR level_tag LIKE ? OR exam_type LIKE ? OR resource_year LIKE ?)'
       );
-      params.push(like, like, like, like, like, like);
+      params.push(like, like, like, like, like, like, like);
     }
 
     let orderClause =
@@ -2428,6 +2865,9 @@ export function createPublicRouter(db: Database.Database): Router {
     const examTypes = Array.from(
       new Set(allPublishedRows.map((r) => String(r.exam_type || '')).filter((v) => Boolean(v) && v !== 'General'))
     ).sort();
+    const years = Array.from(
+      new Set(allPublishedRows.map((r) => String(r.resource_year || '').trim()).filter(Boolean))
+    ).sort((a, b) => b.localeCompare(a));
 
     const categoryCounts: Record<string, number> = {};
     for (const r of allPublishedRows) {
@@ -2462,7 +2902,7 @@ export function createPublicRouter(db: Database.Database): Router {
 
     res.json({
       resources: rows,
-      facets: {subjects, levels, categories, formats, examTypes},
+      facets: {subjects, levels, categories, formats, examTypes, years},
       dashboard: {
         totalPublished: allPublishedRows.length,
         categoryCounts,
@@ -2518,6 +2958,7 @@ export function createPublicRouter(db: Database.Database): Router {
     const setPdfHeaders = (byteSize?: number) => {
       res.setHeader('Content-Type', 'application/pdf');
       res.setHeader('X-Content-Type-Options', 'nosniff');
+      res.setHeader('Cross-Origin-Resource-Policy', 'cross-origin');
       res.setHeader('Content-Disposition', `${disposition}; filename="${downloadName}"`);
       res.setHeader('Cache-Control', 'public, max-age=3600');
       if (byteSize && byteSize > 0) {
@@ -2836,6 +3277,8 @@ export function createPublicRouter(db: Database.Database): Router {
       registration_window: row.registration_window,
       registration_guidance: row.registration_guidance,
       papers: parseJsonSafe<Array<Record<string, unknown>>>(row.papers_json as string, []),
+      issuing_authority: String(row.issuing_authority || '').trim() || 'WAEC Ghana',
+      published_at: String(row.published_at || '').trim() || String(row.updated_at || '').slice(0, 10),
       source_attribution: row.source_attribution,
       is_published: Number(row.is_published || 0),
       updated_at: row.updated_at,
@@ -2848,11 +3291,40 @@ export function createPublicRouter(db: Database.Database): Router {
         ? "(exam_type LIKE '%WASSCE%' OR category = 'Examination Preparation')"
         : "(exam_type LIKE '%BECE%' OR exam_type LIKE '%WASSCE%' OR category = 'Examination Preparation')";
 
-    const resources = db
+    const resources = (
+      db
+        .prepare(
+          `SELECT * FROM learning_resources
+           WHERE is_published = 1 AND copyright_confirmed = 1 AND ${resourceCond}
+           ORDER BY is_featured DESC, CASE WHEN category = 'Past Questions' THEN 0 WHEN resource_type = 'PDF' THEN 1 ELSE 2 END, id ASC`
+        )
+        .all() as Array<Record<string, unknown>>
+    ).map(enrichLearningResource);
+
+    const facets = {
+      subjects: Array.from(new Set(resources.map((r) => String(r.subject || '').trim()).filter(Boolean))).sort(),
+      levels: Array.from(new Set(resources.map((r) => String(r.education_level || '').trim()).filter(Boolean))).sort(),
+      years: Array.from(new Set(resources.map((r) => String(r.resource_year || '').trim()).filter(Boolean))).sort((a, b) =>
+        b.localeCompare(a)
+      ),
+      formats: Array.from(new Set(resources.map((r) => String(r.resource_type || '').trim()).filter(Boolean))),
+      examTypes: Array.from(new Set(resources.map((r) => String(r.exam_type || '').trim()).filter(Boolean))).sort(),
+    };
+
+    const announcements = db
       .prepare(
-        `SELECT * FROM learning_resources
-         WHERE is_published = 1 AND ${resourceCond}
-         ORDER BY CASE WHEN category = 'Past Questions' THEN 0 WHEN resource_type = 'PDF' THEN 1 ELSE 2 END, id ASC`
+        `SELECT id, title, category, summary, action_label, action_target, external_url, source_attribution, is_published, published_at
+         FROM platform_announcements
+         WHERE is_published = 1
+           AND (
+             category = 'Examinations'
+             OR LOWER(action_target) LIKE 'results%'
+             OR UPPER(title) LIKE '%BECE%'
+             OR UPPER(title) LIKE '%WASSCE%'
+             OR UPPER(title) LIKE '%WAEC%'
+           )
+         ORDER BY published_at DESC, id DESC
+         LIMIT 20`
       )
       .all();
 
@@ -2881,6 +3353,8 @@ export function createPublicRouter(db: Database.Database): Router {
     res.json({
       schedules,
       resources,
+      facets,
+      announcements,
       regionalOffices: WAEC_REGIONAL_OFFICES,
       practiceQuestions,
       examSettings,
@@ -3478,7 +3952,10 @@ export function createPublicRouter(db: Database.Database): Router {
       .map((k: unknown) => String(k || '').trim())
       .filter(
         (k: string) =>
-          (k.startsWith('opp_deadline_') || k.startsWith('counsel_booking_')) && k.length <= 120
+          (k.startsWith('opp_deadline_') ||
+            k.startsWith('counsel_booking_') ||
+            k.startsWith('exam_notice_')) &&
+          k.length <= 120
       )
       .slice(0, 100);
 
@@ -3489,6 +3966,270 @@ export function createPublicRouter(db: Database.Database): Router {
       stmt.run(userId, k);
     }
     res.json({ok: true, readKeys: cleanKeys});
+  });
+
+  // --- PRIVATE AUTHENTICATED STUDENT EXAM SUPPORT & REVISION ENDPOINTS ---
+  const buildStudentExamNotifications = (userId: number) => {
+    const readRows = db
+      .prepare("SELECT notification_key FROM student_notification_reads WHERE user_id = ? AND notification_key LIKE 'exam_notice_%'")
+      .all(userId) as Array<{notification_key: string}>;
+    const readSet = new Set(readRows.map((r) => r.notification_key));
+
+    const examAnnouncements = db
+      .prepare(
+        `SELECT id, title, category, summary, action_target, external_url, source_attribution, published_at
+         FROM platform_announcements
+         WHERE is_published = 1
+           AND (
+             category = 'Examinations'
+             OR LOWER(action_target) LIKE 'results%'
+             OR UPPER(title) LIKE '%BECE%'
+             OR UPPER(title) LIKE '%WASSCE%'
+             OR UPPER(title) LIKE '%WAEC%'
+           )
+         ORDER BY published_at DESC, id DESC
+         LIMIT 15`
+      )
+      .all() as Array<Record<string, unknown>>;
+
+    const verifiedSchedules = db
+      .prepare(
+        `SELECT id, exam_type, candidate_category, sitting_label, start_date, timetable_status, official_source_url, issuing_authority, published_at, updated_at
+         FROM exam_schedules
+         WHERE is_published = 1 AND is_date_verified = 1 AND TRIM(start_date) != ''
+         ORDER BY start_date ASC`
+      )
+      .all() as Array<Record<string, unknown>>;
+
+    const items: Array<{
+      key: string;
+      kind: 'announcement' | 'schedule';
+      title: string;
+      message: string;
+      issuing_authority: string;
+      published_at: string;
+      action_target: string;
+      external_url: string;
+      is_read: boolean;
+    }> = [];
+
+    for (const sched of verifiedSchedules) {
+      const key = `exam_notice_sched_${sched.id}_${sched.start_date}`;
+      items.push({
+        key,
+        kind: 'schedule',
+        title: `${sched.exam_type} (${sched.candidate_category}): ${sched.sitting_label}`,
+        message: `${sched.timetable_status} — Verified start date: ${sched.start_date}`,
+        issuing_authority: String(sched.issuing_authority || 'WAEC Ghana'),
+        published_at: String(sched.published_at || '').trim() || String(sched.updated_at || '').slice(0, 10),
+        action_target: sched.exam_type === 'WASSCE' ? 'results-wassce' : 'results-bece',
+        external_url: sanitizeExternalUrl(String(sched.official_source_url || ''), false, false),
+        is_read: readSet.has(key),
+      });
+    }
+
+    for (const ann of examAnnouncements) {
+      const key = `exam_notice_ann_${ann.id}`;
+      items.push({
+        key,
+        kind: 'announcement',
+        title: String(ann.title || ''),
+        message: String(ann.summary || ''),
+        issuing_authority: String(ann.source_attribution || 'EduTrust Ghana Editorial Notice'),
+        published_at: String(ann.published_at || '').slice(0, 10),
+        action_target: String(ann.action_target || 'results-checker'),
+        external_url: sanitizeExternalUrl(String(ann.external_url || ''), false, false),
+        is_read: readSet.has(key),
+      });
+    }
+
+    return {items, readKeys: Array.from(readSet)};
+  };
+
+  router.get('/student/exam-support/state', requireAuth, (req, res) => {
+    const userId = req.user!.id;
+
+    const savedRows = db
+      .prepare(
+        `SELECT s.item_id
+         FROM student_saved_items s
+         JOIN learning_resources lr ON lr.id = s.item_id
+         WHERE s.user_id = ? AND s.item_type = 'learning_resource' AND lr.is_published = 1 AND lr.copyright_confirmed = 1
+         ORDER BY s.created_at DESC`
+      )
+      .all(userId) as Array<{item_id: number}>;
+
+    const recentRows = db
+      .prepare(
+        `SELECT item_id, title, subtitle, viewed_at
+         FROM student_recent_views
+         WHERE user_id = ? AND item_type = 'learning_resource' AND item_id IS NOT NULL
+         ORDER BY viewed_at DESC, id DESC
+         LIMIT 12`
+      )
+      .all(userId) as Array<{item_id: number; title: string; subtitle: string; viewed_at: string}>;
+
+    const progressRow = db
+      .prepare('SELECT completed_tasks_json, practice_results_json FROM student_exam_progress WHERE user_id = ?')
+      .get(userId) as {completed_tasks_json: string; practice_results_json: string} | undefined;
+
+    const completedTasks = progressRow
+      ? parseJsonSafe<string[]>(progressRow.completed_tasks_json, []).filter((x) => typeof x === 'string')
+      : [];
+    const practiceResults = progressRow
+      ? parseJsonSafe<Record<string, {chosen: number; checked: boolean}>>(progressRow.practice_results_json, {})
+      : {};
+
+    const notifInfo = buildStudentExamNotifications(userId);
+
+    res.json({
+      savedResourceIds: savedRows.map((r) => Number(r.item_id)),
+      recentResourceViews: recentRows,
+      completedTasks,
+      practiceResults,
+      readNotificationKeys: notifInfo.readKeys,
+      examNotifications: notifInfo.items,
+    });
+  });
+
+  router.post('/student/learning/:id/save', requireAuth, (req, res) => {
+    const userId = req.user!.id;
+    const id = Number(req.params.id);
+    if (!Number.isInteger(id) || id <= 0) {
+      return res.status(400).json({error: 'Invalid learning resource ID.'});
+    }
+    const existing = db
+      .prepare('SELECT id FROM learning_resources WHERE id = ? AND is_published = 1 AND copyright_confirmed = 1')
+      .get(id);
+    if (!existing) {
+      return res.status(404).json({error: 'Learning resource not found.'});
+    }
+
+    const currentlySaved = db
+      .prepare("SELECT id FROM student_saved_items WHERE user_id = ? AND item_type = 'learning_resource' AND item_id = ?")
+      .get(userId, id);
+
+    const desiredSaved = typeof req.body?.saved === 'boolean' ? req.body.saved : !currentlySaved;
+    if (desiredSaved) {
+      db.prepare(
+        "INSERT OR IGNORE INTO student_saved_items (user_id, item_type, item_id) VALUES (?, 'learning_resource', ?)"
+      ).run(userId, id);
+    } else {
+      db.prepare(
+        "DELETE FROM student_saved_items WHERE user_id = ? AND item_type = 'learning_resource' AND item_id = ?"
+      ).run(userId, id);
+    }
+
+    const savedRows = db
+      .prepare(
+        `SELECT s.item_id
+         FROM student_saved_items s
+         JOIN learning_resources lr ON lr.id = s.item_id
+         WHERE s.user_id = ? AND s.item_type = 'learning_resource' AND lr.is_published = 1 AND lr.copyright_confirmed = 1
+         ORDER BY s.created_at DESC`
+      )
+      .all(userId) as Array<{item_id: number}>;
+
+    res.json({
+      ok: true,
+      saved: desiredSaved,
+      savedIds: savedRows.map((r) => Number(r.item_id)),
+    });
+  });
+
+  router.post('/student/learning/:id/view', requireAuth, (req, res) => {
+    const userId = req.user!.id;
+    const id = Number(req.params.id);
+    if (!Number.isInteger(id) || id <= 0) {
+      return res.status(400).json({error: 'Invalid learning resource ID.'});
+    }
+    const resource = db
+      .prepare(
+        'SELECT id, title, subject, exam_type, resource_type FROM learning_resources WHERE id = ? AND is_published = 1 AND copyright_confirmed = 1'
+      )
+      .get(id) as
+      | {id: number; title: string; subject: string; exam_type: string; resource_type: string}
+      | undefined;
+    if (!resource) {
+      return res.status(404).json({error: 'Learning resource not found.'});
+    }
+
+    const itemKey = `learning_resource_${id}`;
+    const subtitle = [resource.exam_type, resource.subject, resource.resource_type].filter(Boolean).join(' · ');
+    db.prepare(
+      `INSERT INTO student_recent_views (user_id, item_type, item_id, item_key, title, subtitle, section_target, viewed_at)
+       VALUES (?, 'learning_resource', ?, ?, ?, ?, 'results-checker', datetime('now'))
+       ON CONFLICT(user_id, item_key) DO UPDATE SET
+         title = excluded.title,
+         subtitle = excluded.subtitle,
+         viewed_at = datetime('now')`
+    ).run(userId, id, itemKey, resource.title, subtitle);
+
+    const recentRows = db
+      .prepare(
+        `SELECT item_id, title, subtitle, viewed_at
+         FROM student_recent_views
+         WHERE user_id = ? AND item_type = 'learning_resource' AND item_id IS NOT NULL
+         ORDER BY viewed_at DESC, id DESC
+         LIMIT 12`
+      )
+      .all(userId);
+
+    res.json({ok: true, recentResourceViews: recentRows});
+  });
+
+  router.put('/student/exam-support/progress', requireAuth, (req, res) => {
+    const userId = req.user!.id;
+    const b = req.body || {};
+
+    const existing = db
+      .prepare('SELECT completed_tasks_json, practice_results_json FROM student_exam_progress WHERE user_id = ?')
+      .get(userId) as {completed_tasks_json: string; practice_results_json: string} | undefined;
+
+    const currentTasks = existing
+      ? parseJsonSafe<string[]>(existing.completed_tasks_json, [])
+      : [];
+    const currentPractice = existing
+      ? parseJsonSafe<Record<string, {chosen: number; checked: boolean}>>(existing.practice_results_json, {})
+      : {};
+
+    const nextTasks = Array.isArray(b.completedTasks)
+      ? Array.from(
+          new Set(
+            b.completedTasks
+              .map((k: unknown) => String(k || '').trim())
+              .filter((k: string) => k.length > 0 && k.length <= 80)
+          )
+        ).slice(0, 200)
+      : currentTasks;
+
+    let nextPractice = currentPractice;
+    if (b.practiceResults && typeof b.practiceResults === 'object' && !Array.isArray(b.practiceResults)) {
+      const cleaned: Record<string, {chosen: number; checked: boolean}> = {};
+      for (const [qid, val] of Object.entries(b.practiceResults as Record<string, unknown>).slice(0, 100)) {
+        if (!qid || qid.length > 60 || !val || typeof val !== 'object') continue;
+        const v = val as Record<string, unknown>;
+        const chosen = Number(v.chosen);
+        if (!Number.isInteger(chosen) || chosen < 0 || chosen > 10) continue;
+        cleaned[qid] = {chosen, checked: Boolean(v.checked)};
+      }
+      nextPractice = cleaned;
+    }
+
+    db.prepare(
+      `INSERT INTO student_exam_progress (user_id, completed_tasks_json, practice_results_json, updated_at)
+       VALUES (?, ?, ?, datetime('now'))
+       ON CONFLICT(user_id) DO UPDATE SET
+         completed_tasks_json = excluded.completed_tasks_json,
+         practice_results_json = excluded.practice_results_json,
+         updated_at = datetime('now')`
+    ).run(userId, JSON.stringify(nextTasks), JSON.stringify(nextPractice));
+
+    res.json({
+      ok: true,
+      completedTasks: nextTasks,
+      practiceResults: nextPractice,
+    });
   });
 
   // --- PRIVATE AUTHENTICATED STUDENT CAREER & COUNSELLING ENDPOINTS ---
@@ -4146,7 +4887,7 @@ export function createPublicRouter(db: Database.Database): Router {
   router.get('/policies', (_req, res) => {
     const rows = db.prepare('SELECT key, value FROM app_settings').all() as {key: string; value: string}[];
     const settings = Object.fromEntries(rows.map((r) => [r.key, r.value]));
-    const policies = parsePoliciesSetting(settings.public_policies_json);
+    const policies = parsePoliciesSetting(settings.public_policies_json).filter((p) => p.status !== 'Draft');
     const rawInfo = buildSupportInfo(settings);
     const supportInfo = {
       ...rawInfo,
