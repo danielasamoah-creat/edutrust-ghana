@@ -1,4 +1,4 @@
-import { r as WebPlugin } from "./index-DdFo2HK6.js";
+import { r as WebPlugin } from "./index-Cqci1MRB.js";
 // node_modules/capacitor-secure-storage-plugin/dist/esm/web.js
 var SecureStoragePluginWeb = class extends WebPlugin {
 	constructor() {

@@ -10,6 +10,23 @@ export function getDbPath(): string {
   return path.isAbsolute(configured) ? configured : path.resolve(process.cwd(), configured);
 }
 
+export function getDataDir(): string {
+  return path.dirname(getDbPath());
+}
+
+export function getUploadsDir(): string {
+  const configured = process.env.UPLOADS_DIR?.trim() || './uploads';
+  return path.isAbsolute(configured) ? configured : path.resolve(process.cwd(), configured);
+}
+
+export function getSupportAttachmentsDir(): string {
+  const configured = process.env.SUPPORT_ATTACHMENTS_DIR?.trim();
+  if (configured) {
+    return path.isAbsolute(configured) ? configured : path.resolve(process.cwd(), configured);
+  }
+  return path.join(getDataDir(), 'support-attachments');
+}
+
 export function getDb(): Database.Database {
   if (dbInstance) {
     return dbInstance;

@@ -6,8 +6,7 @@ import path from 'node:path';
 import cookieParser from 'cookie-parser';
 import express from 'express';
 import helmet from 'helmet';
-import {createServer as createViteServer} from 'vite';
-import {checkpointDb, closeDb, getDb} from './src/server/db.ts';
+import {checkpointDb, closeDb, getDb, getUploadsDir} from './src/server/db.ts';
 import {createAuthRouter} from './src/server/routes/authRoutes.ts';
 import {createPublicRouter} from './src/server/routes/publicRoutes.ts';
 import {createAdminRouter} from './src/server/routes/adminRoutes.ts';
@@ -71,8 +70,8 @@ async function startServer() {
   );
 
   // Explicit CORS allowlist for API routes (supports configured web & Capacitor native origins)
-  const allowedOrigins = getAllowedOrigins();
   app.use('/api', (req, res, next) => {
+    const allowedOrigins = getAllowedOrigins();
     const origin = req.get('origin');
     const host = (req.get('x-forwarded-host') || req.get('host') || '').toLowerCase();
     if (origin) {
@@ -98,7 +97,7 @@ async function startServer() {
         res.setHeader('Vary', 'Origin');
         res.setHeader('Access-Control-Allow-Credentials', 'true');
         res.setHeader('Access-Control-Allow-Methods', 'GET,POST,PUT,PATCH,DELETE,OPTIONS');
-        res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization');
+        res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization, X-Requested-With');
         res.setHeader('Access-Control-Expose-Headers', 'Content-Disposition');
       } else {
         return res.status(403).json({error: 'Origin not allowed by CORS policy.'});
@@ -235,8 +234,8 @@ async function startServer() {
   app.use(createCsrfOriginMiddleware());
   app.use(createAuthMiddleware(db));
 
-  // Serve validated uploaded files safely (never execute HTML/JS/SVG from uploads)
-  const uploadsDir = path.resolve(process.cwd(), 'uploads');
+  // Serve validated uploaded files safely (never execute HTML/JS/SVG or serve dotfiles from uploads)
+  const uploadsDir = getUploadsDir();
   if (!fs.existsSync(uploadsDir)) {
     fs.mkdirSync(uploadsDir, {recursive: true});
   }
@@ -244,6 +243,9 @@ async function startServer() {
   app.use(
     '/uploads',
     (req, res, next) => {
+      if (req.path.split('/').some((seg) => seg.startsWith('.'))) {
+        return res.status(403).json({error: 'Access denied.'});
+      }
       const ext = path.extname(req.path).toLowerCase();
       res.setHeader('X-Content-Type-Options', 'nosniff');
       res.setHeader('Content-Security-Policy', "default-src 'none'");
@@ -251,7 +253,10 @@ async function startServer() {
       res.setHeader('Content-Disposition', inlineImageExt.has(ext) ? 'inline' : 'attachment');
       next();
     },
-    express.static(uploadsDir)
+    express.static(uploadsDir, {dotfiles: 'deny', index: false}),
+    (_req, res) => {
+      res.status(404).json({error: 'Uploaded file not found.'});
+    }
   );
 
   // API Routes
@@ -288,6 +293,7 @@ async function startServer() {
 
   if (!isProd) {
     process.env.DISABLE_HMR ??= 'true';
+    const {createServer: createViteServer} = await import('vite');
     const vite = await createViteServer({
       server: {
         middlewareMode: true,
@@ -355,9 +361,16 @@ async function startServer() {
     app.use(vite.middlewares);
   } else {
     const distDir = path.resolve(process.cwd(), 'dist');
-    app.use(express.static(distDir));
+    const indexHtml = path.join(distDir, 'index.html');
+    if (!fs.existsSync(indexHtml)) {
+      console.warn('[EduTrust Ghana Config] dist/index.html not found. Run "npm run build" before starting in production mode.');
+    }
+    app.use(express.static(distDir, {dotfiles: 'ignore'}));
     app.get('*', (_req, res) => {
-      res.sendFile(path.join(distDir, 'index.html'));
+      if (!fs.existsSync(indexHtml)) {
+        return res.status(503).send('Frontend build not found. Run "npm run build" on the server.');
+      }
+      return res.sendFile(indexHtml);
     });
   }
 

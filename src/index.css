@@ -31,12 +31,20 @@
 
   html {
     font-family: var(--font-sans);
-    background-color: #F5F7FB;
+    background-color: #FFFFFF;
     color: #0F172A;
     scroll-behavior: smooth;
     overflow-x: clip;
     overscroll-behavior-x: none;
     -webkit-text-size-adjust: 100%;
+  }
+
+  .no-scrollbar::-webkit-scrollbar {
+    display: none;
+  }
+  .no-scrollbar {
+    -ms-overflow-style: none;
+    scrollbar-width: none;
   }
 
   body {

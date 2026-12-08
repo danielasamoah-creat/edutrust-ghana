@@ -8,11 +8,12 @@ import type {
   School,
   StudentCounsellingNotification,
   StudentExamNotification,
+  StudentMySpaceData,
   Subject,
   SubjectCombination,
 } from './types';
 import {authFetch, clearSessionToken, restoreNativeSessionToken} from './utils/authSession';
-import {apiFetch} from './utils/apiConfig';
+import {apiFetch, parseApiJson} from './utils/apiConfig';
 import {
   pushBackInterceptor,
   registerAndroidBackButton,
@@ -35,6 +36,7 @@ import {OfflineIndicator} from './components/PWAInstallButton';
 import {AdBanner} from './components/AdBanner';
 import {AppShell, type MainSection, type SearchNavigateOptions} from './components/AppShell';
 import {HomeSection, type PublicOverviewData} from './components/HomeSection';
+import {MySpaceModule} from './components/MySpaceModule';
 
 export default function App() {
   const [section, setSection] = useState<MainSection>('home');
@@ -60,6 +62,8 @@ export default function App() {
   const [studentOppAlerts, setStudentOppAlerts] = useState<OpportunityDeadlineNotification[]>([]);
   const [studentCounsellingAlerts, setStudentCounsellingAlerts] = useState<StudentCounsellingNotification[]>([]);
   const [studentExamAlerts, setStudentExamAlerts] = useState<StudentExamNotification[]>([]);
+  const [mySpaceData, setMySpaceData] = useState<StudentMySpaceData | null>(null);
+  const [mySpaceLoading, setMySpaceLoading] = useState(false);
 
   const isStaffUser = Boolean(user && user.role !== 'public_user');
 
@@ -96,7 +100,13 @@ export default function App() {
       await restoreNativeSessionToken();
       const res = await authFetch('/api/auth/me');
       if (res.ok) {
-        const data = await res.json();
+        const parsed = await parseApiJson<{
+          user?: AuthUser | null;
+          bootstrapRequired?: boolean;
+          emailResetAvailable?: boolean;
+        }>(res);
+        if (!parsed.ok || !parsed.data) return;
+        const data = parsed.data;
         setUser(data.user || null);
         if (!data.user) await clearSessionToken();
         setBootstrapRequired(Boolean(data.bootstrapRequired));
@@ -137,6 +147,28 @@ export default function App() {
     }
   }, [user]);
 
+  const loadMySpace = useCallback(async () => {
+    if (!user) {
+      setMySpaceData(null);
+      setMySpaceLoading(false);
+      return;
+    }
+    setMySpaceLoading(true);
+    try {
+      const res = await authFetch('/api/public/student/myspace');
+      if (res.ok) {
+        const parsed = await parseApiJson<Record<string, unknown>>(res);
+        if (parsed.ok && parsed.data) {
+          setMySpaceData(parsed.data as unknown as StudentMySpaceData);
+        }
+      }
+    } catch {
+      // keep existing cached state when offline
+    } finally {
+      setMySpaceLoading(false);
+    }
+  }, [user]);
+
   useEffect(() => {
     loadPublicData();
     loadAuthState();
@@ -144,7 +176,14 @@ export default function App() {
 
   useEffect(() => {
     loadStudentAlerts();
-  }, [loadStudentAlerts]);
+    loadMySpace();
+  }, [loadStudentAlerts, loadMySpace]);
+
+  useEffect(() => {
+    if (user && (section === 'home' || section === 'my-space')) {
+      loadMySpace();
+    }
+  }, [user, section, loadMySpace]);
 
   const shellAnnouncements = useMemo<PlatformAnnouncement[]>(() => {
     const unreadOppAlerts: PlatformAnnouncement[] = studentOppAlerts
@@ -290,10 +329,19 @@ export default function App() {
       } else if (normalized === 'guidance') {
         setGuidanceTab('programmes');
         setSection('guidance');
-      } else if (normalized === 'dashboard' || normalized === 'overview') {
+      } else if (normalized === 'dashboard' || normalized === 'overview' || normalized === 'discover') {
         setSection('home');
       } else if (normalized === 'learning') {
         setSection('learning-centre');
+      } else if (normalized === 'exams' || normalized === 'exams-practice') {
+        setSection('results-checker');
+      } else if (
+        normalized === 'my-space' ||
+        normalized === 'myspace' ||
+        normalized === 'profile' ||
+        normalized === 'account'
+      ) {
+        setSection('my-space');
       } else if (normalized === 'admission' || normalized === 'admission-prospectus') {
         setSection('prospectus');
       } else if (normalized === 'support') {
@@ -308,6 +356,7 @@ export default function App() {
           'learning-centre',
           'opportunities',
           'prospectus',
+          'my-space',
           'help',
           'admin',
         ];
@@ -449,6 +498,7 @@ export default function App() {
     } finally {
       await clearSessionToken();
       setUser(null);
+      setMySpaceData(null);
       if (section === 'admin') setSection('home');
     }
   };
@@ -480,6 +530,10 @@ export default function App() {
               schools={schools}
               programmes={programmes}
               announcements={announcements}
+              user={user}
+              progressSummary={mySpaceData?.progress ?? null}
+              progressLoading={mySpaceLoading}
+              onOpenAuth={() => setShowAuthModal(true)}
               onNavigate={navigateTo}
             />
           )}
@@ -543,6 +597,27 @@ export default function App() {
             <ProspectusModule schools={schools} user={user} onNavigateSection={(t) => navigateTo(t)} />
           )}
 
+          {section === 'my-space' && (
+            <MySpaceModule
+              user={user}
+              mySpaceData={mySpaceData}
+              loading={mySpaceLoading}
+              schools={schools}
+              announcements={announcements}
+              oppAlerts={studentOppAlerts}
+              counsellingAlerts={studentCounsellingAlerts}
+              examAlerts={studentExamAlerts}
+              supportPhone={overview?.settings.support_phone}
+              supportEmail={overview?.settings.support_email}
+              onRefreshMySpace={loadMySpace}
+              onRefreshAlerts={loadStudentAlerts}
+              onRefreshUser={loadAuthState}
+              onOpenAuth={() => setShowAuthModal(true)}
+              onLogout={handleLogout}
+              onNavigate={navigateTo}
+            />
+          )}
+
           {section === 'help' && <HelpPoliciesModule />}
 
           {section === 'admin' && isStaffUser && user && (
@@ -564,7 +639,9 @@ export default function App() {
           onClose={() => setShowAuthModal(false)}
           onAuthenticated={(authUser) => {
             setUser(authUser);
-            setBootstrapRequired(false);
+            if (authUser.role === 'super_admin' || authUser.role === 'admin') {
+              setBootstrapRequired(false);
+            }
             setShowAuthModal(false);
             if (authUser.role !== 'public_user') {
               setSection('admin');

@@ -11629,8 +11629,25 @@ function registerSW(options = {}) {
 // src/utils/apiConfig.ts
 var import_react = /* @__PURE__ */ __toESM(require_react());
 var RAW_API_BASE = "";
+function isLocalHostname(hostname) {
+	const host = hostname.toLowerCase();
+	return host === "localhost" || host === "127.0.0.1" || host === "::1" || host === "[::1]";
+}
+function isRunningInNativeWebView() {
+	if (typeof window === "undefined") return false;
+	const cap = window.Capacitor;
+	if (cap?.isNativePlatform) try {
+		return Boolean(cap.isNativePlatform());
+	} catch {
+		return false;
+	}
+	const platform = cap?.getPlatform?.();
+	if (platform === "android" || platform === "ios") return true;
+	const protocol = window.location?.protocol || "";
+	return protocol === "capacitor:" || protocol === "ionic:";
+}
 function resolveValidatedApiBase(raw) {
-	if (!raw) return "";
+	if (!raw || raw === "MY_APP_URL") return "";
 	try {
 		const parsed = new URL(raw);
 		if (parsed.protocol !== "http:" && parsed.protocol !== "https:") return "";
@@ -11642,6 +11659,24 @@ function resolveValidatedApiBase(raw) {
 	}
 }
 var API_BASE_URL = resolveValidatedApiBase(RAW_API_BASE);
+/**
+* Returns a human-readable diagnostic message when a native Capacitor mobile build
+* is missing a valid live backend URL (for example, built without VITE_API_BASE_URL
+* or pointed at localhost/cleartext HTTP which Android release builds cannot reach).
+* Returns null on standard web browsers or properly configured native builds.
+*/
+function getNativeApiConfigIssue() {
+	if (!isRunningInNativeWebView()) return null;
+	if (!API_BASE_URL) return "This mobile app build is not connected to a live EduTrust Ghana backend server yet. Rebuild with VITE_API_BASE_URL set to your live HTTPS server URL and re-sync Android.";
+	try {
+		const parsed = new URL(API_BASE_URL);
+		if (isLocalHostname(parsed.hostname)) return "This mobile app is pointed at localhost, which cannot reach the backend server from a phone. Rebuild with your live HTTPS VITE_API_BASE_URL.";
+		if (parsed.protocol === "http:") return "This mobile app is configured with an insecure http:// backend URL, which Android blocks by default. Use an https:// VITE_API_BASE_URL.";
+	} catch {
+		return "This mobile app build has an invalid backend API URL configured.";
+	}
+	return null;
+}
 function apiUrl(pathOrUrl) {
 	if (!pathOrUrl || !API_BASE_URL) return pathOrUrl;
 	if (pathOrUrl.startsWith("/api/") || pathOrUrl.startsWith("/uploads/") || pathOrUrl.startsWith("/learning-materials/")) return `${API_BASE_URL}${pathOrUrl}`;
@@ -11650,6 +11685,51 @@ function apiUrl(pathOrUrl) {
 function apiFetch(input, init) {
 	if (typeof input === "string") return fetch(apiUrl(input), init);
 	return fetch(input, init);
+}
+/**
+* Safely parses an API JSON response without throwing opaque SyntaxErrors when
+* an unconfigured mobile WebView, proxy, or error page returns HTML instead of JSON.
+*/
+async function parseApiJson(res) {
+	const contentType = (res.headers.get("content-type") || "").toLowerCase();
+	const rawText = await res.text().catch(() => "");
+	if (!rawText) return {
+		ok: false,
+		data: null,
+		nonJsonError: `Empty response from server (HTTP ${res.status}).`
+	};
+	if (contentType.includes("application/json") || rawText.trim().startsWith("{") || rawText.trim().startsWith("[")) try {
+		return {
+			ok: true,
+			data: JSON.parse(rawText)
+		};
+	} catch {}
+	const nativeIssue = getNativeApiConfigIssue();
+	if (nativeIssue) return {
+		ok: false,
+		data: null,
+		nonJsonError: nativeIssue
+	};
+	if (res.status === 404) return {
+		ok: false,
+		data: null,
+		nonJsonError: "Authentication endpoint was not found on the configured server (HTTP 404)."
+	};
+	if (res.status === 403) return {
+		ok: false,
+		data: null,
+		nonJsonError: "Request was blocked by the server security policy (HTTP 403). Check allowed origins."
+	};
+	if (res.status >= 500) return {
+		ok: false,
+		data: null,
+		nonJsonError: `Server returned an unexpected error (HTTP ${res.status}). Please try again later.`
+	};
+	return {
+		ok: false,
+		data: null,
+		nonJsonError: "Received a non-JSON response from the server (for example, an HTML page or sign-in proxy). Verify the backend URL is publicly reachable."
+	};
 }
 // node_modules/@capacitor/core/dist/index.js
 /*! Capacitor: https://capacitorjs.com/ - MIT License */
@@ -12161,9 +12241,9 @@ var SystemBarsPluginWeb = class extends WebPlugin {
 };
 registerPlugin("SystemBars", { web: () => new SystemBarsPluginWeb() });
 // node_modules/@capacitor/app/dist/esm/index.js
-var App$1 = registerPlugin("App", { web: () => __vitePreload(() => import("./web-DhhodJcn.js").then((m) => new m.AppWeb()), []) });
+var App$1 = registerPlugin("App", { web: () => __vitePreload(() => import("./web-BEwmm8WD.js").then((m) => new m.AppWeb()), []) });
 // node_modules/@capacitor/browser/dist/esm/index.js
-var Browser = registerPlugin("Browser", { web: () => __vitePreload(() => import("./web-BZTss7Hn.js").then((m) => new m.BrowserWeb()), []) });
+var Browser = registerPlugin("Browser", { web: () => __vitePreload(() => import("./web-DGgudJn5.js").then((m) => new m.BrowserWeb()), []) });
 // node_modules/@capacitor/synapse/dist/synapse.mjs
 function s$1(t) {
 	t.CapacitorUtils.Synapse = new Proxy({}, { get(e, n) {
@@ -12312,7 +12392,7 @@ var Encoding;
 	Encoding["UTF16"] = "utf16";
 })(Encoding || (Encoding = {}));
 // node_modules/@capacitor/filesystem/dist/esm/index.js
-var Filesystem = registerPlugin("Filesystem", { web: () => __vitePreload(() => import("./web-BvFbwnP2.js").then((m) => new m.FilesystemWeb()), []) });
+var Filesystem = registerPlugin("Filesystem", { web: () => __vitePreload(() => import("./web-BF_ICaMQ.js").then((m) => new m.FilesystemWeb()), []) });
 f$1();
 // node_modules/@capacitor/keyboard/dist/esm/definitions.js
 var KeyboardStyle;
@@ -12371,11 +12451,11 @@ var KeyboardResize;
 // node_modules/@capacitor/keyboard/dist/esm/index.js
 var Keyboard = registerPlugin("Keyboard");
 // node_modules/@capacitor/network/dist/esm/index.js
-var Network = registerPlugin("Network", { web: () => __vitePreload(() => import("./web-fzPeGmEw.js").then((m) => new m.NetworkWeb()), []) });
+var Network = registerPlugin("Network", { web: () => __vitePreload(() => import("./web-Bj57P1YA.js").then((m) => new m.NetworkWeb()), []) });
 // node_modules/@capacitor/share/dist/esm/index.js
-var Share = registerPlugin("Share", { web: () => __vitePreload(() => import("./web-WpgUYCHi.js").then((m) => new m.ShareWeb()), []) });
+var Share = registerPlugin("Share", { web: () => __vitePreload(() => import("./web-BSpzrLre.js").then((m) => new m.ShareWeb()), []) });
 // node_modules/@capacitor/splash-screen/dist/esm/index.js
-var SplashScreen = registerPlugin("SplashScreen", { web: () => __vitePreload(() => import("./web-CVsX3iLw.js").then((m) => new m.SplashScreenWeb()), []) });
+var SplashScreen = registerPlugin("SplashScreen", { web: () => __vitePreload(() => import("./web-gPNBrqWn.js").then((m) => new m.SplashScreenWeb()), []) });
 // node_modules/@capacitor/status-bar/dist/esm/definitions.js
 var Style;
 (function(Style) {
@@ -12427,7 +12507,7 @@ var Animation;
 // node_modules/@capacitor/status-bar/dist/esm/index.js
 var StatusBar = registerPlugin("StatusBar");
 // node_modules/capacitor-secure-storage-plugin/dist/esm/index.js
-var SecureStoragePlugin = registerPlugin("SecureStoragePlugin", { web: () => __vitePreload(() => import("./web-dewjZF1X.js").then((m) => new m.SecureStoragePluginWeb()), []) });
+var SecureStoragePlugin = registerPlugin("SecureStoragePlugin", { web: () => __vitePreload(() => import("./web-W0uQ2xw-.js").then((m) => new m.SecureStoragePluginWeb()), []) });
 // src/utils/url.ts
 function sanitizeExternalUrl(raw, allowHashFragment = false, allowUploadPath = false) {
 	if (typeof raw !== "string") return null;
@@ -12923,13 +13003,16 @@ var NATIVE_SESSION_STORAGE_KEY = "edutrust_session_token";
 var memorySessionToken = null;
 var pendingNativeRestore = null;
 function setSessionToken(token) {
+	setSessionTokenAsync(token);
+}
+async function setSessionTokenAsync(token) {
 	if (typeof token === "string" && token.trim().length > 0) {
 		const clean = token.trim();
 		memorySessionToken = clean;
-		if (hasNativeSecureStorage()) secureStorageSet(NATIVE_SESSION_STORAGE_KEY, clean);
+		if (hasNativeSecureStorage()) await secureStorageSet(NATIVE_SESSION_STORAGE_KEY, clean).catch(() => {});
 	} else {
 		memorySessionToken = null;
-		if (hasNativeSecureStorage()) secureStorageRemove(NATIVE_SESSION_STORAGE_KEY);
+		if (hasNativeSecureStorage()) await secureStorageRemove(NATIVE_SESSION_STORAGE_KEY).catch(() => {});
 	}
 }
 async function clearSessionToken() {
@@ -13814,6 +13897,30 @@ var ExternalLink = createLucideIcon("external-link", [
 	["path", {
 		d: "M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6",
 		key: "a6xqqp"
+	}]
+]);
+/**
+* @license lucide-react v0.546.0 - ISC
+*
+* This source code is licensed under the ISC license.
+* See the LICENSE file in the root directory of this source tree.
+*/
+var EyeOff = createLucideIcon("eye-off", [
+	["path", {
+		d: "M10.733 5.076a10.744 10.744 0 0 1 11.205 6.575 1 1 0 0 1 0 .696 10.747 10.747 0 0 1-1.444 2.49",
+		key: "ct8e1f"
+	}],
+	["path", {
+		d: "M14.084 14.158a3 3 0 0 1-4.242-4.242",
+		key: "151rxh"
+	}],
+	["path", {
+		d: "M17.479 17.499a10.75 10.75 0 0 1-15.417-5.151 1 1 0 0 1 0-.696 10.75 10.75 0 0 1 4.446-5.143",
+		key: "13bj9a"
+	}],
+	["path", {
+		d: "m2 2 20 20",
+		key: "1ooewy"
 	}]
 ]);
 /**
@@ -39670,7 +39777,7 @@ function le() {
 	}, t.allowFsRead = void 0, t.loadImageFile = t.loadFile;
 }(E.API), function(e) {
 	function r() {
-		return (i.html2canvas ? Promise.resolve(i.html2canvas) : __vitePreload(() => import("./html2canvas-BaKDkCi3.js").then((m) => /* @__PURE__ */ __toESM(m.default)), [])).catch(function(t) {
+		return (i.html2canvas ? Promise.resolve(i.html2canvas) : __vitePreload(() => import("./html2canvas-iSedCFV2.js").then((m) => /* @__PURE__ */ __toESM(m.default)), [])).catch(function(t) {
 			return Promise.reject(/* @__PURE__ */ new Error("Could not load html2canvas: " + t));
 		}).then(function(t) {
 			return t.default ? t.default : t;
@@ -40837,7 +40944,7 @@ function le() {
 		ignoreAnimation: !0,
 		ignoreDimensions: !0
 	}, d = this;
-	return (i.canvg ? Promise.resolve(i.canvg) : __vitePreload(() => import("./index.es-DxNgH8Di.js"), [])).catch(function(t) {
+	return (i.canvg ? Promise.resolve(i.canvg) : __vitePreload(() => import("./index.es-Bx8fJPOm.js"), [])).catch(function(t) {
 		return Promise.reject(/* @__PURE__ */ new Error("Could not load canvg: " + t));
 	}).then(function(t) {
 		return t.default ? t.default : t;
@@ -71617,40 +71724,154 @@ var AdminStaffConsole = ({ user, programmes = [], onLogout, onRefreshPublicData,
 	});
 };
 // src/components/AuthModal.tsx
+var EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+var EDUCATION_LEVEL_OPTIONS = [
+	"SHS Student",
+	"JHS Student",
+	"TVET / Technical Student",
+	"University / Tertiary Applicant",
+	"Parent / Guardian",
+	"General Learner"
+];
 var AuthModal = ({ bootstrapRequired, emailResetAvailable = false, onClose, onAuthenticated }) => {
-	const [mode, setMode] = (0, import_react.useState)(bootstrapRequired ? "bootstrap" : "login");
+	const [mode, setMode] = (0, import_react.useState)("login");
 	const [email, setEmail] = (0, import_react.useState)("");
 	const [fullName, setFullName] = (0, import_react.useState)("");
+	const [educationLevel, setEducationLevel] = (0, import_react.useState)("SHS Student");
 	const [password, setPassword] = (0, import_react.useState)("");
+	const [confirmPassword, setConfirmPassword] = (0, import_react.useState)("");
+	const [showPassword, setShowPassword] = (0, import_react.useState)(false);
 	const [mfaCode, setMfaCode] = (0, import_react.useState)("");
 	const [mfaRequired, setMfaRequired] = (0, import_react.useState)(false);
 	const [resetCode, setResetCode] = (0, import_react.useState)("");
 	const [error, setError] = (0, import_react.useState)("");
 	const [info, setInfo] = (0, import_react.useState)("");
 	const [busy, setBusy] = (0, import_react.useState)(false);
+	const nativeApiIssue = getNativeApiConfigIssue();
+	(0, import_react.useEffect)(() => {
+		if (!bootstrapRequired && mode === "bootstrap") setMode("login");
+	}, [bootstrapRequired, mode]);
+	const switchMode = (nextMode, keepInfo = false) => {
+		setError("");
+		if (!keepInfo) setInfo("");
+		setMfaRequired(false);
+		setMfaCode("");
+		setShowPassword(false);
+		setConfirmPassword("");
+		if (nextMode === "resetRequest" || nextMode === "resetConfirm") setPassword("");
+		setMode(nextMode);
+	};
+	const describeNetworkFailure = (fallback) => {
+		return nativeApiIssue || fallback;
+	};
 	const handleBootstrap = async (e) => {
 		e.preventDefault();
 		setError("");
+		setInfo("");
+		const cleanEmail = email.trim().toLowerCase();
+		if (!EMAIL_PATTERN.test(cleanEmail)) {
+			setError("Please enter a valid email address.");
+			return;
+		}
+		if (fullName.trim().length < 2) {
+			setError("Full name must be at least 2 characters.");
+			return;
+		}
+		if (password.trim().length < 10) {
+			setError("Administrator password must be at least 10 characters.");
+			return;
+		}
+		if (password !== confirmPassword) {
+			setError("Passwords do not match.");
+			return;
+		}
+		if (nativeApiIssue) {
+			setError(nativeApiIssue);
+			return;
+		}
 		setBusy(true);
 		try {
 			const res = await authFetch("/api/auth/bootstrap-admin", {
 				method: "POST",
 				headers: { "Content-Type": "application/json" },
 				body: JSON.stringify({
-					email,
-					full_name: fullName,
+					email: cleanEmail,
+					full_name: fullName.trim(),
 					password
 				})
 			});
-			const data = await res.json();
-			if (!res.ok) {
-				setError(data.error || "Could not create administrator account.");
+			const parsed = await parseApiJson(res);
+			if (!parsed.ok || !parsed.data) {
+				setError(parsed.nonJsonError || "Could not create administrator account.");
 				return;
 			}
-			setSessionToken(data.sessionToken || null);
-			onAuthenticated(data.user);
+			if (!res.ok || !parsed.data.user) {
+				setError(parsed.data.error || "Could not create administrator account.");
+				return;
+			}
+			await setSessionTokenAsync(parsed.data.sessionToken || null);
+			onAuthenticated(parsed.data.user);
 		} catch {
-			setError("Network error while configuring administrator account.");
+			setError(describeNetworkFailure("Network error while configuring administrator account. Check your internet connection."));
+		} finally {
+			setBusy(false);
+		}
+	};
+	const handleRegister = async (e) => {
+		e.preventDefault();
+		setError("");
+		setInfo("");
+		const cleanEmail = email.trim().toLowerCase();
+		const cleanName = fullName.trim();
+		if (cleanName.length < 2) {
+			setError("Full name must be at least 2 characters.");
+			return;
+		}
+		if (!EMAIL_PATTERN.test(cleanEmail)) {
+			setError("Please enter a valid email address.");
+			return;
+		}
+		if (password.trim().length < 10) {
+			setError("Password must be at least 10 characters.");
+			return;
+		}
+		if (password.trim().toLowerCase() === cleanEmail) {
+			setError("Password must not match your email address.");
+			return;
+		}
+		if (password !== confirmPassword) {
+			setError("Passwords do not match.");
+			return;
+		}
+		if (nativeApiIssue) {
+			setError(nativeApiIssue);
+			return;
+		}
+		setBusy(true);
+		try {
+			const res = await authFetch("/api/auth/register", {
+				method: "POST",
+				headers: { "Content-Type": "application/json" },
+				body: JSON.stringify({
+					full_name: cleanName,
+					email: cleanEmail,
+					password,
+					education_level: educationLevel
+				})
+			});
+			const parsed = await parseApiJson(res);
+			if (!parsed.ok || !parsed.data) {
+				setError(parsed.nonJsonError || "Could not create your account.");
+				return;
+			}
+			if (!res.ok || !parsed.data.user) {
+				setError(parsed.data.error || "Could not create your account.");
+				return;
+			}
+			await setSessionTokenAsync(parsed.data.sessionToken || null);
+			onAuthenticated(parsed.data.user);
+		} catch {
+			setError(describeNetworkFailure("Unable to reach the registration server. Check your internet connection."));
 		} finally {
 			setBusy(false);
 		}
@@ -71658,18 +71879,37 @@ var AuthModal = ({ bootstrapRequired, emailResetAvailable = false, onClose, onAu
 	const handleLogin = async (e) => {
 		e.preventDefault();
 		setError("");
+		setInfo("");
+		const cleanEmail = email.trim().toLowerCase();
+		if (!EMAIL_PATTERN.test(cleanEmail)) {
+			setError("Please enter a valid email address.");
+			return;
+		}
+		if (!password) {
+			setError("Please enter your password.");
+			return;
+		}
+		if (nativeApiIssue) {
+			setError(nativeApiIssue);
+			return;
+		}
 		setBusy(true);
 		try {
 			const res = await authFetch("/api/auth/login", {
 				method: "POST",
 				headers: { "Content-Type": "application/json" },
 				body: JSON.stringify({
-					email,
+					email: cleanEmail,
 					password,
-					mfaCode: mfaRequired ? mfaCode : void 0
+					mfaCode: mfaRequired ? mfaCode.trim() : void 0
 				})
 			});
-			const data = await res.json();
+			const parsed = await parseApiJson(res);
+			if (!parsed.ok || !parsed.data) {
+				setError(parsed.nonJsonError || "Sign in failed.");
+				return;
+			}
+			const data = parsed.data;
 			if (data.mfaRequired && !res.ok) {
 				setMfaRequired(true);
 				setError(data.error || "Enter your 6-digit MFA code.");
@@ -71680,20 +71920,14 @@ var AuthModal = ({ bootstrapRequired, emailResetAvailable = false, onClose, onAu
 				setInfo("Two-factor authentication is enabled on this account. Enter your 6-digit authenticator code.");
 				return;
 			}
-			if (!res.ok) {
+			if (!res.ok || !data.user) {
 				setError(data.error || "Sign in failed.");
 				return;
 			}
-			if (data.user?.role === "public_user") {
-				await authFetch("/api/auth/logout", { method: "POST" }).catch(() => {});
-				setSessionToken(null);
-				setError("This account is registered as a Student account and cannot access the Staff & Administrator Workspace.");
-				return;
-			}
-			setSessionToken(data.sessionToken || null);
+			await setSessionTokenAsync(data.sessionToken || null);
 			onAuthenticated(data.user);
 		} catch {
-			setError("Unable to reach authentication server. Check your connection.");
+			setError(describeNetworkFailure("Unable to reach authentication server. Check your connection."));
 		} finally {
 			setBusy(false);
 		}
@@ -71702,22 +71936,35 @@ var AuthModal = ({ bootstrapRequired, emailResetAvailable = false, onClose, onAu
 		e.preventDefault();
 		setError("");
 		setInfo("");
+		const cleanEmail = email.trim().toLowerCase();
+		if (!EMAIL_PATTERN.test(cleanEmail)) {
+			setError("Please enter a valid email address.");
+			return;
+		}
+		if (nativeApiIssue) {
+			setError(nativeApiIssue);
+			return;
+		}
 		setBusy(true);
 		try {
 			const res = await apiFetch("/api/auth/password-reset-request", {
 				method: "POST",
 				headers: { "Content-Type": "application/json" },
-				body: JSON.stringify({ email })
+				body: JSON.stringify({ email: cleanEmail })
 			});
-			const data = await res.json();
-			if (!res.ok) {
-				setError(data.error || "Reset request failed.");
+			const parsed = await parseApiJson(res);
+			if (!parsed.ok || !parsed.data) {
+				setError(parsed.nonJsonError || "Reset request failed.");
 				return;
 			}
-			setInfo(data.message);
+			if (!res.ok) {
+				setError(parsed.data.error || "Reset request failed.");
+				return;
+			}
+			setInfo(parsed.data.message || "Check your email or contact an administrator for your reset code.");
 			setMode("resetConfirm");
 		} catch {
-			setError("Network error while requesting password reset.");
+			setError(describeNetworkFailure("Network error while requesting password reset. Check your connection."));
 		} finally {
 			setBusy(false);
 		}
@@ -71726,28 +71973,55 @@ var AuthModal = ({ bootstrapRequired, emailResetAvailable = false, onClose, onAu
 		e.preventDefault();
 		setError("");
 		setInfo("");
+		const cleanEmail = email.trim().toLowerCase();
+		const cleanCode = resetCode.replace(/[\s-]+/g, "").toUpperCase();
+		if (!EMAIL_PATTERN.test(cleanEmail)) {
+			setError("Please enter a valid email address.");
+			return;
+		}
+		if (!cleanCode) {
+			setError("Please enter your single-use reset code.");
+			return;
+		}
+		if (password.trim().length < 10) {
+			setError("Password must be at least 10 characters.");
+			return;
+		}
+		if (password !== confirmPassword) {
+			setError("Passwords do not match.");
+			return;
+		}
+		if (nativeApiIssue) {
+			setError(nativeApiIssue);
+			return;
+		}
 		setBusy(true);
 		try {
 			const res = await apiFetch("/api/auth/password-reset-confirm", {
 				method: "POST",
 				headers: { "Content-Type": "application/json" },
 				body: JSON.stringify({
-					email,
-					resetCode,
+					email: cleanEmail,
+					resetCode: cleanCode,
 					newPassword: password
 				})
 			});
-			const data = await res.json();
-			if (!res.ok) {
-				setError(data.error || "Could not reset password.");
+			const parsed = await parseApiJson(res);
+			if (!parsed.ok || !parsed.data) {
+				setError(parsed.nonJsonError || "Could not reset password.");
 				return;
 			}
-			setInfo(data.message);
+			if (!res.ok) {
+				setError(parsed.data.error || "Could not reset password.");
+				return;
+			}
+			setInfo(parsed.data.message || "Password updated successfully. Please sign in with your new password.");
 			setPassword("");
+			setConfirmPassword("");
 			setResetCode("");
 			setMode("login");
 		} catch {
-			setError("Network error while confirming password reset.");
+			setError(describeNetworkFailure("Network error while confirming password reset. Check your connection."));
 		} finally {
 			setBusy(false);
 		}
@@ -71766,28 +72040,55 @@ var AuthModal = ({ bootstrapRequired, emailResetAvailable = false, onClose, onAu
 						className: "h-11 w-11 shrink-0 rounded-lg border border-[#D4AF37]/70 bg-white p-0.5 object-contain"
 					}), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("h3", {
 						className: "font-display text-lg font-bold text-white",
-						children: mode === "bootstrap" ? "EduTrust Ghana · First-Time Admin Setup" : mode === "login" ? "EduTrust Ghana · Staff & Educator Portal" : "EduTrust Ghana · Password Recovery"
+						children: mode === "bootstrap" ? "EduTrust Ghana · First-Time Admin Setup" : mode === "register" ? "EduTrust Ghana · Create Account" : mode === "login" ? "EduTrust Ghana · Account Sign In" : "EduTrust Ghana · Password Recovery"
 					}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", {
 						className: "text-xs text-[#E0E0E1]",
-						children: "Students & parents do not need an account to browse public guides."
+						children: "Sign in or create a free account to save schools, alerts & progress."
 					})] })]
 				}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", {
 					type: "button",
-					"aria-label": "Close portal dialog",
+					"aria-label": "Close account dialog",
 					onClick: onClose,
 					className: "rounded-lg p-1.5 text-white/80 hover:bg-white/15 hover:text-white cursor-pointer",
 					children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)(X$1, { className: "h-4 w-4" })
 				})]
 			}), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
-				className: "p-6",
+				className: "p-6 space-y-4",
 				children: [
+					nativeApiIssue && /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+						className: "flex items-start gap-2.5 rounded-lg border border-amber-300 bg-amber-50 p-3 text-xs leading-relaxed text-amber-900",
+						children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)(TriangleAlert, { className: "mt-0.5 h-4 w-4 shrink-0 text-amber-700" }), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: nativeApiIssue })]
+					}),
+					(mode === "login" || mode === "register" || mode === "bootstrap") && /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+						className: "grid grid-cols-2 rounded-lg border border-[#E0E0E1] bg-[#F5F7FB] p-1",
+						children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", {
+							type: "button",
+							onClick: () => switchMode("login"),
+							className: `rounded-md py-2 text-xs font-semibold transition-colors cursor-pointer ${mode === "login" ? "bg-[#0B0B60] text-white shadow-sm" : "text-[#424248] hover:text-[#0B0B60]"}`,
+							children: "Sign In"
+						}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", {
+							type: "button",
+							onClick: () => switchMode("register"),
+							className: `rounded-md py-2 text-xs font-semibold transition-colors cursor-pointer ${mode === "register" ? "bg-[#0B0B60] text-white shadow-sm" : "text-[#424248] hover:text-[#0B0B60]"}`,
+							children: "Create Account"
+						})]
+					}),
+					bootstrapRequired && mode !== "bootstrap" && /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+						className: "flex items-center justify-between gap-2 rounded-lg border border-[#D4AF37]/60 bg-[#FEF9E7] px-3 py-2 text-xs text-[#0B0B60]",
+						children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: "No Super Administrator is configured on this database yet." }), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", {
+							type: "button",
+							onClick: () => switchMode("bootstrap"),
+							className: "shrink-0 font-semibold text-[#2B40B6] underline cursor-pointer",
+							children: "Admin Setup"
+						})]
+					}),
 					mode === "bootstrap" && /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("form", {
 						onSubmit: handleBootstrap,
 						className: "space-y-4",
 						children: [
 							/* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", {
 								className: "rounded-lg border border-[#E0E0E1] bg-[#F2F2F2] p-3 text-xs leading-relaxed text-[#424248]",
-								children: "No administrator account exists yet. Create the initial Super Administrator credentials securely in the database (minimum 10 characters). You can subsequently create Admin, Counsellor, Content Manager, Teacher, and Viewer staff accounts."
+								children: "No administrator account exists yet on this server. Create the initial Super Administrator credentials securely (minimum 10 characters). Once created, this setup screen locks automatically."
 							}),
 							/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("label", {
 								className: "block text-xs font-medium text-[#151515]",
@@ -71795,6 +72096,7 @@ var AuthModal = ({ bootstrapRequired, emailResetAvailable = false, onClose, onAu
 							}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("input", {
 								required: true,
 								type: "text",
+								autoComplete: "name",
 								value: fullName,
 								onChange: (e) => setFullName(e.target.value),
 								className: "mt-1 w-full rounded-lg border border-[#E0E0E1] bg-white px-3 py-2 text-sm text-[#151515] focus:border-[#2B40B6] focus:outline-none focus:ring-2 focus:ring-[#2B40B6]/20"
@@ -71805,6 +72107,7 @@ var AuthModal = ({ bootstrapRequired, emailResetAvailable = false, onClose, onAu
 							}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("input", {
 								required: true,
 								type: "email",
+								autoComplete: "email",
 								value: email,
 								onChange: (e) => setEmail(e.target.value),
 								className: "mt-1 w-full rounded-lg border border-[#E0E0E1] bg-white px-3 py-2 text-sm text-[#151515] focus:border-[#2B40B6] focus:outline-none focus:ring-2 focus:ring-[#2B40B6]/20"
@@ -71812,16 +72115,40 @@ var AuthModal = ({ bootstrapRequired, emailResetAvailable = false, onClose, onAu
 							/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("label", {
 								className: "block text-xs font-medium text-[#151515]",
 								children: "Password (min 10 characters)"
+							}), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+								className: "relative mt-1",
+								children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("input", {
+									required: true,
+									minLength: 10,
+									maxLength: 128,
+									autoComplete: "new-password",
+									type: showPassword ? "text" : "password",
+									value: password,
+									onChange: (e) => setPassword(e.target.value),
+									className: "w-full rounded-lg border border-[#E0E0E1] bg-white px-3 py-2 pr-10 text-sm text-[#151515] focus:border-[#2B40B6] focus:outline-none focus:ring-2 focus:ring-[#2B40B6]/20"
+								}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", {
+									type: "button",
+									"aria-label": showPassword ? "Hide password" : "Show password",
+									onClick: () => setShowPassword((v) => !v),
+									className: "absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600 cursor-pointer",
+									children: showPassword ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(EyeOff, { className: "h-4 w-4" }) : /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Eye, { className: "h-4 w-4" })
+								})]
+							})] }),
+							/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("label", {
+								className: "block text-xs font-medium text-[#151515]",
+								children: "Confirm Password"
 							}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("input", {
 								required: true,
 								minLength: 10,
-								type: "password",
-								value: password,
-								onChange: (e) => setPassword(e.target.value),
+								maxLength: 128,
+								autoComplete: "new-password",
+								type: showPassword ? "text" : "password",
+								value: confirmPassword,
+								onChange: (e) => setConfirmPassword(e.target.value),
 								className: "mt-1 w-full rounded-lg border border-[#E0E0E1] bg-white px-3 py-2 text-sm text-[#151515] focus:border-[#2B40B6] focus:outline-none focus:ring-2 focus:ring-[#2B40B6]/20"
 							})] }),
 							error && /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", {
-								className: "text-xs text-red-700",
+								className: "rounded-lg border border-red-200 bg-red-50 p-2.5 text-xs text-red-700",
 								children: error
 							}),
 							/* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", {
@@ -71838,23 +72165,37 @@ var AuthModal = ({ bootstrapRequired, emailResetAvailable = false, onClose, onAu
 						children: [
 							/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("label", {
 								className: "block text-xs font-medium text-[#151515]",
-								children: "Staff Email"
+								children: "Email Address"
 							}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("input", {
 								required: true,
 								type: "email",
+								autoComplete: "email",
+								inputMode: "email",
+								autoCapitalize: "none",
 								value: email,
 								onChange: (e) => setEmail(e.target.value),
+								placeholder: "you@example.com",
 								className: "mt-1 w-full rounded-lg border border-[#E0E0E1] bg-white px-3 py-2 text-sm text-[#151515] focus:border-[#2B40B6] focus:outline-none focus:ring-2 focus:ring-[#2B40B6]/20"
 							})] }),
 							/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("label", {
 								className: "block text-xs font-medium text-[#151515]",
 								children: "Password"
-							}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("input", {
-								required: true,
-								type: "password",
-								value: password,
-								onChange: (e) => setPassword(e.target.value),
-								className: "mt-1 w-full rounded-lg border border-[#E0E0E1] bg-white px-3 py-2 text-sm text-[#151515] focus:border-[#2B40B6] focus:outline-none focus:ring-2 focus:ring-[#2B40B6]/20"
+							}), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+								className: "relative mt-1",
+								children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("input", {
+									required: true,
+									autoComplete: "current-password",
+									type: showPassword ? "text" : "password",
+									value: password,
+									onChange: (e) => setPassword(e.target.value),
+									className: "w-full rounded-lg border border-[#E0E0E1] bg-white px-3 py-2 pr-10 text-sm text-[#151515] focus:border-[#2B40B6] focus:outline-none focus:ring-2 focus:ring-[#2B40B6]/20"
+								}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", {
+									type: "button",
+									"aria-label": showPassword ? "Hide password" : "Show password",
+									onClick: () => setShowPassword((v) => !v),
+									className: "absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600 cursor-pointer",
+									children: showPassword ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(EyeOff, { className: "h-4 w-4" }) : /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Eye, { className: "h-4 w-4" })
+								})]
 							})] }),
 							mfaRequired && /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("label", {
 								className: "block text-xs font-medium text-[#151515]",
@@ -71863,17 +72204,18 @@ var AuthModal = ({ bootstrapRequired, emailResetAvailable = false, onClose, onAu
 								required: true,
 								type: "text",
 								inputMode: "numeric",
+								autoComplete: "one-time-code",
 								maxLength: 6,
 								value: mfaCode,
 								onChange: (e) => setMfaCode(e.target.value),
 								className: "mt-1 w-full rounded-lg border border-[#E0E0E1] bg-white px-3 py-2 font-mono text-sm tracking-widest text-[#151515] focus:border-[#2B40B6] focus:outline-none focus:ring-2 focus:ring-[#2B40B6]/20"
 							})] }),
 							info && /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", {
-								className: "text-xs font-medium text-[#2B40B6]",
+								className: "rounded-lg border border-[#2B40B6]/30 bg-[#2B40B6]/10 p-2.5 text-xs font-medium text-[#0B0B60]",
 								children: info
 							}),
 							error && /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", {
-								className: "text-xs text-red-700",
+								className: "rounded-lg border border-red-200 bg-red-50 p-2.5 text-xs text-red-700",
 								children: error
 							}),
 							/* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", {
@@ -71886,23 +72228,138 @@ var AuthModal = ({ bootstrapRequired, emailResetAvailable = false, onClose, onAu
 								className: "flex items-center justify-between text-xs text-[#2B40B6] pt-1",
 								children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", {
 									type: "button",
-									onClick: () => {
-										setError("");
-										setInfo("");
-										setMode("resetRequest");
-									},
+									onClick: () => switchMode("resetRequest"),
 									className: "hover:underline cursor-pointer",
 									children: "Forgot password?"
 								}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", {
 									type: "button",
-									onClick: () => {
-										setError("");
-										setInfo("");
-										setMode("resetConfirm");
-									},
+									onClick: () => switchMode("resetConfirm"),
 									className: "hover:underline cursor-pointer",
 									children: "Have a reset code?"
 								})]
+							}),
+							/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+								className: "border-t border-[#E0E0E1] pt-3 text-center text-xs text-[#424248]",
+								children: [
+									"New to EduTrust Ghana?",
+									" ",
+									/* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", {
+										type: "button",
+										onClick: () => switchMode("register"),
+										className: "font-semibold text-[#2B40B6] hover:underline cursor-pointer",
+										children: "Create Account"
+									})
+								]
+							})
+						]
+					}),
+					mode === "register" && /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("form", {
+						onSubmit: handleRegister,
+						className: "space-y-3.5",
+						children: [
+							/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("label", {
+								className: "block text-xs font-medium text-[#151515]",
+								children: "Full Name"
+							}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("input", {
+								required: true,
+								type: "text",
+								minLength: 2,
+								maxLength: 120,
+								autoComplete: "name",
+								value: fullName,
+								onChange: (e) => setFullName(e.target.value),
+								placeholder: "e.g. Akosua Mensah",
+								className: "mt-1 w-full rounded-lg border border-[#E0E0E1] bg-white px-3 py-2 text-sm text-[#151515] focus:border-[#2B40B6] focus:outline-none focus:ring-2 focus:ring-[#2B40B6]/20"
+							})] }),
+							/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("label", {
+								className: "block text-xs font-medium text-[#151515]",
+								children: "Email Address"
+							}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("input", {
+								required: true,
+								type: "email",
+								autoComplete: "email",
+								inputMode: "email",
+								autoCapitalize: "none",
+								value: email,
+								onChange: (e) => setEmail(e.target.value),
+								placeholder: "you@example.com",
+								className: "mt-1 w-full rounded-lg border border-[#E0E0E1] bg-white px-3 py-2 text-sm text-[#151515] focus:border-[#2B40B6] focus:outline-none focus:ring-2 focus:ring-[#2B40B6]/20"
+							})] }),
+							/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("label", {
+								className: "block text-xs font-medium text-[#151515]",
+								children: "Profile Category"
+							}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("select", {
+								value: educationLevel,
+								onChange: (e) => setEducationLevel(e.target.value),
+								className: "mt-1 w-full rounded-lg border border-[#E0E0E1] bg-white px-3 py-2 text-sm text-[#151515] focus:border-[#2B40B6] focus:outline-none focus:ring-2 focus:ring-[#2B40B6]/20",
+								children: EDUCATION_LEVEL_OPTIONS.map((opt) => /* @__PURE__ */ (0, import_jsx_runtime.jsx)("option", {
+									value: opt,
+									children: opt
+								}, opt))
+							})] }),
+							/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("label", {
+								className: "block text-xs font-medium text-[#151515]",
+								children: "Password (min 10 characters)"
+							}), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+								className: "relative mt-1",
+								children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("input", {
+									required: true,
+									minLength: 10,
+									maxLength: 128,
+									autoComplete: "new-password",
+									type: showPassword ? "text" : "password",
+									value: password,
+									onChange: (e) => setPassword(e.target.value),
+									placeholder: "At least 10 characters",
+									className: "w-full rounded-lg border border-[#E0E0E1] bg-white px-3 py-2 pr-10 text-sm text-[#151515] focus:border-[#2B40B6] focus:outline-none focus:ring-2 focus:ring-[#2B40B6]/20"
+								}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", {
+									type: "button",
+									"aria-label": showPassword ? "Hide password" : "Show password",
+									onClick: () => setShowPassword((v) => !v),
+									className: "absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600 cursor-pointer",
+									children: showPassword ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(EyeOff, { className: "h-4 w-4" }) : /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Eye, { className: "h-4 w-4" })
+								})]
+							})] }),
+							/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("label", {
+								className: "block text-xs font-medium text-[#151515]",
+								children: "Confirm Password"
+							}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("input", {
+								required: true,
+								minLength: 10,
+								maxLength: 128,
+								autoComplete: "new-password",
+								type: showPassword ? "text" : "password",
+								value: confirmPassword,
+								onChange: (e) => setConfirmPassword(e.target.value),
+								placeholder: "Re-enter your password",
+								className: "mt-1 w-full rounded-lg border border-[#E0E0E1] bg-white px-3 py-2 text-sm text-[#151515] focus:border-[#2B40B6] focus:outline-none focus:ring-2 focus:ring-[#2B40B6]/20"
+							})] }),
+							/* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", {
+								className: "rounded-lg border border-[#E0E0E1] bg-[#F5F7FB] px-3 py-2 text-[11px] leading-snug text-[#424248]",
+								children: "Public registration creates a standard Student / User account. Staff and administrator accounts are managed exclusively by authorized administrators."
+							}),
+							error && /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", {
+								className: "rounded-lg border border-red-200 bg-red-50 p-2.5 text-xs text-red-700",
+								children: error
+							}),
+							/* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", {
+								type: "submit",
+								disabled: busy,
+								className: "w-full rounded-lg bg-[#2B40B6] py-2.5 text-sm font-semibold text-white hover:bg-[#0B0B60] disabled:opacity-60 transition-colors cursor-pointer",
+								children: busy ? "Creating Account..." : "Create Account"
+							}),
+							/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+								className: "border-t border-[#E0E0E1] pt-3 text-center text-xs text-[#424248]",
+								children: [
+									"Already have an account?",
+									" ",
+									/* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", {
+										type: "button",
+										onClick: () => switchMode("login"),
+										className: "font-semibold text-[#2B40B6] hover:underline cursor-pointer",
+										children: "Sign In"
+									})
+								]
 							})
 						]
 					}),
@@ -71912,7 +72369,7 @@ var AuthModal = ({ bootstrapRequired, emailResetAvailable = false, onClose, onAu
 						children: [
 							/* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", {
 								className: "rounded-lg border border-[#E0E0E1] bg-[#F2F2F2] p-3 text-xs leading-relaxed text-[#424248]",
-								children: emailResetAvailable ? "Enter your staff account email to receive a single-use 30-minute reset code by email." : "Automated SMTP email delivery is not configured on this server. Requesting recovery will guide you through safe Administrator-Assisted Recovery (or reach support on +233544660316)."
+								children: emailResetAvailable ? "Enter your account email to receive a single-use 30-minute password reset code by email." : "Automated SMTP email delivery is not configured on this server. Requesting recovery will guide you through safe Administrator-Assisted Recovery (or reach support on +233544660316)."
 							}),
 							/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("label", {
 								className: "block text-xs font-medium text-[#151515]",
@@ -71920,12 +72377,15 @@ var AuthModal = ({ bootstrapRequired, emailResetAvailable = false, onClose, onAu
 							}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("input", {
 								required: true,
 								type: "email",
+								autoComplete: "email",
+								inputMode: "email",
+								autoCapitalize: "none",
 								value: email,
 								onChange: (e) => setEmail(e.target.value),
 								className: "mt-1 w-full rounded-lg border border-[#E0E0E1] bg-white px-3 py-2 text-sm text-[#151515] focus:border-[#2B40B6] focus:outline-none focus:ring-2 focus:ring-[#2B40B6]/20"
 							})] }),
 							error && /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", {
-								className: "text-xs text-red-700",
+								className: "rounded-lg border border-red-200 bg-red-50 p-2.5 text-xs text-red-700",
 								children: error
 							}),
 							/* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", {
@@ -71936,7 +72396,7 @@ var AuthModal = ({ bootstrapRequired, emailResetAvailable = false, onClose, onAu
 							}),
 							/* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", {
 								type: "button",
-								onClick: () => setMode("login"),
+								onClick: () => switchMode("login"),
 								className: "w-full text-xs text-[#2B40B6] hover:underline cursor-pointer",
 								children: "Back to Sign In"
 							})
@@ -71952,10 +72412,13 @@ var AuthModal = ({ bootstrapRequired, emailResetAvailable = false, onClose, onAu
 							}),
 							/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("label", {
 								className: "block text-xs font-medium text-[#151515]",
-								children: "Staff Email"
+								children: "Account Email"
 							}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("input", {
 								required: true,
 								type: "email",
+								autoComplete: "email",
+								inputMode: "email",
+								autoCapitalize: "none",
 								value: email,
 								onChange: (e) => setEmail(e.target.value),
 								className: "mt-1 w-full rounded-lg border border-[#E0E0E1] bg-white px-3 py-2 text-sm text-[#151515] focus:border-[#2B40B6] focus:outline-none focus:ring-2 focus:ring-[#2B40B6]/20"
@@ -71966,23 +72429,50 @@ var AuthModal = ({ bootstrapRequired, emailResetAvailable = false, onClose, onAu
 							}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("input", {
 								required: true,
 								type: "text",
+								autoCapitalize: "characters",
+								autoCorrect: "off",
 								value: resetCode,
 								onChange: (e) => setResetCode(e.target.value),
-								className: "mt-1 w-full rounded-lg border border-[#E0E0E1] bg-white px-3 py-2 font-mono text-sm text-[#151515] focus:border-[#2B40B6] focus:outline-none focus:ring-2 focus:ring-[#2B40B6]/20"
+								placeholder: "12-character code",
+								className: "mt-1 w-full rounded-lg border border-[#E0E0E1] bg-white px-3 py-2 font-mono text-sm uppercase text-[#151515] focus:border-[#2B40B6] focus:outline-none focus:ring-2 focus:ring-[#2B40B6]/20"
 							})] }),
 							/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("label", {
 								className: "block text-xs font-medium text-[#151515]",
 								children: "New Password (min 10 characters)"
+							}), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+								className: "relative mt-1",
+								children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("input", {
+									required: true,
+									minLength: 10,
+									maxLength: 128,
+									autoComplete: "new-password",
+									type: showPassword ? "text" : "password",
+									value: password,
+									onChange: (e) => setPassword(e.target.value),
+									className: "w-full rounded-lg border border-[#E0E0E1] bg-white px-3 py-2 pr-10 text-sm text-[#151515] focus:border-[#2B40B6] focus:outline-none focus:ring-2 focus:ring-[#2B40B6]/20"
+								}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", {
+									type: "button",
+									"aria-label": showPassword ? "Hide password" : "Show password",
+									onClick: () => setShowPassword((v) => !v),
+									className: "absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600 cursor-pointer",
+									children: showPassword ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(EyeOff, { className: "h-4 w-4" }) : /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Eye, { className: "h-4 w-4" })
+								})]
+							})] }),
+							/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("label", {
+								className: "block text-xs font-medium text-[#151515]",
+								children: "Confirm New Password"
 							}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("input", {
 								required: true,
 								minLength: 10,
-								type: "password",
-								value: password,
-								onChange: (e) => setPassword(e.target.value),
+								maxLength: 128,
+								autoComplete: "new-password",
+								type: showPassword ? "text" : "password",
+								value: confirmPassword,
+								onChange: (e) => setConfirmPassword(e.target.value),
 								className: "mt-1 w-full rounded-lg border border-[#E0E0E1] bg-white px-3 py-2 text-sm text-[#151515] focus:border-[#2B40B6] focus:outline-none focus:ring-2 focus:ring-[#2B40B6]/20"
 							})] }),
 							error && /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", {
-								className: "text-xs text-red-700",
+								className: "rounded-lg border border-red-200 bg-red-50 p-2.5 text-xs text-red-700",
 								children: error
 							}),
 							/* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", {
@@ -71991,11 +72481,19 @@ var AuthModal = ({ bootstrapRequired, emailResetAvailable = false, onClose, onAu
 								className: "w-full rounded-lg bg-[#2B40B6] py-2.5 text-sm font-semibold text-white hover:bg-[#0B0B60] disabled:opacity-60 transition-colors cursor-pointer",
 								children: busy ? "Updating Password..." : "Confirm New Password"
 							}),
-							/* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", {
-								type: "button",
-								onClick: () => setMode("login"),
-								className: "w-full text-xs text-[#2B40B6] hover:underline cursor-pointer",
-								children: "Back to Sign In"
+							/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+								className: "flex items-center justify-between text-xs text-[#2B40B6]",
+								children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", {
+									type: "button",
+									onClick: () => switchMode("resetRequest"),
+									className: "hover:underline cursor-pointer",
+									children: "Request a new code"
+								}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", {
+									type: "button",
+									onClick: () => switchMode("login"),
+									className: "hover:underline cursor-pointer",
+									children: "Back to Sign In"
+								})]
 							})
 						]
 					})
@@ -72565,7 +73063,7 @@ var AppShell = ({ section, schoolsSectionTab, schoolsViewMode, user, announcemen
 								type: "button",
 								onClick: onOpenAuth,
 								className: "inline-flex w-full items-center justify-center gap-1.5 rounded-lg border border-white/20 bg-white/10 px-3 py-2 text-xs font-semibold text-white hover:bg-white/20 transition-colors cursor-pointer",
-								children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)(Shield, { className: "h-3.5 w-3.5 text-[#F2D06B]" }), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: "Staff & Admin Portal" })]
+								children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)(Shield, { className: "h-3.5 w-3.5 text-[#F2D06B]" }), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: "Sign In / Account" })]
 							})]
 						})]
 					})
@@ -72921,7 +73419,7 @@ var AppShell = ({ section, schoolsSectionTab, schoolsViewMode, user, announcemen
 													/* @__PURE__ */ (0, import_jsx_runtime.jsx)(CircleUserRound, { className: "h-4 w-4 shrink-0 text-[#F2D06B]" }),
 													/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
 														className: "hidden sm:inline",
-														children: "Staff Portal"
+														children: "Sign In / Register"
 													}),
 													/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
 														className: "sm:hidden",
@@ -73036,7 +73534,7 @@ var AppShell = ({ section, schoolsSectionTab, schoolsViewMode, user, announcemen
 											onOpenAuth();
 										},
 										className: "flex min-h-[44px] w-full items-center justify-center gap-2 rounded-lg bg-[#D4AF37] px-3 py-2 text-xs font-bold text-[#070B45] cursor-pointer",
-										children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)(Shield, { className: "h-4 w-4" }), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: "Staff & Admin Sign In" })]
+										children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)(Shield, { className: "h-4 w-4" }), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: "Sign In / Create Account" })]
 									})]
 								})
 							]
@@ -73971,7 +74469,9 @@ function App() {
 			await restoreNativeSessionToken();
 			const res = await authFetch("/api/auth/me");
 			if (res.ok) {
-				const data = await res.json();
+				const parsed = await parseApiJson(res);
+				if (!parsed.ok || !parsed.data) return;
+				const data = parsed.data;
 				setUser(data.user || null);
 				if (!data.user) await clearSessionToken();
 				setBootstrapRequired(Boolean(data.bootstrapRequired));
@@ -74353,7 +74853,7 @@ function App() {
 			onClose: () => setShowAuthModal(false),
 			onAuthenticated: (authUser) => {
 				setUser(authUser);
-				setBootstrapRequired(false);
+				if (authUser.role === "super_admin" || authUser.role === "admin") setBootstrapRequired(false);
 				setShowAuthModal(false);
 				if (authUser.role !== "public_user") setSection("admin");
 			}

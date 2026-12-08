@@ -16,16 +16,20 @@ let memorySessionToken: string | null = null;
 let pendingNativeRestore: Promise<string | null> | null = null;
 
 export function setSessionToken(token: string | null | undefined): void {
+  void setSessionTokenAsync(token);
+}
+
+export async function setSessionTokenAsync(token: string | null | undefined): Promise<void> {
   if (typeof token === 'string' && token.trim().length > 0) {
     const clean = token.trim();
     memorySessionToken = clean;
     if (hasNativeSecureStorage()) {
-      void secureStorageSet(NATIVE_SESSION_STORAGE_KEY, clean);
+      await secureStorageSet(NATIVE_SESSION_STORAGE_KEY, clean).catch(() => {});
     }
   } else {
     memorySessionToken = null;
     if (hasNativeSecureStorage()) {
-      void secureStorageRemove(NATIVE_SESSION_STORAGE_KEY);
+      await secureStorageRemove(NATIVE_SESSION_STORAGE_KEY).catch(() => {});
     }
   }
 }

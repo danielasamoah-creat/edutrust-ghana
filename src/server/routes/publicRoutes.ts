@@ -14,7 +14,7 @@ import {
   sanitizeExternalUrl,
   validateUploadedFileMagicBytes,
 } from '../security.ts';
-import {recordBookingHistory} from '../db.ts';
+import {getSupportAttachmentsDir, getUploadsDir, recordBookingHistory} from '../db.ts';
 import {buildLearningResourcePdfBuffer, getLearningMaterialsDir} from '../learningPdfs.ts';
 import {buildSupportInfo, DEFAULT_SUPPORT_INFO, parsePoliciesSetting} from '../policiesDefaults.ts';
 import {
@@ -24,16 +24,19 @@ import {
   SUPPORT_TICKET_CATEGORIES,
 } from '../../types.ts';
 
-const SUPPORT_ATTACH_DIR = path.resolve(process.cwd(), 'data', 'support-attachments');
-if (!fs.existsSync(SUPPORT_ATTACH_DIR)) {
-  fs.mkdirSync(SUPPORT_ATTACH_DIR, {recursive: true});
-}
+const getSafeSupportAttachDir = (): string => {
+  const dir = getSupportAttachmentsDir();
+  if (!fs.existsSync(dir)) {
+    fs.mkdirSync(dir, {recursive: true});
+  }
+  return dir;
+};
 const SUPPORT_ALLOWED_MIME = new Set(['application/pdf', 'image/png', 'image/jpeg', 'image/webp']);
 const SUPPORT_ALLOWED_EXT = new Set(['.pdf', '.png', '.jpg', '.jpeg', '.webp']);
 
 const supportUpload = multer({
   storage: multer.diskStorage({
-    destination: (_req, _file, cb) => cb(null, SUPPORT_ATTACH_DIR),
+    destination: (_req, _file, cb) => cb(null, getSafeSupportAttachDir()),
     filename: (_req, file, cb) => {
       const ext = path.extname(file.originalname).toLowerCase();
       cb(null, `sup-${Date.now()}-${crypto.randomBytes(8).toString('hex')}${ext}`);
@@ -1176,7 +1179,7 @@ export function createPublicRouter(db: Database.Database): Router {
 
     // 1. Serve verified local PDF uploaded into /uploads/
     if (rawUrl.startsWith('/uploads/')) {
-      const uploadsDir = path.resolve(process.cwd(), 'uploads');
+      const uploadsDir = getUploadsDir();
       const fileName = path.basename(rawUrl);
       const resolvedPath = path.resolve(uploadsDir, fileName);
 
@@ -2024,9 +2027,10 @@ export function createPublicRouter(db: Database.Database): Router {
       return res.status(404).json({error: 'Attachment not found.'});
     }
 
+    const supportAttachDir = getSafeSupportAttachDir();
     const safeFile = path.basename(row.attachment_stored_name);
-    const resolvedPath = path.resolve(SUPPORT_ATTACH_DIR, safeFile);
-    if (!resolvedPath.startsWith(SUPPORT_ATTACH_DIR + path.sep) || !fs.existsSync(resolvedPath)) {
+    const resolvedPath = path.resolve(supportAttachDir, safeFile);
+    if (!resolvedPath.startsWith(supportAttachDir + path.sep) || !fs.existsSync(resolvedPath)) {
       return res.status(404).json({error: 'Attachment file is unavailable.'});
     }
 
@@ -2746,7 +2750,7 @@ export function createPublicRouter(db: Database.Database): Router {
     const cleaned = String(rawUrl || '').trim();
     if (!cleaned.startsWith('/uploads/') && !cleaned.startsWith('/learning-materials/')) return 0;
     const baseDir = cleaned.startsWith('/uploads/')
-      ? path.resolve(process.cwd(), 'uploads')
+      ? getUploadsDir()
       : getLearningMaterialsDir();
     const resolved = path.resolve(baseDir, path.basename(cleaned));
     if (!resolved.startsWith(baseDir + path.sep)) return 0;
@@ -2985,7 +2989,7 @@ export function createPublicRouter(db: Database.Database): Router {
     if (rawUrl.startsWith('/uploads/') || rawUrl.startsWith('/learning-materials/')) {
       const isUpload = rawUrl.startsWith('/uploads/');
       const baseDir = isUpload
-        ? path.resolve(process.cwd(), 'uploads')
+        ? getUploadsDir()
         : getLearningMaterialsDir();
       const fileName = path.basename(rawUrl);
       const resolvedPath = path.resolve(baseDir, fileName);
@@ -4867,6 +4871,364 @@ export function createPublicRouter(db: Database.Database): Router {
     }
 
     return res.status(400).json({error: 'Unsupported booking action.'});
+  });
+
+  // --- PRIVATE AUTHENTICATED STUDENT MY SPACE & PROFILE ENDPOINTS ---
+  router.get('/student/myspace', requireAuth, (req, res) => {
+    const userId = req.user!.id;
+
+    const accountRow = db
+      .prepare('SELECT id, email, full_name, role, mfa_enabled, created_at FROM users WHERE id = ?')
+      .get(userId) as
+      | {id: number; email: string; full_name: string; role: string; mfa_enabled: number; created_at: string}
+      | undefined;
+
+    if (!accountRow) {
+      return res.status(404).json({error: 'User account not found.'});
+    }
+
+    const profileRow = db
+      .prepare(
+        `SELECT education_level, region, target_exam, current_school, phone,
+                notify_admissions, notify_scholarships, notify_exams, notify_counselling, notify_learning, updated_at
+         FROM student_profiles
+         WHERE user_id = ?`
+      )
+      .get(userId) as
+      | {
+          education_level: string;
+          region: string;
+          target_exam: string;
+          current_school: string;
+          phone: string;
+          notify_admissions: number;
+          notify_scholarships: number;
+          notify_exams: number;
+          notify_counselling: number;
+          notify_learning: number;
+          updated_at: string;
+        }
+      | undefined;
+
+    const totalPublishedRow = db
+      .prepare('SELECT COUNT(*) AS cnt FROM learning_resources WHERE is_published = 1 AND copyright_confirmed = 1')
+      .get() as {cnt: number};
+    const totalPublishedResources = Number(totalPublishedRow?.cnt || 0);
+
+    const viewedCountRow = db
+      .prepare(
+        `SELECT COUNT(DISTINCT v.item_id) AS cnt
+         FROM student_recent_views v
+         JOIN learning_resources lr ON lr.id = v.item_id
+         WHERE v.user_id = ? AND v.item_type = 'learning_resource'
+           AND lr.is_published = 1 AND lr.copyright_confirmed = 1`
+      )
+      .get(userId) as {cnt: number};
+    const viewedResourcesCount = Number(viewedCountRow?.cnt || 0);
+    const learningPercent =
+      totalPublishedResources > 0
+        ? Math.min(100, Math.round((viewedResourcesCount / totalPublishedResources) * 100))
+        : 0;
+
+    const savedSchools = db
+      .prepare(
+        `SELECT sc.id, sc.name, sc.region, sc.district, sc.category, sc.directory_section, sc.boarding_status, s.created_at AS saved_at
+         FROM student_saved_items s
+         JOIN schools sc ON sc.id = s.item_id
+         WHERE s.user_id = ? AND s.item_type = 'school'
+         ORDER BY s.created_at DESC
+         LIMIT 50`
+      )
+      .all(userId);
+
+    const savedLearningResources = db
+      .prepare(
+        `SELECT lr.id, lr.title, lr.subject, lr.exam_type, lr.resource_type, lr.level_tag, s.created_at AS saved_at
+         FROM student_saved_items s
+         JOIN learning_resources lr ON lr.id = s.item_id
+         WHERE s.user_id = ? AND s.item_type = 'learning_resource'
+           AND lr.is_published = 1 AND lr.copyright_confirmed = 1
+         ORDER BY s.created_at DESC
+         LIMIT 50`
+      )
+      .all(userId);
+
+    const savedOpportunities = db
+      .prepare(
+        `SELECT o.id, o.title, o.provider, o.opportunity_type, o.deadline,
+                COALESCE(t.status, '') AS tracking_status, s.created_at AS saved_at
+         FROM student_saved_items s
+         JOIN opportunities o ON o.id = s.item_id
+         LEFT JOIN student_opportunity_tracking t ON t.user_id = s.user_id AND t.opportunity_id = o.id
+         WHERE s.user_id = ? AND s.item_type = 'opportunity'
+           AND o.is_published = 1 AND o.is_archived = 0
+         ORDER BY s.created_at DESC
+         LIMIT 50`
+      )
+      .all(userId);
+
+    const savedCareers = db
+      .prepare(
+        `SELECT cp.id, cp.title, cp.career_category, sc.created_at AS saved_at
+         FROM student_saved_careers sc
+         JOIN career_pathways cp ON cp.id = sc.career_id
+         WHERE sc.user_id = ? AND cp.is_published = 1
+         ORDER BY sc.created_at DESC
+         LIMIT 50`
+      )
+      .all(userId);
+
+    const recentLearningViews = db
+      .prepare(
+        `SELECT v.item_id, v.title, v.subtitle, v.viewed_at
+         FROM student_recent_views v
+         WHERE v.user_id = ? AND v.item_type = 'learning_resource' AND v.item_id IS NOT NULL
+         ORDER BY v.viewed_at DESC, v.id DESC
+         LIMIT 12`
+      )
+      .all(userId);
+
+    const examRow = db
+      .prepare('SELECT completed_tasks_json, practice_results_json, updated_at FROM student_exam_progress WHERE user_id = ?')
+      .get(userId) as {completed_tasks_json: string; practice_results_json: string; updated_at: string} | undefined;
+    const completedTasks = examRow
+      ? parseJsonSafe<string[]>(examRow.completed_tasks_json, []).filter((x) => typeof x === 'string')
+      : [];
+    const practiceResults = examRow
+      ? parseJsonSafe<Record<string, {chosen?: number; checked?: boolean}>>(examRow.practice_results_json, {})
+      : {};
+    const practiceEntries = Object.values(practiceResults || {});
+    const examPracticeAttemptedCount = practiceEntries.length;
+    const examPracticeCheckedCount = practiceEntries.filter((p) => Boolean(p && p.checked)).length;
+
+    const assessmentCountRow = db
+      .prepare('SELECT COUNT(*) AS cnt FROM student_career_assessments WHERE user_id = ?')
+      .get(userId) as {cnt: number};
+    const recentAssessmentRows = db
+      .prepare(
+        `SELECT id, education_level, recommendations_json, created_at
+         FROM student_career_assessments
+         WHERE user_id = ?
+         ORDER BY id DESC
+         LIMIT 5`
+      )
+      .all(userId) as Array<{id: number; education_level: string; recommendations_json: string; created_at: string}>;
+
+    const bookingCountRow = db
+      .prepare('SELECT COUNT(*) AS cnt FROM counselling_bookings WHERE student_user_id = ?')
+      .get(userId) as {cnt: number};
+    const recentBookings = db
+      .prepare(
+        `SELECT b.id, b.booking_ref, b.category, COALESCE(c.display_name, 'Assigned Counsellor') AS counsellor_name,
+                b.appointment_date, b.appointment_time, b.mode, b.status, b.updated_at
+         FROM counselling_bookings b
+         LEFT JOIN counsellors c ON c.id = b.counsellor_id
+         WHERE b.student_user_id = ?
+         ORDER BY b.updated_at DESC, b.id DESC
+         LIMIT 5`
+      )
+      .all(userId);
+
+    const checklistCountRow = db
+      .prepare('SELECT COUNT(*) AS cnt FROM checklist_progress WHERE user_id = ?')
+      .get(userId) as {cnt: number};
+
+    res.json({
+      account: {
+        id: Number(accountRow.id),
+        email: String(accountRow.email || ''),
+        full_name: String(accountRow.full_name || ''),
+        role: accountRow.role,
+        mfa_enabled: Boolean(accountRow.mfa_enabled),
+        created_at: String(accountRow.created_at || ''),
+      },
+      profile: {
+        education_level: String(profileRow?.education_level || ''),
+        region: String(profileRow?.region || ''),
+        target_exam: String(profileRow?.target_exam || ''),
+        current_school: String(profileRow?.current_school || ''),
+        phone: String(profileRow?.phone || ''),
+        notify_admissions: profileRow ? Boolean(profileRow.notify_admissions) : true,
+        notify_scholarships: profileRow ? Boolean(profileRow.notify_scholarships) : true,
+        notify_exams: profileRow ? Boolean(profileRow.notify_exams) : true,
+        notify_counselling: profileRow ? Boolean(profileRow.notify_counselling) : true,
+        notify_learning: profileRow ? Boolean(profileRow.notify_learning) : true,
+        updated_at: String(profileRow?.updated_at || ''),
+      },
+      progress: {
+        viewedResourcesCount,
+        totalPublishedResources,
+        learningPercent,
+        savedResourcesCount: savedLearningResources.length,
+        savedOpportunitiesCount: savedOpportunities.length,
+        savedSchoolsCount: savedSchools.length,
+        savedCareersCount: savedCareers.length,
+        examCompletedTasksCount: completedTasks.length,
+        examPracticeAttemptedCount,
+        examPracticeCheckedCount,
+        examUpdatedAt: String(examRow?.updated_at || ''),
+        careerAssessmentsCount: Number(assessmentCountRow?.cnt || 0),
+        counsellingBookingsCount: Number(bookingCountRow?.cnt || 0),
+        checklistSchoolsCount: Number(checklistCountRow?.cnt || 0),
+      },
+      savedSchools,
+      savedLearningResources,
+      savedOpportunities,
+      savedCareers,
+      recentLearningViews,
+      recentBookings,
+      recentAssessments: recentAssessmentRows.map((a) => {
+        const recs = parseJsonSafe<Array<{title?: string; career_title?: string}>>(a.recommendations_json, []);
+        const top = Array.isArray(recs) && recs.length > 0 ? String(recs[0]?.title || recs[0]?.career_title || '') : '';
+        return {
+          id: Number(a.id),
+          education_level: String(a.education_level || 'JHS / BECE'),
+          created_at: String(a.created_at || ''),
+          top_recommendation: top,
+        };
+      }),
+    });
+  });
+
+  router.put('/student/profile', requireAuth, (req, res) => {
+    const userId = req.user!.id;
+    const b = req.body || {};
+
+    const cleanStr = (val: unknown, maxLen: number): string =>
+      typeof val === 'string' ? val.trim().slice(0, maxLen) : '';
+
+    if (typeof b.full_name === 'string') {
+      const nextName = b.full_name.trim();
+      if (nextName.length < 2 || nextName.length > 120) {
+        return res.status(400).json({error: 'Full name must be between 2 and 120 characters.'});
+      }
+      db.prepare("UPDATE users SET full_name = ?, updated_at = datetime('now') WHERE id = ?").run(nextName, userId);
+    }
+
+    const existing = db
+      .prepare(
+        `SELECT education_level, region, target_exam, current_school, phone,
+                notify_admissions, notify_scholarships, notify_exams, notify_counselling, notify_learning
+         FROM student_profiles
+         WHERE user_id = ?`
+      )
+      .get(userId) as
+      | {
+          education_level: string;
+          region: string;
+          target_exam: string;
+          current_school: string;
+          phone: string;
+          notify_admissions: number;
+          notify_scholarships: number;
+          notify_exams: number;
+          notify_counselling: number;
+          notify_learning: number;
+        }
+      | undefined;
+
+    const educationLevel =
+      b.education_level !== undefined ? cleanStr(b.education_level, 80) : String(existing?.education_level || '');
+    const region = b.region !== undefined ? cleanStr(b.region, 60) : String(existing?.region || '');
+    const targetExam =
+      b.target_exam !== undefined ? cleanStr(b.target_exam, 60) : String(existing?.target_exam || '');
+    const currentSchool =
+      b.current_school !== undefined ? cleanStr(b.current_school, 140) : String(existing?.current_school || '');
+    const phone = b.phone !== undefined ? cleanStr(b.phone, 32) : String(existing?.phone || '');
+
+    const toFlag = (input: unknown, fallback: number): number =>
+      typeof input === 'boolean' ? (input ? 1 : 0) : fallback;
+
+    const notifyAdmissions = toFlag(b.notify_admissions, existing ? Number(existing.notify_admissions) : 1);
+    const notifyScholarships = toFlag(b.notify_scholarships, existing ? Number(existing.notify_scholarships) : 1);
+    const notifyExams = toFlag(b.notify_exams, existing ? Number(existing.notify_exams) : 1);
+    const notifyCounselling = toFlag(b.notify_counselling, existing ? Number(existing.notify_counselling) : 1);
+    const notifyLearning = toFlag(b.notify_learning, existing ? Number(existing.notify_learning) : 1);
+
+    db.prepare(
+      `INSERT INTO student_profiles (
+         user_id, education_level, region, target_exam, current_school, phone,
+         notify_admissions, notify_scholarships, notify_exams, notify_counselling, notify_learning, updated_at
+       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, datetime('now'))
+       ON CONFLICT(user_id) DO UPDATE SET
+         education_level = excluded.education_level,
+         region = excluded.region,
+         target_exam = excluded.target_exam,
+         current_school = excluded.current_school,
+         phone = excluded.phone,
+         notify_admissions = excluded.notify_admissions,
+         notify_scholarships = excluded.notify_scholarships,
+         notify_exams = excluded.notify_exams,
+         notify_counselling = excluded.notify_counselling,
+         notify_learning = excluded.notify_learning,
+         updated_at = datetime('now')`
+    ).run(
+      userId,
+      educationLevel,
+      region,
+      targetExam,
+      currentSchool,
+      phone,
+      notifyAdmissions,
+      notifyScholarships,
+      notifyExams,
+      notifyCounselling,
+      notifyLearning
+    );
+
+    const updatedUser = db.prepare('SELECT full_name FROM users WHERE id = ?').get(userId) as {full_name: string} | undefined;
+    const updatedProfile = db
+      .prepare('SELECT updated_at FROM student_profiles WHERE user_id = ?')
+      .get(userId) as {updated_at: string} | undefined;
+
+    res.json({
+      ok: true,
+      full_name: String(updatedUser?.full_name || ''),
+      profile: {
+        education_level: educationLevel,
+        region,
+        target_exam: targetExam,
+        current_school: currentSchool,
+        phone,
+        notify_admissions: Boolean(notifyAdmissions),
+        notify_scholarships: Boolean(notifyScholarships),
+        notify_exams: Boolean(notifyExams),
+        notify_counselling: Boolean(notifyCounselling),
+        notify_learning: Boolean(notifyLearning),
+        updated_at: String(updatedProfile?.updated_at || ''),
+      },
+    });
+  });
+
+  router.post('/student/schools/:id/save', requireAuth, (req, res) => {
+    const userId = req.user!.id;
+    const schoolId = Number(req.params.id);
+    if (!Number.isInteger(schoolId) || schoolId <= 0) {
+      return res.status(400).json({error: 'Invalid school ID.'});
+    }
+    const exists = db.prepare('SELECT id FROM schools WHERE id = ?').get(schoolId);
+    if (!exists) {
+      return res.status(404).json({error: 'Institution not found.'});
+    }
+    const currentlySaved = db
+      .prepare("SELECT id FROM student_saved_items WHERE user_id = ? AND item_type = 'school' AND item_id = ?")
+      .get(userId, schoolId);
+    const desiredSaved = typeof req.body?.saved === 'boolean' ? req.body.saved : !currentlySaved;
+    if (desiredSaved) {
+      db.prepare("INSERT OR IGNORE INTO student_saved_items (user_id, item_type, item_id) VALUES (?, 'school', ?)").run(
+        userId,
+        schoolId
+      );
+    } else {
+      db.prepare("DELETE FROM student_saved_items WHERE user_id = ? AND item_type = 'school' AND item_id = ?").run(
+        userId,
+        schoolId
+      );
+    }
+    const rows = db
+      .prepare("SELECT item_id FROM student_saved_items WHERE user_id = ? AND item_type = 'school' ORDER BY created_at DESC")
+      .all(userId) as Array<{item_id: number}>;
+    res.json({ok: true, saved: desiredSaved, savedIds: rows.map((r) => Number(r.item_id))});
   });
 
   // Public published educational announcements

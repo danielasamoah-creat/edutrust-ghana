@@ -17,6 +17,7 @@ import {
   hashToken,
   isAccraDateTimeInPast,
   isAdminRole,
+  isProtectedSuperAdminEmail,
   isValidPaymentSecret,
   logActivity,
   parseCsvRows,
@@ -27,7 +28,7 @@ import {
   validateUploadedFileMagicBytes,
 } from '../security.ts';
 import {getSmtpStatus, verifySmtpConnection} from '../email.ts';
-import {checkpointDb, recordBookingHistory} from '../db.ts';
+import {checkpointDb, getSupportAttachmentsDir, getUploadsDir, recordBookingHistory} from '../db.ts';
 import {
   ADMISSION_EDUCATION_LEVELS,
   LEARNING_CATEGORIES,
@@ -112,10 +113,13 @@ const STAFF_VIEW_ROLES: UserRole[] = ['super_admin', 'admin', 'content_manager',
 const CANDIDATE_ROLES: UserRole[] = ['super_admin', 'admin', 'teacher'];
 const UPLOAD_ROLES: UserRole[] = ['super_admin', 'admin', 'content_manager', 'teacher'];
 
-const UPLOAD_DIR = path.resolve(process.cwd(), 'uploads');
-if (!fs.existsSync(UPLOAD_DIR)) {
-  fs.mkdirSync(UPLOAD_DIR, {recursive: true});
-}
+const getSafeUploadDir = (): string => {
+  const dir = getUploadsDir();
+  if (!fs.existsSync(dir)) {
+    fs.mkdirSync(dir, {recursive: true});
+  }
+  return dir;
+};
 
 const ALLOWED_MIME = new Set([
   'application/pdf',
@@ -129,7 +133,7 @@ const ALLOWED_EXT = new Set(['.pdf', '.png', '.jpg', '.jpeg', '.webp', '.csv']);
 
 const upload = multer({
   storage: multer.diskStorage({
-    destination: (_req, _file, cb) => cb(null, UPLOAD_DIR),
+    destination: (_req, _file, cb) => cb(null, getSafeUploadDir()),
     filename: (_req, file, cb) => {
       const ext = path.extname(file.originalname).toLowerCase();
       cb(null, `${Date.now()}-${crypto.randomBytes(8).toString('hex')}${ext}`);
@@ -2935,7 +2939,7 @@ export function createAdminRouter(db: Database.Database): Router {
   });
 
   // --- SUPPORT REQUESTS, COMPLAINTS & HELP CENTRE FAQS (ADMIN ONLY) ---
-  const SUPPORT_ATTACH_DIR = path.resolve(process.cwd(), 'data', 'support-attachments');
+  const SUPPORT_ATTACH_DIR = getSupportAttachmentsDir();
   const COMPLAINT_CATEGORIES = new Set([
     'Incorrect Information',
     'Report Suspicious Advertisement',
@@ -4321,6 +4325,9 @@ export function createAdminRouter(db: Database.Database): Router {
       return res.status(400).json({error: 'Password must not match the user email address.'});
     }
     const safeRole: UserRole = STAFF_ACCOUNT_ROLES.includes(role) ? role : 'viewer';
+    if (isProtectedSuperAdminEmail(cleanEmail) && safeRole !== 'super_admin') {
+      return res.status(403).json({error: 'This email address is reserved for the Super Administrator role.'});
+    }
     if (safeRole === 'super_admin' && req.user?.role !== 'super_admin') {
       return res.status(403).json({error: 'Only a Super Administrator can create another Super Administrator account.'});
     }
@@ -4408,6 +4415,28 @@ export function createAdminRouter(db: Database.Database): Router {
             ? 1
             : 0
           : null;
+
+    // Protect primary configured Super Administrator email
+    if (target.role === 'super_admin' && isProtectedSuperAdminEmail(target.email)) {
+      if (role && role !== 'super_admin') {
+        return res.status(403).json({error: 'The primary Super Administrator account cannot be demoted.'});
+      }
+      if (nextIsActive === 0) {
+        return res.status(403).json({error: 'The primary Super Administrator account cannot be deactivated.'});
+      }
+    }
+
+    // Protect sole active super_admin
+    if (target.role === 'super_admin' && ((role && role !== 'super_admin') || nextIsActive === 0)) {
+      const otherSuperAdmins = (
+        db
+          .prepare("SELECT COUNT(*) AS cnt FROM users WHERE role = 'super_admin' AND is_active = 1 AND id != ?")
+          .get(id) as {cnt: number}
+      ).cnt;
+      if (otherSuperAdmins === 0) {
+        return res.status(400).json({error: 'Cannot demote or deactivate the sole active Super Administrator.'});
+      }
+    }
 
     // Protect sole active super_admin/admin
     if (isAdminRole(target.role) && ((role && !isAdminRole(role)) || nextIsActive === 0)) {
@@ -4566,7 +4595,7 @@ export function createAdminRouter(db: Database.Database): Router {
     const cleaned = String(rawUrl || '').trim();
     if (!cleaned.startsWith('/uploads/') && !cleaned.startsWith('/learning-materials/')) return 0;
     const baseDir = cleaned.startsWith('/uploads/')
-      ? path.resolve(process.cwd(), 'uploads')
+      ? getUploadsDir()
       : getLearningMaterialsDir();
     const resolved = path.resolve(baseDir, path.basename(cleaned));
     if (!resolved.startsWith(baseDir + path.sep)) return 0;

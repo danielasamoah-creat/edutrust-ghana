@@ -960,5 +960,106 @@ export interface SupportTicket {
   messages?: SupportTicketMessage[];
 }
 
+export interface StudentProfile {
+  education_level: string;
+  region: string;
+  target_exam: string;
+  current_school: string;
+  phone: string;
+  notify_admissions: boolean;
+  notify_scholarships: boolean;
+  notify_exams: boolean;
+  notify_counselling: boolean;
+  notify_learning: boolean;
+  updated_at: string;
+}
+
+export interface StudentProgressSummary {
+  viewedResourcesCount: number;
+  totalPublishedResources: number;
+  learningPercent: number;
+  savedResourcesCount: number;
+  savedOpportunitiesCount: number;
+  savedSchoolsCount: number;
+  savedCareersCount: number;
+  examCompletedTasksCount: number;
+  examPracticeAttemptedCount: number;
+  examPracticeCheckedCount: number;
+  examUpdatedAt: string;
+  careerAssessmentsCount: number;
+  counsellingBookingsCount: number;
+  checklistSchoolsCount: number;
+}
+
+export interface StudentMySpaceData {
+  account: {
+    id: number;
+    email: string;
+    full_name: string;
+    role: UserRole;
+    mfa_enabled: boolean;
+    created_at: string;
+  };
+  profile: StudentProfile;
+  progress: StudentProgressSummary;
+  savedSchools: Array<{
+    id: number;
+    name: string;
+    region: string;
+    district: string;
+    category: string;
+    directory_section: DirectorySection;
+    boarding_status: string;
+    saved_at: string;
+  }>;
+  savedLearningResources: Array<{
+    id: number;
+    title: string;
+    subject: string;
+    exam_type: string;
+    resource_type: string;
+    level_tag: string;
+    saved_at: string;
+  }>;
+  savedOpportunities: Array<{
+    id: number;
+    title: string;
+    provider: string;
+    opportunity_type: string;
+    deadline: string;
+    tracking_status: string;
+    saved_at: string;
+  }>;
+  savedCareers: Array<{
+    id: number;
+    title: string;
+    career_category: string;
+    saved_at: string;
+  }>;
+  recentLearningViews: Array<{
+    item_id: number;
+    title: string;
+    subtitle: string;
+    viewed_at: string;
+  }>;
+  recentBookings: Array<{
+    id: number;
+    booking_ref: string;
+    category: string;
+    counsellor_name: string;
+    appointment_date: string;
+    appointment_time: string;
+    mode: string;
+    status: string;
+    updated_at: string;
+  }>;
+  recentAssessments: Array<{
+    id: number;
+    education_level: string;
+    created_at: string;
+    top_recommendation: string;
+  }>;
+}
+
 
 

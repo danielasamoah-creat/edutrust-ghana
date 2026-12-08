@@ -8,6 +8,13 @@ backups/
 server.js
 .DS_Store
 *.log
+*.db
+*.db-wal
+*.db-shm
+*.sqlite
+*.sqlite3
+*.keystore
+*.jks
+*.p12
 .env*
 !.env.example
-

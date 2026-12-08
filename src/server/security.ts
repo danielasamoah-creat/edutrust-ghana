@@ -367,16 +367,33 @@ export function createAuthMiddleware(db: Database.Database) {
   };
 }
 
-const NATIVE_APP_ORIGINS = [
+export const DEFAULT_SUPER_ADMIN_EMAIL = 'ivythompsongyan@gmail.com';
+
+export function getProtectedSuperAdminEmail(): string {
+  const configured = (process.env.SUPER_ADMIN_EMAIL || '').trim().toLowerCase();
+  if (configured && /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(configured)) {
+    return configured;
+  }
+  return DEFAULT_SUPER_ADMIN_EMAIL;
+}
+
+export function isProtectedSuperAdminEmail(email: unknown): boolean {
+  if (typeof email !== 'string') return false;
+  return email.trim().toLowerCase() === getProtectedSuperAdminEmail();
+}
+
+const SECURE_NATIVE_APP_ORIGINS = [
   'capacitor://localhost',
   'ionic://localhost',
   'https://localhost',
-  'http://localhost',
 ] as const;
+
+const DEV_NATIVE_APP_ORIGINS = ['http://localhost'] as const;
 
 export function isNativeAppOriginsEnabled(): boolean {
   const raw = (process.env.ALLOW_NATIVE_APP_ORIGINS || '').trim().toLowerCase();
-  return raw === 'true' || raw === '1';
+  if (raw === 'false' || raw === '0') return false;
+  return true;
 }
 
 export function normalizeOrigin(raw: unknown): string | null {
@@ -407,6 +424,7 @@ export function normalizeOrigin(raw: unknown): string | null {
 
 export function getAllowedOrigins(): Set<string> {
   const origins = new Set<string>();
+  const isProd = process.env.NODE_ENV === 'production';
   const candidates = [process.env.APP_URL, ...(process.env.CORS_ORIGIN || '').split(',')];
   for (const item of candidates) {
     const normalized = normalizeOrigin(item);
@@ -415,8 +433,14 @@ export function getAllowedOrigins(): Set<string> {
     }
   }
   if (isNativeAppOriginsEnabled()) {
-    for (const nativeOrigin of NATIVE_APP_ORIGINS) {
+    for (const nativeOrigin of SECURE_NATIVE_APP_ORIGINS) {
       origins.add(nativeOrigin);
+    }
+    const rawNative = (process.env.ALLOW_NATIVE_APP_ORIGINS || '').trim().toLowerCase();
+    if (!isProd || rawNative === 'true' || rawNative === '1') {
+      for (const devOrigin of DEV_NATIVE_APP_ORIGINS) {
+        origins.add(devOrigin);
+      }
     }
   }
   return origins;
@@ -440,7 +464,8 @@ export function getFrameAncestors(): string[] {
 export function getEnvironmentDiagnostics() {
   getSessionSecret();
   const isProd = process.env.NODE_ENV === 'production';
-  const port = Number(process.env.APP_PORT || 3000);
+  const rawPort = isProd ? process.env.APP_PORT || process.env.PORT || 3000 : process.env.APP_PORT || 3000;
+  const port = Number(rawPort);
   const allowedOrigins = getAllowedOrigins();
   const frameAncestors = getFrameAncestors();
   const warnings: string[] = [];
@@ -469,6 +494,7 @@ export function getEnvironmentDiagnostics() {
     isProd,
     appPort: Number.isInteger(port) && port > 0 ? port : 3000,
     dbPath: process.env.DB_PATH || './data/shs-guide.db',
+    uploadsDir: process.env.UPLOADS_DIR?.trim() || './uploads',
     sessionSecretSource: cachedSecretSource,
     allowedOrigins: Array.from(allowedOrigins),
     nativeAppOriginsEnabled: isNativeAppOriginsEnabled(),
@@ -490,6 +516,8 @@ export function createCsrfOriginMiddleware() {
     const host = (req.get('x-forwarded-host') || req.get('host') || '').toLowerCase();
     const allowedOrigins = getAllowedOrigins();
 
+    const isProd = process.env.NODE_ENV === 'production';
+
     const checkUrlOrigin = (raw: string): boolean => {
       const normalized = normalizeOrigin(raw);
       if (!normalized) return false;
@@ -500,6 +528,9 @@ export function createCsrfOriginMiddleware() {
           return true;
         }
         if (allowedOrigins.has(normalized)) return true;
+        if (!isProd && (parsed.hostname === 'localhost' || parsed.hostname === '127.0.0.1')) {
+          return true;
+        }
         return false;
       } catch {
         return false;

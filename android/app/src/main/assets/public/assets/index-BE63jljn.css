@@ -1898,6 +1898,10 @@
     background-color: #f8fafc;
   }
 
+  .bg-\[\#FEF9E7\] {
+    background-color: #fef9e7;
+  }
+
   .bg-\[\#FFFBEB\] {
     background-color: #fffbeb;
   }
@@ -2411,6 +2415,10 @@
 
   .pr-4 {
     padding-right: calc(var(--spacing) * 4);
+  }
+
+  .pr-10 {
+    padding-right: calc(var(--spacing) * 10);
   }
 
   .pr-20 {
@@ -3387,6 +3395,10 @@
 
     .hover\:text-red-800:hover {
       color: var(--color-red-800);
+    }
+
+    .hover\:text-slate-600:hover {
+      color: var(--color-slate-600);
     }
 
     .hover\:text-white:hover {
