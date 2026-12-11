@@ -1,4 +1,4 @@
-import React, {useEffect, useState} from 'react';
+import React, {Suspense, useEffect, useState} from 'react';
 import {
   BookOpen,
   Briefcase,
@@ -9,9 +9,14 @@ import {
   type LucideIcon,
 } from 'lucide-react';
 import type {Programme, School, Subject, SubjectCombination} from '../types';
-import {LearningModule} from './LearningModule';
-import {ToolsModule} from './ToolsModule';
 import {AdBanner} from './AdBanner';
+
+const LearningModule = React.lazy(() =>
+  import('./LearningModule').then((m) => ({default: m.LearningModule}))
+);
+const ToolsModule = React.lazy(() =>
+  import('./ToolsModule').then((m) => ({default: m.ToolsModule}))
+);
 
 export type StudentGuidanceTab =
   | 'programmes'
@@ -92,21 +97,29 @@ export const StudentGuidanceModule: React.FC<StudentGuidanceModuleProps> = ({
         </div>
       </div>
 
-      {!isToolTab ? (
-        <LearningModule
-          initialTab={activeTab as 'programmes' | 'stem' | 'tvet' | 'careers'}
-          programmes={programmes}
-          onNavigateSection={onNavigateSection}
-        />
-      ) : (
-        <ToolsModule
-          initialToolTab={activeTab as 'selection' | 'combinations'}
-          schools={schools}
-          programmes={programmes}
-          subjects={subjects}
-          combinations={combinations}
-        />
-      )}
+      <Suspense
+        fallback={
+          <div className="rounded-xl border border-[#E0E0E1] bg-white p-8 text-center text-sm text-[#424248]">
+            Loading guidance tools...
+          </div>
+        }
+      >
+        {!isToolTab ? (
+          <LearningModule
+            initialTab={activeTab as 'programmes' | 'stem' | 'tvet' | 'careers'}
+            programmes={programmes}
+            onNavigateSection={onNavigateSection}
+          />
+        ) : (
+          <ToolsModule
+            initialToolTab={activeTab as 'selection' | 'combinations'}
+            schools={schools}
+            programmes={programmes}
+            subjects={subjects}
+            combinations={combinations}
+          />
+        )}
+      </Suspense>
       {isToolTab && <AdBanner placement="Career Guidance" onNavigateSection={onNavigateSection} />}
     </div>
   );

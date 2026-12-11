@@ -40,7 +40,6 @@ import {
   Wrench,
   X,
 } from 'lucide-react';
-import {jsPDF} from 'jspdf';
 import type {
   AuthUser,
   ExamPracticeQuestion,
@@ -953,7 +952,8 @@ export const ResultsCheckerModule: React.FC<ResultsCheckerModuleProps> = ({
     syncExamProgress(completedTasks, {}, {});
   };
 
-  const downloadStudyPlanPdf = () => {
+  const downloadStudyPlanPdf = async () => {
+    const {jsPDF} = await import('jspdf');
     const doc = new jsPDF({unit: 'pt', format: 'a4'});
     const margin = 40;
     const maxWidth = 515;

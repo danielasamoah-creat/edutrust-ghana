@@ -83,6 +83,7 @@ export function initSchema(db: Database.Database): void {
       is_active INTEGER NOT NULL DEFAULT 1,
       mfa_enabled INTEGER NOT NULL DEFAULT 0,
       mfa_secret TEXT,
+      mfa_pending_secret TEXT,
       reset_token_hash TEXT,
       reset_expires_at TEXT,
       reset_attempts INTEGER NOT NULL DEFAULT 0,
@@ -443,7 +444,7 @@ export function initSchema(db: Database.Database): void {
       reference TEXT NOT NULL UNIQUE,
       amount_ghs REAL NOT NULL,
       currency TEXT NOT NULL DEFAULT 'GHS',
-      status TEXT NOT NULL CHECK (status IN ('Pending', 'Verified', 'Recorded', 'Failed')) DEFAULT 'Recorded',
+      status TEXT NOT NULL CHECK (status IN ('Pending', 'Verified', 'Recorded', 'Failed', 'Cancelled', 'Refunded')) DEFAULT 'Recorded',
       notes TEXT NOT NULL DEFAULT '',
       recorded_by INTEGER REFERENCES users(id) ON DELETE SET NULL,
       webhook_payload_hash TEXT,
@@ -540,6 +541,12 @@ export function initSchema(db: Database.Database): void {
       guardian_consent_given INTEGER NOT NULL DEFAULT 0,
       guardian_name TEXT NOT NULL DEFAULT '',
       guardian_phone TEXT NOT NULL DEFAULT '',
+      guardian_verified INTEGER NOT NULL DEFAULT 0,
+      guardian_verified_by INTEGER REFERENCES users(id) ON DELETE SET NULL,
+      guardian_verified_at TEXT NOT NULL DEFAULT '',
+      safeguarding_flag INTEGER NOT NULL DEFAULT 0,
+      safeguarding_notes TEXT NOT NULL DEFAULT '',
+      safeguarding_escalated_at TEXT NOT NULL DEFAULT '',
       contact_phone TEXT NOT NULL,
       contact_email TEXT NOT NULL DEFAULT '',
       topic_summary TEXT NOT NULL DEFAULT '',
@@ -698,11 +705,55 @@ export function initSchema(db: Database.Database): void {
       target_exam TEXT NOT NULL DEFAULT 'WASSCE',
       current_school TEXT NOT NULL DEFAULT '',
       phone TEXT NOT NULL DEFAULT '',
+      age_bracket TEXT NOT NULL DEFAULT 'unspecified',
+      is_minor INTEGER NOT NULL DEFAULT 0,
+      guardian_name TEXT NOT NULL DEFAULT '',
+      guardian_contact TEXT NOT NULL DEFAULT '',
+      guardian_relationship TEXT NOT NULL DEFAULT '',
+      guardian_consent_at TEXT NOT NULL DEFAULT '',
+      privacy_consent_version TEXT NOT NULL DEFAULT '',
+      privacy_consented_at TEXT NOT NULL DEFAULT '',
       notify_admissions INTEGER NOT NULL DEFAULT 1,
       notify_scholarships INTEGER NOT NULL DEFAULT 1,
       notify_exams INTEGER NOT NULL DEFAULT 1,
       notify_counselling INTEGER NOT NULL DEFAULT 1,
       notify_learning INTEGER NOT NULL DEFAULT 1,
+      updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+    );
+
+    CREATE TABLE IF NOT EXISTS privacy_consents (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      user_id INTEGER REFERENCES users(id) ON DELETE SET NULL,
+      subject_email TEXT NOT NULL DEFAULT '',
+      consent_type TEXT NOT NULL,
+      policy_version TEXT NOT NULL,
+      granted INTEGER NOT NULL DEFAULT 1,
+      is_minor INTEGER NOT NULL DEFAULT 0,
+      guardian_name TEXT NOT NULL DEFAULT '',
+      guardian_contact TEXT NOT NULL DEFAULT '',
+      context TEXT NOT NULL DEFAULT '',
+      ip_address TEXT NOT NULL DEFAULT '',
+      created_at TEXT NOT NULL DEFAULT (datetime('now'))
+    );
+
+    CREATE TABLE IF NOT EXISTS privacy_requests (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      request_code TEXT NOT NULL UNIQUE,
+      user_id INTEGER REFERENCES users(id) ON DELETE SET NULL,
+      requester_name TEXT NOT NULL,
+      requester_email TEXT NOT NULL,
+      requester_phone TEXT NOT NULL DEFAULT '',
+      request_type TEXT NOT NULL CHECK (request_type IN ('Access / Export', 'Rectification', 'Erasure / Deletion', 'Consent Withdrawal', 'Objection / Restriction')),
+      details TEXT NOT NULL,
+      is_minor_subject INTEGER NOT NULL DEFAULT 0,
+      guardian_name TEXT NOT NULL DEFAULT '',
+      guardian_contact TEXT NOT NULL DEFAULT '',
+      status TEXT NOT NULL CHECK (status IN ('Received', 'In Review', 'Completed', 'Declined')) DEFAULT 'Received',
+      due_date TEXT NOT NULL DEFAULT '',
+      handled_by INTEGER REFERENCES users(id) ON DELETE SET NULL,
+      resolution_notes TEXT NOT NULL DEFAULT '',
+      completed_at TEXT NOT NULL DEFAULT '',
+      created_at TEXT NOT NULL DEFAULT (datetime('now')),
       updated_at TEXT NOT NULL DEFAULT (datetime('now'))
     );
 
@@ -799,6 +850,10 @@ export function initSchema(db: Database.Database): void {
     CREATE INDEX IF NOT EXISTS idx_student_opp_tracking_user ON student_opportunity_tracking(user_id, status, updated_at DESC);
     CREATE INDEX IF NOT EXISTS idx_announcements_pub ON platform_announcements(is_published, published_at DESC);
     CREATE INDEX IF NOT EXISTS idx_bookings_counsellor_status ON counselling_bookings(counsellor_id, status);
+    CREATE INDEX IF NOT EXISTS idx_privacy_consents_user ON privacy_consents(user_id, created_at DESC);
+    CREATE INDEX IF NOT EXISTS idx_privacy_consents_email ON privacy_consents(subject_email);
+    CREATE INDEX IF NOT EXISTS idx_privacy_requests_status ON privacy_requests(status, created_at DESC);
+    CREATE INDEX IF NOT EXISTS idx_privacy_requests_user ON privacy_requests(user_id);
     CREATE UNIQUE INDEX IF NOT EXISTS idx_active_booking_slot
       ON counselling_bookings(counsellor_id, appointment_date, appointment_time)
       WHERE counsellor_id IS NOT NULL AND status NOT IN ('Cancelled', 'Declined');
@@ -3085,6 +3140,198 @@ export function migrateSchema(db: Database.Database): void {
         `);
       },
     },
+    {
+      version: 26,
+      name: 'security_remediation_phase1_v26',
+      run: () => {
+        const userCols = getColumnNames(db, 'users');
+        if (!userCols.has('mfa_pending_secret')) {
+          db.exec('ALTER TABLE users ADD COLUMN mfa_pending_secret TEXT;');
+        }
+
+        // Safely archive synthetic demonstration ads so test campaigns never appear live publicly
+        db.exec(`
+          UPDATE advertisements
+          SET is_archived = 1,
+              archived_at = CASE WHEN trim(archived_at) = '' THEN datetime('now') ELSE archived_at END
+          WHERE is_test_data = 1 AND is_archived = 0;
+        `);
+
+        // Lock initial bootstrap flag on pre-existing installations that already have an admin account
+        const adminRow = db
+          .prepare("SELECT COUNT(*) AS cnt FROM users WHERE role IN ('super_admin', 'admin')")
+          .get() as {cnt: number};
+        if (adminRow.cnt > 0) {
+          db.prepare("INSERT OR IGNORE INTO app_settings (key, value) VALUES ('initial_admin_bootstrapped', '1')").run();
+        }
+      },
+    },
+    {
+      version: 27,
+      name: 'privacy_safeguarding_phase2_v27',
+      run: () => {
+        const spCols = getColumnNames(db, 'student_profiles');
+        if (!spCols.has('age_bracket')) {
+          db.exec("ALTER TABLE student_profiles ADD COLUMN age_bracket TEXT NOT NULL DEFAULT 'unspecified';");
+        }
+        if (!spCols.has('is_minor')) {
+          db.exec('ALTER TABLE student_profiles ADD COLUMN is_minor INTEGER NOT NULL DEFAULT 0;');
+        }
+        if (!spCols.has('guardian_name')) {
+          db.exec("ALTER TABLE student_profiles ADD COLUMN guardian_name TEXT NOT NULL DEFAULT '';");
+        }
+        if (!spCols.has('guardian_contact')) {
+          db.exec("ALTER TABLE student_profiles ADD COLUMN guardian_contact TEXT NOT NULL DEFAULT '';");
+        }
+        if (!spCols.has('guardian_relationship')) {
+          db.exec("ALTER TABLE student_profiles ADD COLUMN guardian_relationship TEXT NOT NULL DEFAULT '';");
+        }
+        if (!spCols.has('guardian_consent_at')) {
+          db.exec("ALTER TABLE student_profiles ADD COLUMN guardian_consent_at TEXT NOT NULL DEFAULT '';");
+        }
+        if (!spCols.has('privacy_consent_version')) {
+          db.exec("ALTER TABLE student_profiles ADD COLUMN privacy_consent_version TEXT NOT NULL DEFAULT '';");
+        }
+        if (!spCols.has('privacy_consented_at')) {
+          db.exec("ALTER TABLE student_profiles ADD COLUMN privacy_consented_at TEXT NOT NULL DEFAULT '';");
+        }
+
+        const cbCols = getColumnNames(db, 'counselling_bookings');
+        if (!cbCols.has('guardian_verified')) {
+          db.exec('ALTER TABLE counselling_bookings ADD COLUMN guardian_verified INTEGER NOT NULL DEFAULT 0;');
+        }
+        if (!cbCols.has('guardian_verified_by')) {
+          db.exec('ALTER TABLE counselling_bookings ADD COLUMN guardian_verified_by INTEGER REFERENCES users(id) ON DELETE SET NULL;');
+        }
+        if (!cbCols.has('guardian_verified_at')) {
+          db.exec("ALTER TABLE counselling_bookings ADD COLUMN guardian_verified_at TEXT NOT NULL DEFAULT '';");
+        }
+        if (!cbCols.has('safeguarding_flag')) {
+          db.exec('ALTER TABLE counselling_bookings ADD COLUMN safeguarding_flag INTEGER NOT NULL DEFAULT 0;');
+        }
+        if (!cbCols.has('safeguarding_notes')) {
+          db.exec("ALTER TABLE counselling_bookings ADD COLUMN safeguarding_notes TEXT NOT NULL DEFAULT '';");
+        }
+        if (!cbCols.has('safeguarding_escalated_at')) {
+          db.exec("ALTER TABLE counselling_bookings ADD COLUMN safeguarding_escalated_at TEXT NOT NULL DEFAULT '';");
+        }
+
+        db.exec(`
+          CREATE TABLE IF NOT EXISTS privacy_consents (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            user_id INTEGER REFERENCES users(id) ON DELETE SET NULL,
+            subject_email TEXT NOT NULL DEFAULT '',
+            consent_type TEXT NOT NULL,
+            policy_version TEXT NOT NULL,
+            granted INTEGER NOT NULL DEFAULT 1,
+            is_minor INTEGER NOT NULL DEFAULT 0,
+            guardian_name TEXT NOT NULL DEFAULT '',
+            guardian_contact TEXT NOT NULL DEFAULT '',
+            context TEXT NOT NULL DEFAULT '',
+            ip_address TEXT NOT NULL DEFAULT '',
+            created_at TEXT NOT NULL DEFAULT (datetime('now'))
+          );
+
+          CREATE TABLE IF NOT EXISTS privacy_requests (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            request_code TEXT NOT NULL UNIQUE,
+            user_id INTEGER REFERENCES users(id) ON DELETE SET NULL,
+            requester_name TEXT NOT NULL,
+            requester_email TEXT NOT NULL,
+            requester_phone TEXT NOT NULL DEFAULT '',
+            request_type TEXT NOT NULL CHECK (request_type IN ('Access / Export', 'Rectification', 'Erasure / Deletion', 'Consent Withdrawal', 'Objection / Restriction')),
+            details TEXT NOT NULL,
+            is_minor_subject INTEGER NOT NULL DEFAULT 0,
+            guardian_name TEXT NOT NULL DEFAULT '',
+            guardian_contact TEXT NOT NULL DEFAULT '',
+            status TEXT NOT NULL CHECK (status IN ('Received', 'In Review', 'Completed', 'Declined')) DEFAULT 'Received',
+            due_date TEXT NOT NULL DEFAULT '',
+            handled_by INTEGER REFERENCES users(id) ON DELETE SET NULL,
+            resolution_notes TEXT NOT NULL DEFAULT '',
+            completed_at TEXT NOT NULL DEFAULT '',
+            created_at TEXT NOT NULL DEFAULT (datetime('now')),
+            updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+          );
+
+          CREATE INDEX IF NOT EXISTS idx_privacy_consents_user ON privacy_consents(user_id, created_at DESC);
+          CREATE INDEX IF NOT EXISTS idx_privacy_consents_email ON privacy_consents(subject_email);
+          CREATE INDEX IF NOT EXISTS idx_privacy_requests_status ON privacy_requests(status, created_at DESC);
+          CREATE INDEX IF NOT EXISTS idx_privacy_requests_user ON privacy_requests(user_id);
+        `);
+      },
+    },
+    {
+      version: 28,
+      name: 'phase2_5_safeguarding_privacy_hardening_v28',
+      run: () => {
+        const cbCols = getColumnNames(db, 'counselling_bookings');
+        if (!cbCols.has('guardian_verification_method')) {
+          db.exec("ALTER TABLE counselling_bookings ADD COLUMN guardian_verification_method TEXT NOT NULL DEFAULT '';");
+        }
+        if (!cbCols.has('guardian_verification_notes')) {
+          db.exec("ALTER TABLE counselling_bookings ADD COLUMN guardian_verification_notes TEXT NOT NULL DEFAULT '';");
+        }
+        db.exec(
+          "UPDATE counselling_bookings SET guardian_verification_method = 'Legacy Verified Flag' WHERE guardian_verified = 1 AND guardian_verification_method = '';"
+        );
+
+        const prCols = getColumnNames(db, 'privacy_requests');
+        if (!prCols.has('identity_verified')) {
+          db.exec('ALTER TABLE privacy_requests ADD COLUMN identity_verified INTEGER NOT NULL DEFAULT 0;');
+        }
+        if (!prCols.has('verification_method')) {
+          db.exec("ALTER TABLE privacy_requests ADD COLUMN verification_method TEXT NOT NULL DEFAULT '';");
+        }
+        db.exec(
+          "UPDATE privacy_requests SET identity_verified = 1, verification_method = 'Authenticated Session' WHERE user_id IS NOT NULL AND identity_verified = 0;"
+        );
+      },
+    },
+    {
+      version: 29,
+      name: 'payment_webhook_lifecycle_v29',
+      disableForeignKeys: true,
+      run: () => {
+        const payRow = db
+          .prepare("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'ad_payments'")
+          .get() as {sql?: string} | undefined;
+        const sqlText = String(payRow?.sql || '');
+        if (!sqlText.includes("'Refunded'") || !sqlText.includes("'Cancelled'")) {
+          db.exec(`
+            CREATE TABLE ad_payments_v29 (
+              id INTEGER PRIMARY KEY AUTOINCREMENT,
+              advertisement_id INTEGER NOT NULL REFERENCES advertisements(id) ON DELETE RESTRICT,
+              provider TEXT NOT NULL CHECK (provider IN ('Manual', 'Paystack', 'Flutterwave', 'Hubtel')),
+              reference TEXT NOT NULL UNIQUE,
+              amount_ghs REAL NOT NULL,
+              currency TEXT NOT NULL DEFAULT 'GHS',
+              status TEXT NOT NULL CHECK (status IN ('Pending', 'Verified', 'Recorded', 'Failed', 'Cancelled', 'Refunded')) DEFAULT 'Recorded',
+              notes TEXT NOT NULL DEFAULT '',
+              recorded_by INTEGER REFERENCES users(id) ON DELETE SET NULL,
+              webhook_payload_hash TEXT,
+              verified_at TEXT,
+              is_test_data INTEGER NOT NULL DEFAULT 0,
+              paid_at TEXT NOT NULL DEFAULT (datetime('now'))
+            );
+
+            INSERT INTO ad_payments_v29 (
+              id, advertisement_id, provider, reference, amount_ghs, currency, status,
+              notes, recorded_by, webhook_payload_hash, verified_at, is_test_data, paid_at
+            )
+            SELECT
+              id, advertisement_id, provider, reference, amount_ghs, currency, status,
+              notes, recorded_by, webhook_payload_hash, verified_at, is_test_data, paid_at
+            FROM ad_payments;
+
+            DROP TABLE ad_payments;
+            ALTER TABLE ad_payments_v29 RENAME TO ad_payments;
+
+            CREATE INDEX IF NOT EXISTS idx_ad_payments_ad_status
+              ON ad_payments(advertisement_id, status, is_test_data);
+          `);
+        }
+      },
+    },
   ];
 
   const appliedRows = db.prepare('SELECT version FROM schema_migrations').all() as Array<{version: number}>;
@@ -3114,4 +3361,146 @@ export function migrateSchema(db: Database.Database): void {
       }
     }
   }
+}
+
+export const DEFAULT_RETENTION_POLICY = {
+  expiredSessionsDays: 0,
+  expiredResetTokensDays: 0,
+  guestChecklistDays: 90,
+  adEventVisitorHashDays: 90,
+  resolvedSupportScrubDays: 365,
+} as const;
+
+export interface RetentionCleanupReport {
+  dryRun: boolean;
+  ranAt: string;
+  policy: typeof DEFAULT_RETENTION_POLICY;
+  counts: {
+    expiredSessions: number;
+    expiredResetTokens: number;
+    staleGuestChecklists: number;
+    scrubbedAdVisitorHashes: number;
+    anonymizedClosedSupport: number;
+  };
+}
+
+export function runDataRetentionCleanup(
+  db: Database.Database,
+  options: {dryRun?: boolean; startupOnly?: boolean} = {}
+): RetentionCleanupReport {
+  const dryRun = Boolean(options.dryRun);
+  const startupOnly = Boolean(options.startupOnly);
+
+  const expiredSessions = Number(
+    (
+      db
+        .prepare("SELECT COUNT(*) AS cnt FROM sessions WHERE datetime(expires_at) <= datetime('now')")
+        .get() as {cnt: number}
+    )?.cnt || 0
+  );
+
+  const expiredResetTokens = Number(
+    (
+      db
+        .prepare(
+          "SELECT COUNT(*) AS cnt FROM users WHERE reset_token_hash IS NOT NULL AND (reset_expires_at IS NULL OR datetime(reset_expires_at) <= datetime('now'))"
+        )
+        .get() as {cnt: number}
+    )?.cnt || 0
+  );
+
+  const staleGuestChecklists = startupOnly
+    ? 0
+    : Number(
+        (
+          db
+            .prepare(
+              `SELECT COUNT(*) AS cnt FROM checklist_progress
+               WHERE user_id IS NULL AND datetime(updated_at) < datetime('now', '-${DEFAULT_RETENTION_POLICY.guestChecklistDays} days')`
+            )
+            .get() as {cnt: number}
+        )?.cnt || 0
+      );
+
+  const scrubbedAdVisitorHashes = startupOnly
+    ? 0
+    : Number(
+        (
+          db
+            .prepare(
+              `SELECT COUNT(*) AS cnt FROM ad_events
+               WHERE visitor_hash != '' AND visitor_hash != 'scrubbed'
+                 AND datetime(created_at) < datetime('now', '-${DEFAULT_RETENTION_POLICY.adEventVisitorHashDays} days')`
+            )
+            .get() as {cnt: number}
+        )?.cnt || 0
+      );
+
+  const anonymizedClosedSupport = startupOnly
+    ? 0
+    : Number(
+        (
+          db
+            .prepare(
+              `SELECT COUNT(*) AS cnt FROM support_requests
+               WHERE status IN ('Resolved', 'Closed')
+                 AND category NOT IN ('Complaint / Safeguarding', 'Privacy & Data Request')
+                 AND sender_name != 'Archived Submitter'
+                 AND datetime(updated_at) < datetime('now', '-${DEFAULT_RETENTION_POLICY.resolvedSupportScrubDays} days')`
+            )
+            .get() as {cnt: number}
+        )?.cnt || 0
+      );
+
+  if (!dryRun) {
+    const tx = db.transaction(() => {
+      if (expiredSessions > 0) {
+        db.prepare("DELETE FROM sessions WHERE datetime(expires_at) <= datetime('now')").run();
+      }
+      if (expiredResetTokens > 0) {
+        db.prepare(
+          "UPDATE users SET reset_token_hash = NULL, reset_expires_at = NULL, reset_attempts = 0 WHERE reset_token_hash IS NOT NULL AND (reset_expires_at IS NULL OR datetime(reset_expires_at) <= datetime('now'))"
+        ).run();
+      }
+      if (!startupOnly) {
+        if (staleGuestChecklists > 0) {
+          db.prepare(
+            `DELETE FROM checklist_progress
+             WHERE user_id IS NULL AND datetime(updated_at) < datetime('now', '-${DEFAULT_RETENTION_POLICY.guestChecklistDays} days')`
+          ).run();
+        }
+        if (scrubbedAdVisitorHashes > 0) {
+          db.prepare(
+            `UPDATE ad_events SET visitor_hash = 'scrubbed'
+             WHERE visitor_hash != '' AND visitor_hash != 'scrubbed'
+               AND datetime(created_at) < datetime('now', '-${DEFAULT_RETENTION_POLICY.adEventVisitorHashDays} days')`
+          ).run();
+        }
+        if (anonymizedClosedSupport > 0) {
+          db.prepare(
+            `UPDATE support_requests
+             SET sender_phone = '', sender_name = 'Archived Submitter', sender_email = 'archived@redacted.local'
+             WHERE status IN ('Resolved', 'Closed')
+               AND category NOT IN ('Complaint / Safeguarding', 'Privacy & Data Request')
+               AND sender_name != 'Archived Submitter'
+               AND datetime(updated_at) < datetime('now', '-${DEFAULT_RETENTION_POLICY.resolvedSupportScrubDays} days')`
+          ).run();
+        }
+      }
+    });
+    tx();
+  }
+
+  return {
+    dryRun,
+    ranAt: new Date().toISOString(),
+    policy: DEFAULT_RETENTION_POLICY,
+    counts: {
+      expiredSessions,
+      expiredResetTokens,
+      staleGuestChecklists,
+      scrubbedAdVisitorHashes,
+      anonymizedClosedSupport,
+    },
+  };
 }

@@ -34,12 +34,19 @@ export const AuthModal: React.FC<AuthModalProps> = ({
   const [email, setEmail] = useState('');
   const [fullName, setFullName] = useState('');
   const [educationLevel, setEducationLevel] = useState<string>('SHS Student');
+  const [ageBracket, setAgeBracket] = useState<'18_plus' | 'under_18' | ''>('');
+  const [guardianConsentGiven, setGuardianConsentGiven] = useState(false);
+  const [guardianName, setGuardianName] = useState('');
+  const [guardianContact, setGuardianContact] = useState('');
+  const [guardianRelationship, setGuardianRelationship] = useState('Parent / Legal Guardian');
+  const [privacyConsentAccepted, setPrivacyConsentAccepted] = useState(false);
   const [password, setPassword] = useState('');
   const [confirmPassword, setConfirmPassword] = useState('');
   const [showPassword, setShowPassword] = useState(false);
   const [mfaCode, setMfaCode] = useState('');
   const [mfaRequired, setMfaRequired] = useState(false);
   const [resetCode, setResetCode] = useState('');
+  const [bootstrapToken, setBootstrapToken] = useState('');
   const [error, setError] = useState('');
   const [info, setInfo] = useState('');
   const [busy, setBusy] = useState(false);
@@ -59,6 +66,7 @@ export const AuthModal: React.FC<AuthModalProps> = ({
     setMfaCode('');
     setShowPassword(false);
     setConfirmPassword('');
+    setBootstrapToken('');
     if (nextMode === 'resetRequest' || nextMode === 'resetConfirm') {
       setPassword('');
     }
@@ -90,6 +98,10 @@ export const AuthModal: React.FC<AuthModalProps> = ({
       setError('Passwords do not match.');
       return;
     }
+    if (!bootstrapToken.trim()) {
+      setError('Server Bootstrap Installation Token is required.');
+      return;
+    }
     if (nativeApiIssue) {
       setError(nativeApiIssue);
       return;
@@ -99,7 +111,12 @@ export const AuthModal: React.FC<AuthModalProps> = ({
       const res = await authFetch('/api/auth/bootstrap-admin', {
         method: 'POST',
         headers: {'Content-Type': 'application/json'},
-        body: JSON.stringify({email: cleanEmail, full_name: fullName.trim(), password}),
+        body: JSON.stringify({
+          bootstrapToken: bootstrapToken.trim(),
+          email: cleanEmail,
+          full_name: fullName.trim(),
+          password,
+        }),
       });
       const parsed = await parseApiJson<{error?: string; sessionToken?: string; user?: AuthUser}>(res);
       if (!parsed.ok || !parsed.data) {
@@ -145,6 +162,26 @@ export const AuthModal: React.FC<AuthModalProps> = ({
       setError('Passwords do not match.');
       return;
     }
+    if (!ageBracket) {
+      setError('Please declare your age bracket (18 or older, or Under 18 with parent/guardian consent).');
+      return;
+    }
+    if (ageBracket === 'under_18') {
+      const cleanGContact = guardianContact.trim();
+      const contactOk = cleanGContact.includes('@')
+        ? EMAIL_PATTERN.test(cleanGContact)
+        : cleanGContact.replace(/[^0-9]/g, '').length >= 7;
+      if (guardianName.trim().length < 2 || !contactOk || !guardianConsentGiven) {
+        setError(
+          'Learners under 18 require Parent/Guardian full name, a valid telephone number or email, and guardian consent confirmation.'
+        );
+        return;
+      }
+    }
+    if (!privacyConsentAccepted) {
+      setError('Please accept the EduTrust Ghana Privacy Policy and Data Protection Notice to continue.');
+      return;
+    }
     if (nativeApiIssue) {
       setError(nativeApiIssue);
       return;
@@ -159,6 +196,16 @@ export const AuthModal: React.FC<AuthModalProps> = ({
           email: cleanEmail,
           password,
           education_level: educationLevel,
+          ageBracket,
+          privacyConsentAccepted,
+          ...(ageBracket === 'under_18'
+            ? {
+                guardianConsentGiven,
+                guardianName: guardianName.trim(),
+                guardianContact: guardianContact.trim(),
+                guardianRelationship: guardianRelationship.trim() || 'Parent/Guardian',
+              }
+            : {}),
         }),
       });
       const parsed = await parseApiJson<{error?: string; sessionToken?: string; user?: AuthUser}>(res);
@@ -420,8 +467,20 @@ export const AuthModal: React.FC<AuthModalProps> = ({
           {mode === 'bootstrap' && (
             <form onSubmit={handleBootstrap} className="space-y-4">
               <p className="rounded-lg border border-[#E0E0E1] bg-[#F2F2F2] p-3 text-xs leading-relaxed text-[#424248]">
-                No administrator account exists yet on this server. Create the initial Super Administrator credentials securely (minimum 10 characters). Once created, this setup screen locks automatically.
+                No administrator account exists yet on this server. Enter the server-side Bootstrap Installation Token and create the initial Super Administrator credentials securely (minimum 10 characters). Once created, this setup screen locks automatically.
               </p>
+              <div>
+                <label className="block text-xs font-medium text-[#151515]">Bootstrap Installation Token</label>
+                <input
+                  required
+                  type="password"
+                  autoComplete="off"
+                  value={bootstrapToken}
+                  onChange={(e) => setBootstrapToken(e.target.value)}
+                  placeholder="Enter BOOTSTRAP_ADMIN_TOKEN configured on the server"
+                  className="mt-1 w-full rounded-lg border border-[#E0E0E1] bg-white px-3 py-2 font-mono text-xs text-[#151515] focus:border-[#2B40B6] focus:outline-none focus:ring-2 focus:ring-[#2B40B6]/20"
+                />
+              </div>
               <div>
                 <label className="block text-xs font-medium text-[#151515]">Administrator Full Name</label>
                 <input
@@ -667,6 +726,91 @@ export const AuthModal: React.FC<AuthModalProps> = ({
                   className="mt-1 w-full rounded-lg border border-[#E0E0E1] bg-white px-3 py-2 text-sm text-[#151515] focus:border-[#2B40B6] focus:outline-none focus:ring-2 focus:ring-[#2B40B6]/20"
                 />
               </div>
+
+              <div className="rounded-lg border border-[#E0E0E1] bg-[#F5F7FB] p-3 space-y-2.5">
+                <div className="text-xs font-semibold text-[#0B0B60]">
+                  Age Declaration &amp; Safeguarding (Ghana Data Protection Act 843)
+                </div>
+                <div className="grid grid-cols-1 gap-2 sm:grid-cols-2 text-xs">
+                  <label className="flex items-center gap-2 rounded-md border border-[#E0E0E1] bg-white px-2.5 py-2 cursor-pointer">
+                    <input
+                      type="radio"
+                      name="ageBracket"
+                      checked={ageBracket === '18_plus'}
+                      onChange={() => setAgeBracket('18_plus')}
+                    />
+                    <span className="font-medium text-[#151515]">I am 18 years or older</span>
+                  </label>
+                  <label className="flex items-center gap-2 rounded-md border border-[#E0E0E1] bg-white px-2.5 py-2 cursor-pointer">
+                    <input
+                      type="radio"
+                      name="ageBracket"
+                      checked={ageBracket === 'under_18'}
+                      onChange={() => setAgeBracket('under_18')}
+                    />
+                    <span className="font-medium text-[#151515]">I am under 18 years old</span>
+                  </label>
+                </div>
+
+                {ageBracket === 'under_18' && (
+                  <div className="space-y-2 rounded-lg border border-amber-300 bg-amber-50 p-3 text-xs">
+                    <p className="font-semibold text-amber-950">
+                      Parent / Legal Guardian Consent Required (Under 18)
+                    </p>
+                    <input
+                      required
+                      type="text"
+                      value={guardianName}
+                      onChange={(e) => setGuardianName(e.target.value)}
+                      placeholder="Parent / Guardian Full Name *"
+                      className="w-full rounded-lg border border-amber-300 bg-white px-3 py-1.5 text-xs text-[#151515] focus:border-[#2B40B6] focus:outline-none"
+                    />
+                    <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+                      <input
+                        required
+                        type="text"
+                        value={guardianContact}
+                        onChange={(e) => setGuardianContact(e.target.value)}
+                        placeholder="Guardian Phone or Email *"
+                        className="w-full rounded-lg border border-amber-300 bg-white px-3 py-1.5 text-xs text-[#151515] focus:border-[#2B40B6] focus:outline-none"
+                      />
+                      <input
+                        type="text"
+                        value={guardianRelationship}
+                        onChange={(e) => setGuardianRelationship(e.target.value)}
+                        placeholder="Relationship (e.g. Mother)"
+                        className="w-full rounded-lg border border-amber-300 bg-white px-3 py-1.5 text-xs text-[#151515] focus:border-[#2B40B6] focus:outline-none"
+                      />
+                    </div>
+                    <label className="flex items-start gap-2 text-[11px] leading-snug text-amber-950 cursor-pointer">
+                      <input
+                        required
+                        type="checkbox"
+                        checked={guardianConsentGiven}
+                        onChange={(e) => setGuardianConsentGiven(e.target.checked)}
+                        className="mt-0.5"
+                      />
+                      <span>
+                        My Parent or Legal Guardian has reviewed this registration and consents to creating my EduTrust Ghana learning account. *
+                      </span>
+                    </label>
+                  </div>
+                )}
+
+                <label className="flex items-start gap-2 text-[11px] leading-snug text-[#151515] cursor-pointer pt-1">
+                  <input
+                    required
+                    type="checkbox"
+                    checked={privacyConsentAccepted}
+                    onChange={(e) => setPrivacyConsentAccepted(e.target.checked)}
+                    className="mt-0.5"
+                  />
+                  <span>
+                    I acknowledge the EduTrust Ghana Privacy Policy &amp; Data Protection Notice (Act 843) and consent to storing my account profile and educational progress. You may export data or withdraw consent anytime in My Space. *
+                  </span>
+                </label>
+              </div>
+
               <p className="rounded-lg border border-[#E0E0E1] bg-[#F5F7FB] px-3 py-2 text-[11px] leading-snug text-[#424248]">
                 Public registration creates a standard Student / User account. Staff and administrator accounts are managed exclusively by authorized administrators.
               </p>

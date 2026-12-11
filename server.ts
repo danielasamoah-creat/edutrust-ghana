@@ -6,7 +6,7 @@ import path from 'node:path';
 import cookieParser from 'cookie-parser';
 import express from 'express';
 import helmet from 'helmet';
-import {checkpointDb, closeDb, getDb, getUploadsDir} from './src/server/db.ts';
+import {checkpointDb, closeDb, getDb, getUploadsDir, runDataRetentionCleanup} from './src/server/db.ts';
 import {createAuthRouter} from './src/server/routes/authRoutes.ts';
 import {createPublicRouter} from './src/server/routes/publicRoutes.ts';
 import {createAdminRouter} from './src/server/routes/adminRoutes.ts';
@@ -15,10 +15,14 @@ import {
   createAuthMiddleware,
   createCsrfOriginMiddleware,
   getAllowedOrigins,
+  getBootstrapAdminToken,
   getEnvironmentDiagnostics,
   getFrameAncestors,
+  isAdminRole,
+  isBlockedWorkspacePath,
   isValidPaymentSecret,
   logActivity,
+  migratePlaintextMfaSecrets,
   normalizeOrigin,
   safeCompareStrings,
 } from './src/server/security.ts';
@@ -31,9 +35,30 @@ async function startServer() {
   seedIfEmpty(db);
   syncExpandedDirectory(db);
   seedExpandedGuidance(db);
+  const migratedMfa = migratePlaintextMfaSecrets(db);
+  if (migratedMfa > 0) {
+    console.log(`[EduTrust Ghana Security] Encrypted ${migratedMfa} legacy MFA secret(s) at rest.`);
+  }
+  const startupRetention = runDataRetentionCleanup(db, {startupOnly: true});
+  if (
+    startupRetention.counts.expiredSessions > 0 ||
+    startupRetention.counts.expiredResetTokens > 0
+  ) {
+    console.log(
+      `[EduTrust Ghana Privacy] Purged ${startupRetention.counts.expiredSessions} expired session(s) and ${startupRetention.counts.expiredResetTokens} expired reset token(s).`
+    );
+  }
   checkpointDb(db);
 
   const envDiag = getEnvironmentDiagnostics();
+  const adminRow = db
+    .prepare("SELECT COUNT(*) AS cnt FROM users WHERE role IN ('super_admin', 'admin')")
+    .get() as {cnt: number};
+  if (adminRow.cnt === 0 && !getBootstrapAdminToken()) {
+    console.warn(
+      '[EduTrust Ghana Config] No administrator account exists yet and BOOTSTRAP_ADMIN_TOKEN is not configured. HTTP admin bootstrap is disabled; run "npm run create-admin" on the server or configure BOOTSTRAP_ADMIN_TOKEN.'
+    );
+  }
   for (const warning of envDiag.warnings) {
     console.warn(`[EduTrust Ghana Config] ${warning}`);
   }
@@ -44,6 +69,16 @@ async function startServer() {
 
   app.set('trust proxy', 1);
   app.disable('x-powered-by');
+  app.use((req, res, next) => {
+    const check = isBlockedWorkspacePath(req.originalUrl || req.url);
+    if (check.malformed) {
+      return res.status(400).json({error: 'Malformed request path.'});
+    }
+    if (check.blocked) {
+      return res.status(403).json({error: 'Access denied.'});
+    }
+    return next();
+  });
   app.use(
     helmet({
       contentSecurityPolicy: isProd
@@ -152,7 +187,7 @@ async function startServer() {
 
       let payload: {
         event?: string;
-        data?: {reference?: string; amount?: number; currency?: string; status?: string};
+        data?: {reference?: string; amount?: number; currency?: string; status?: string; domain?: string};
         Data?: {ClientReference?: string; Amount?: number; Status?: string};
       };
       try {
@@ -171,26 +206,104 @@ async function startServer() {
 
       const eventName = String(payload?.event || '').toLowerCase();
       const txStatus = String(payload?.data?.status || payload?.Data?.Status || '').toLowerCase();
-      const isSuccessEvent =
-        (provider === 'paystack' && (eventName === 'charge.success' || txStatus === 'success')) ||
-        (provider === 'flutterwave' && txStatus === 'successful') ||
-        (provider === 'hubtel' && (txStatus === 'success' || txStatus === 'paid'));
+      const isTestTransaction =
+        String(payload?.data?.domain || '').toLowerCase() === 'test' ||
+        (provider === 'paystack' && secret.startsWith('sk_test_')) ||
+        (provider === 'flutterwave' && secret.startsWith('FLWSECK_TEST'));
 
-      if (!isSuccessEvent) {
+      const isSuccessEvent =
+        (provider === 'paystack' && (eventName === 'charge.success' || (!eventName.includes('refund') && txStatus === 'success'))) ||
+        (provider === 'flutterwave' && !eventName.includes('refund') && txStatus === 'successful') ||
+        (provider === 'hubtel' && !eventName.includes('refund') && (txStatus === 'success' || txStatus === 'paid'));
+
+      const isRefundEvent =
+        eventName.includes('refund') ||
+        txStatus === 'refunded' ||
+        txStatus === 'refund';
+
+      const isCancelledEvent =
+        eventName.includes('cancel') ||
+        txStatus === 'cancelled' ||
+        txStatus === 'canceled' ||
+        txStatus === 'abandoned';
+
+      const isFailedEvent =
+        eventName.includes('failed') ||
+        txStatus === 'failed' ||
+        txStatus === 'declined';
+
+      if (!isSuccessEvent && !isRefundEvent && !isCancelledEvent && !isFailedEvent) {
         return res.status(200).json({received: true, ignored: true});
       }
 
       const payment = db
-        .prepare('SELECT id, amount_ghs, currency, status FROM ad_payments WHERE reference = ?')
+        .prepare('SELECT id, amount_ghs, currency, status, is_test_data FROM ad_payments WHERE reference = ?')
         .get(reference) as
-        | {id: number; amount_ghs: number; currency: string; status: string}
+        | {id: number; amount_ghs: number; currency: string; status: string; is_test_data: number}
         | undefined;
 
       if (!payment) {
         return res.status(404).json({error: 'Unknown payment reference.'});
       }
+
+      const payloadHash = crypto.createHash('sha256').update(rawBody).digest('hex');
+
+      if (isRefundEvent) {
+        if (payment.status === 'Refunded') {
+          return res.json({received: true, alreadyProcessed: true, status: 'Refunded'});
+        }
+        if (payment.status === 'Failed' || payment.status === 'Cancelled') {
+          return res.json({received: true, ignored: true, reason: `cannot_refund_${payment.status.toLowerCase()}`});
+        }
+        const nextTestFlag = payment.is_test_data === 1 || isTestTransaction ? 1 : 0;
+        const tx = db.transaction(() => {
+          db.prepare(
+            "UPDATE ad_payments SET status = 'Refunded', webhook_payload_hash = ?, is_test_data = ? WHERE id = ? AND status != 'Refunded'"
+          ).run(payloadHash, nextTestFlag, payment.id);
+          logActivity(db, {
+            actorEmail: `${provider}-webhook`,
+            actorRole: 'system',
+            action: 'PAYMENT_WEBHOOK_REFUNDED',
+            targetType: 'ad_payment',
+            targetId: reference,
+            details: `Refunded GHS ${payment.amount_ghs.toFixed(2)}${nextTestFlag ? ' [TEST MODE]' : ''}`,
+          });
+        });
+        tx();
+        return res.json({received: true, status: 'Refunded', is_test_data: nextTestFlag});
+      }
+
+      if (isCancelledEvent || isFailedEvent) {
+        const nextFailureStatus = isCancelledEvent ? 'Cancelled' : 'Failed';
+        if (payment.status === nextFailureStatus) {
+          return res.json({received: true, alreadyProcessed: true, status: nextFailureStatus});
+        }
+        if (payment.status === 'Verified' || payment.status === 'Refunded') {
+          return res.json({received: true, ignored: true, reason: `terminal_${payment.status.toLowerCase()}`});
+        }
+        const nextTestFlag = payment.is_test_data === 1 || isTestTransaction ? 1 : 0;
+        const tx = db.transaction(() => {
+          db.prepare(
+            "UPDATE ad_payments SET status = ?, webhook_payload_hash = ?, is_test_data = ? WHERE id = ? AND status IN ('Pending', 'Recorded')"
+          ).run(nextFailureStatus, payloadHash, nextTestFlag, payment.id);
+          logActivity(db, {
+            actorEmail: `${provider}-webhook`,
+            actorRole: 'system',
+            action: nextFailureStatus === 'Cancelled' ? 'PAYMENT_WEBHOOK_CANCELLED' : 'PAYMENT_WEBHOOK_FAILED',
+            targetType: 'ad_payment',
+            targetId: reference,
+            details: `${nextFailureStatus} GHS ${payment.amount_ghs.toFixed(2)}${nextTestFlag ? ' [TEST MODE]' : ''}`,
+          });
+        });
+        tx();
+        return res.json({received: true, status: nextFailureStatus, is_test_data: nextTestFlag});
+      }
+
       if (payment.status === 'Verified') {
         return res.json({received: true, alreadyVerified: true});
+      }
+      if (payment.status === 'Refunded') {
+        return res.json({received: true, ignored: true, reason: 'already_refunded'});
       }
 
       const webhookCurrency = String(payload?.data?.currency || 'GHS').toUpperCase();
@@ -208,11 +321,11 @@ async function startServer() {
         return res.status(400).json({error: 'Webhook payment amount is less than recorded invoice amount.'});
       }
 
-      const payloadHash = crypto.createHash('sha256').update(rawBody).digest('hex');
+      const nextTestFlag = payment.is_test_data === 1 || isTestTransaction ? 1 : 0;
       const tx = db.transaction(() => {
         db.prepare(
-          "UPDATE ad_payments SET status = 'Verified', webhook_payload_hash = ?, verified_at = datetime('now') WHERE id = ? AND status != 'Verified'"
-        ).run(payloadHash, payment.id);
+          "UPDATE ad_payments SET status = 'Verified', webhook_payload_hash = ?, verified_at = datetime('now'), is_test_data = ? WHERE id = ? AND status NOT IN ('Verified', 'Refunded')"
+        ).run(payloadHash, nextTestFlag, payment.id);
 
         logActivity(db, {
           actorEmail: `${provider}-webhook`,
@@ -220,12 +333,12 @@ async function startServer() {
           action: 'PAYMENT_WEBHOOK_VERIFIED',
           targetType: 'ad_payment',
           targetId: reference,
-          details: `Verified GHS ${payment.amount_ghs.toFixed(2)}`,
+          details: `Verified GHS ${payment.amount_ghs.toFixed(2)}${nextTestFlag ? ' [TEST MODE]' : ''}`,
         });
       });
       tx();
 
-      return res.json({received: true, verified: true});
+      return res.json({received: true, verified: true, is_test_data: nextTestFlag});
     }
   );
 
@@ -240,17 +353,50 @@ async function startServer() {
     fs.mkdirSync(uploadsDir, {recursive: true});
   }
   const inlineImageExt = new Set(['.png', '.jpg', '.jpeg', '.webp']);
+  const publicUploadCategories = new Set([
+    'Institution Logo',
+    'Institution Photo',
+    'Prospectus / Asset',
+    'Advertisement Banner',
+    'Learning Material',
+    'Timetable',
+    'Exam Timetable',
+    'Scholarship Document',
+  ]);
   app.use(
     '/uploads',
     (req, res, next) => {
       if (req.path.split('/').some((seg) => seg.startsWith('.'))) {
         return res.status(403).json({error: 'Access denied.'});
       }
+      const storedName = path.basename(req.path);
+      const docRow = storedName
+        ? (db
+            .prepare('SELECT category, school_id FROM uploaded_documents WHERE stored_name = ? LIMIT 1')
+            .get(storedName) as {category: string; school_id: number | null} | undefined)
+        : undefined;
+      const isPrivateDoc = Boolean(docRow && !publicUploadCategories.has(docRow.category));
+      if (isPrivateDoc) {
+        if (!req.user) {
+          return res.status(401).json({error: 'Authentication required to access this document.'});
+        }
+        const allowedAdmin = isAdminRole(req.user.role) || req.user.role === 'content_manager';
+        const allowedTeacher =
+          req.user.role === 'teacher' &&
+          Boolean(req.user.assigned_school_id) &&
+          docRow?.school_id === req.user.assigned_school_id;
+        if (!allowedAdmin && !allowedTeacher) {
+          return res.status(403).json({error: 'You are not authorised to access this uploaded document.'});
+        }
+        res.setHeader('Cache-Control', 'private, no-store');
+        res.setHeader('Cross-Origin-Resource-Policy', 'same-origin');
+      } else {
+        res.setHeader('Cross-Origin-Resource-Policy', 'cross-origin');
+      }
       const ext = path.extname(req.path).toLowerCase();
       res.setHeader('X-Content-Type-Options', 'nosniff');
       res.setHeader('Content-Security-Policy', "default-src 'none'");
-      res.setHeader('Cross-Origin-Resource-Policy', 'cross-origin');
-      res.setHeader('Content-Disposition', inlineImageExt.has(ext) ? 'inline' : 'attachment');
+      res.setHeader('Content-Disposition', !isPrivateDoc && inlineImageExt.has(ext) ? 'inline' : 'attachment');
       next();
     },
     express.static(uploadsDir, {dotfiles: 'deny', index: false}),

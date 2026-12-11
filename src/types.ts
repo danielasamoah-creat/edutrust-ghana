@@ -523,6 +523,11 @@ export interface CounsellingBooking {
   client_role: 'Student' | 'Parent/Guardian';
   is_minor: number;
   guardian_consent_given: number;
+  guardian_verified?: number;
+  guardian_verified_by?: number | null;
+  guardian_verified_at?: string;
+  guardian_verification_method?: string;
+  guardian_verification_notes?: string;
   guardian_name: string;
   guardian_phone: string;
   contact_phone: string;
@@ -531,6 +536,9 @@ export interface CounsellingBooking {
   status: 'Pending' | 'Confirmed' | 'Rescheduled' | 'Completed' | 'Cancelled' | 'Declined';
   counsellor_response?: string;
   private_notes?: string;
+  safeguarding_flag?: number;
+  safeguarding_notes?: string;
+  safeguarding_escalated_at?: string;
   reschedule_reason: string;
   created_at: string;
   updated_at: string;
@@ -816,6 +824,9 @@ export interface StudentAppointment {
   mode: 'Telephone' | 'Online';
   client_name: string;
   client_role: 'Student' | 'Parent/Guardian';
+  is_minor?: number;
+  guardian_consent_given?: number;
+  guardian_verified?: number;
   status: 'Pending' | 'Confirmed' | 'Rescheduled' | 'Completed' | 'Cancelled' | 'Declined';
   reschedule_reason: string;
   created_at: string;
@@ -971,7 +982,81 @@ export interface StudentProfile {
   notify_exams: boolean;
   notify_counselling: boolean;
   notify_learning: boolean;
+  age_bracket?: string;
+  is_minor?: number;
+  guardian_name?: string;
+  guardian_contact?: string;
+  guardian_relationship?: string;
+  guardian_consent_at?: string;
+  privacy_consent_version?: string;
+  privacy_consented_at?: string;
   updated_at: string;
+}
+
+export interface PrivacyConsentRecord {
+  id: number;
+  user_id?: number | null;
+  subject_email?: string;
+  consent_type: string;
+  policy_version: string;
+  granted: number;
+  is_minor: number;
+  guardian_name: string;
+  guardian_contact: string;
+  context: string;
+  created_at: string;
+}
+
+export interface PrivacyRequestRecord {
+  id: number;
+  request_code: string;
+  user_id?: number | null;
+  requester_name?: string;
+  requester_email?: string;
+  request_type:
+    | 'Access / Export'
+    | 'Rectification'
+    | 'Erasure / Deletion'
+    | 'Consent Withdrawal'
+    | 'Objection / Restriction';
+  details: string;
+  is_minor_subject: number;
+  guardian_name?: string;
+  guardian_contact?: string;
+  status: 'Received' | 'In Review' | 'Completed' | 'Declined';
+  identity_verified?: number;
+  verification_method?: string;
+  due_date: string;
+  resolution_notes: string;
+  handled_by_name?: string | null;
+  completed_at: string;
+  created_at: string;
+  updated_at: string;
+}
+
+export const GUARDIAN_VERIFICATION_METHODS = [
+  'Guardian Telephone Callback',
+  'Parent/Guardian Present on Call',
+  'Signed Guardian Form Verified',
+  'Guardian Email Confirmation',
+] as const;
+
+export interface RetentionCleanupReport {
+  dryRun: boolean;
+  ranAt: string;
+  policy: {
+    guestChecklistRetentionDays: number;
+    adEventVisitorHashRetentionDays: number;
+    closedSupportPiiRetentionDays: number;
+    auditAndPaymentRetentionDays: number;
+  };
+  counts: {
+    expiredSessionsPurged: number;
+    expiredResetTokensCleared: number;
+    guestChecklistsPurged: number;
+    adEventVisitorHashesScrubbed: number;
+    closedSupportPiiAnonymized: number;
+  };
 }
 
 export interface StudentProgressSummary {

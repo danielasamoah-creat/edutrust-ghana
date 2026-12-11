@@ -2,6 +2,7 @@ import React, {useCallback, useEffect, useState} from 'react';
 import {Calendar, Clock, LogOut, Plus, Shield, Trash2, UserCheck, type LucideIcon} from 'lucide-react';
 import {
   COUNSELLING_CATEGORIES,
+  GUARDIAN_VERIFICATION_METHODS,
   type AuthUser,
   type CounsellorAvailability,
   type CounsellorPublic,
@@ -44,6 +45,11 @@ export const CounsellorWorkspace: React.FC<CounsellorWorkspaceProps> = ({
   const [accraNow, setAccraNow] = useState<{date: string; time: string} | null>(null);
   const [bookingNotesDraft, setBookingNotesDraft] = useState<Record<number, string>>({});
   const [bookingResponseDraft, setBookingResponseDraft] = useState<Record<number, string>>({});
+  const [guardianVerifiedDraft, setGuardianVerifiedDraft] = useState<Record<number, boolean>>({});
+  const [guardianMethodDraft, setGuardianMethodDraft] = useState<Record<number, string>>({});
+  const [guardianVerificationNotesDraft, setGuardianVerificationNotesDraft] = useState<Record<number, string>>({});
+  const [safeguardingFlagDraft, setSafeguardingFlagDraft] = useState<Record<number, boolean>>({});
+  const [safeguardingNotesDraft, setSafeguardingNotesDraft] = useState<Record<number, string>>({});
   const [rescheduleDrafts, setRescheduleDrafts] = useState<Record<number, {availability_id: string; reason: string}>>({});
   const [bookingStatusFilter, setBookingStatusFilter] = useState('All');
 
@@ -52,6 +58,11 @@ export const CounsellorWorkspace: React.FC<CounsellorWorkspaceProps> = ({
   const [newPwd, setNewPwd] = useState('');
   const [mfaSetup, setMfaSetup] = useState<{secret: string; otpauthUrl: string} | null>(null);
   const [mfaCode, setMfaCode] = useState('');
+  const [mfaSetupPwd, setMfaSetupPwd] = useState('');
+  const [mfaDisablePwd, setMfaDisablePwd] = useState('');
+  const [mfaDisableCode, setMfaDisableCode] = useState('');
+  const [delPwd, setDelPwd] = useState('');
+  const [delMfaCode, setDelMfaCode] = useState('');
   const [delText, setDelText] = useState('');
 
   const flash = useCallback((ok: boolean, msg: string) => {
@@ -96,6 +107,21 @@ export const CounsellorWorkspace: React.FC<CounsellorWorkspaceProps> = ({
         );
         setBookingResponseDraft(
           Object.fromEntries(rows.map((b) => [b.id, b.counsellor_response || '']))
+        );
+        setGuardianVerifiedDraft(
+          Object.fromEntries(rows.map((b) => [b.id, Number(b.guardian_verified) === 1]))
+        );
+        setGuardianMethodDraft(
+          Object.fromEntries(rows.map((b) => [b.id, b.guardian_verification_method || '']))
+        );
+        setGuardianVerificationNotesDraft(
+          Object.fromEntries(rows.map((b) => [b.id, b.guardian_verification_notes || '']))
+        );
+        setSafeguardingFlagDraft(
+          Object.fromEntries(rows.map((b) => [b.id, Number(b.safeguarding_flag) === 1]))
+        );
+        setSafeguardingNotesDraft(
+          Object.fromEntries(rows.map((b) => [b.id, b.safeguarding_notes || '']))
         );
       }
     } catch {
@@ -186,6 +212,11 @@ export const CounsellorWorkspace: React.FC<CounsellorWorkspaceProps> = ({
             : {}),
           private_notes: bookingNotesDraft[id] ?? '',
           counsellor_response: bookingResponseDraft[id] ?? '',
+          guardian_verified: guardianVerifiedDraft[id] ?? false,
+          guardian_verification_method: guardianMethodDraft[id] ?? '',
+          guardian_verification_notes: guardianVerificationNotesDraft[id] ?? '',
+          safeguarding_flag: safeguardingFlagDraft[id] ?? false,
+          safeguarding_notes: safeguardingNotesDraft[id] ?? '',
         }),
       });
       const d = await res.json();
@@ -327,13 +358,30 @@ export const CounsellorWorkspace: React.FC<CounsellorWorkspaceProps> = ({
               });
               const rDraft = rescheduleDrafts[b.id] || {availability_id: '', reason: ''};
 
+              const hasMethodOrLegacy =
+                Boolean(guardianMethodDraft[b.id]) ||
+                (Number(b.guardian_verified) === 1 && Boolean(b.guardian_verification_method));
+              const guardianOkForMinor =
+                b.is_minor !== 1 ||
+                (b.guardian_consent_given === 1 && (guardianVerifiedDraft[b.id] ?? false) && hasMethodOrLegacy);
+              const normalizedStudentPhone = String(b.contact_phone || '').replace(/\D+/g, '');
+              const normalizedGuardianPhone = String(b.guardian_phone || '').replace(/\D+/g, '');
+              const phoneMatchesStudent =
+                Boolean(normalizedStudentPhone) && normalizedStudentPhone === normalizedGuardianPhone;
               return (
                 <div key={b.id} className="rounded-xl border border-[#E0E0E1] bg-white p-5 space-y-3">
                   <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
                     <span className="font-mono font-bold text-[#0B0B60]">
                       {b.booking_ref} · {b.category}
                     </span>
-                    <span className="font-semibold text-[#2B40B6]">{b.status}</span>
+                    <div className="flex items-center gap-2">
+                      {(safeguardingFlagDraft[b.id] ?? Number(b.safeguarding_flag) === 1) && (
+                        <span className="rounded border border-red-300 bg-red-50 px-2 py-0.5 text-[10px] font-bold text-red-800">
+                          SAFEGUARDING FLAGGED
+                        </span>
+                      )}
+                      <span className="font-semibold text-[#2B40B6]">{b.status}</span>
+                    </div>
                   </div>
 
                   <div className="grid grid-cols-1 gap-2 text-xs sm:grid-cols-2 lg:grid-cols-3 text-[#424248]">
@@ -351,9 +399,67 @@ export const CounsellorWorkspace: React.FC<CounsellorWorkspaceProps> = ({
                       {b.contact_email ? ` · ${b.contact_email}` : ''}
                     </div>
                     {b.is_minor === 1 && (
-                      <div className="sm:col-span-3 rounded border border-amber-300 bg-amber-50 p-2 text-amber-950">
-                        <strong>Minor Safeguarding Verified:</strong> Guardian Consent:{' '}
-                        {b.guardian_consent_given ? 'Yes' : 'No'} · Guardian: {b.guardian_name} ({b.guardian_phone})
+                      <div className="sm:col-span-3 rounded border border-amber-300 bg-amber-50 p-2.5 text-amber-950 space-y-2">
+                        <div>
+                          <strong>Minor (Under 18) · Guardian Consent Declared:</strong>{' '}
+                          {b.guardian_consent_given ? 'Yes' : 'No'} ·{' '}
+                          <strong>Counsellor Verification:</strong>{' '}
+                          {guardianVerifiedDraft[b.id] ? 'Verified' : 'Pending Verification'} · Guardian:{' '}
+                          {b.guardian_name || 'Not specified'} ({b.guardian_phone || 'No phone'})
+                        </div>
+                        {phoneMatchesStudent && (
+                          <div className="rounded border border-red-300 bg-red-50 px-2 py-1 text-[11px] font-semibold text-red-900">
+                            Alert: Student phone and submitted Guardian phone are identical. Independently verify an adult parent/guardian is on the line or confirmed before approving.
+                          </div>
+                        )}
+                        <label className="inline-flex items-center gap-2 font-semibold text-[#0B0B60] cursor-pointer">
+                          <input
+                            type="checkbox"
+                            checked={guardianVerifiedDraft[b.id] ?? false}
+                            onChange={(e) =>
+                              setGuardianVerifiedDraft({
+                                ...guardianVerifiedDraft,
+                                [b.id]: e.target.checked,
+                              })
+                            }
+                          />
+                          <span>
+                            I have verified Parent/Guardian consent directly (required before Confirming or Completing minor sessions)
+                          </span>
+                        </label>
+                        {(guardianVerifiedDraft[b.id] ?? false) && (
+                          <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+                            <select
+                              aria-label={`Guardian verification method for ${b.booking_ref}`}
+                              value={guardianMethodDraft[b.id] ?? ''}
+                              onChange={(e) =>
+                                setGuardianMethodDraft({
+                                  ...guardianMethodDraft,
+                                  [b.id]: e.target.value,
+                                })
+                              }
+                              className="rounded-lg border border-amber-300 bg-white px-2.5 py-1.5 text-xs text-[#151515]"
+                            >
+                              <option value="">Select verification method (required)...</option>
+                              {GUARDIAN_VERIFICATION_METHODS.map((m) => (
+                                <option key={m} value={m}>
+                                  {m}
+                                </option>
+                              ))}
+                            </select>
+                            <input
+                              value={guardianVerificationNotesDraft[b.id] ?? ''}
+                              onChange={(e) =>
+                                setGuardianVerificationNotesDraft({
+                                  ...guardianVerificationNotesDraft,
+                                  [b.id]: e.target.value,
+                                })
+                              }
+                              placeholder="Verification note / guardian relationship confirmed..."
+                              className="rounded-lg border border-amber-300 bg-white px-2.5 py-1.5 text-xs text-[#151515]"
+                            />
+                          </div>
+                        )}
                       </div>
                     )}
                   </div>
@@ -460,7 +566,34 @@ export const CounsellorWorkspace: React.FC<CounsellorWorkspaceProps> = ({
                         className="mt-1 w-full rounded-lg border border-[#E0E0E1] bg-white px-3 py-2 text-xs text-[#151515] focus:border-[#2B40B6] focus:outline-none"
                       />
                     </div>
-                    <div className="flex flex-wrap gap-2">
+                    <div className="rounded-lg border border-red-200 bg-red-50/40 p-3 space-y-2 text-xs">
+                      <label className="flex items-center gap-2 font-semibold text-red-950 cursor-pointer">
+                        <input
+                          type="checkbox"
+                          checked={safeguardingFlagDraft[b.id] ?? false}
+                          onChange={(e) =>
+                            setSafeguardingFlagDraft({
+                              ...safeguardingFlagDraft,
+                              [b.id]: e.target.checked,
+                            })
+                          }
+                        />
+                        <span>Flag Child Safeguarding Concern (Confidential Escalation)</span>
+                      </label>
+                      <textarea
+                        rows={2}
+                        value={safeguardingNotesDraft[b.id] ?? ''}
+                        onChange={(e) =>
+                          setSafeguardingNotesDraft({
+                            ...safeguardingNotesDraft,
+                            [b.id]: e.target.value,
+                          })
+                        }
+                        placeholder="Confidential safeguarding escalation notes (restricted strictly to assigned counsellor)..."
+                        className="w-full rounded-lg border border-red-200 bg-white px-3 py-1.5 text-xs text-[#151515] focus:border-red-500 focus:outline-none"
+                      />
+                    </div>
+                    <div className="flex flex-wrap items-center gap-2">
                       <button
                         type="button"
                         onClick={() => updateBooking(b.id)}
@@ -472,15 +605,27 @@ export const CounsellorWorkspace: React.FC<CounsellorWorkspaceProps> = ({
                         <>
                           <button
                             type="button"
+                            disabled={!guardianOkForMinor}
+                            title={
+                              guardianOkForMinor
+                                ? 'Confirm appointment'
+                                : 'Verify Parent/Guardian consent above before confirming a minor booking'
+                            }
                             onClick={() => updateBooking(b.id, 'Confirmed')}
-                            className="rounded-lg bg-[#2B40B6] px-3 py-1.5 text-xs font-semibold text-white hover:bg-[#0B0B60] cursor-pointer"
+                            className="rounded-lg bg-[#2B40B6] px-3 py-1.5 text-xs font-semibold text-white hover:bg-[#0B0B60] disabled:opacity-50 cursor-pointer"
                           >
                             Confirm Session
                           </button>
                           <button
                             type="button"
+                            disabled={!guardianOkForMinor}
+                            title={
+                              guardianOkForMinor
+                                ? 'Mark session completed'
+                                : 'Verify Parent/Guardian consent above before completing a minor booking'
+                            }
                             onClick={() => updateBooking(b.id, 'Completed')}
-                            className="rounded-lg bg-emerald-700 px-3 py-1.5 text-xs font-semibold text-white hover:bg-emerald-800 cursor-pointer"
+                            className="rounded-lg bg-emerald-700 px-3 py-1.5 text-xs font-semibold text-white hover:bg-emerald-800 disabled:opacity-50 cursor-pointer"
                           >
                             Mark Completed
                           </button>
@@ -744,17 +889,38 @@ export const CounsellorWorkspace: React.FC<CounsellorWorkspaceProps> = ({
               Status: <strong className="text-[#151515]">{user.mfa_enabled ? 'Enabled' : 'Not Enabled'}</strong>
             </p>
             {!user.mfa_enabled ? (
-              <div className="space-y-2">
-                <button
-                  type="button"
-                  onClick={async () => {
-                    const res = await authFetch('/api/auth/mfa/setup', {method: 'POST'});
-                    if (res.ok) setMfaSetup(await res.json());
-                  }}
-                  className="rounded-lg border border-[#2B40B6] px-3 py-1.5 text-xs font-semibold text-[#2B40B6] hover:bg-[#2B40B6] hover:text-white cursor-pointer"
-                >
-                  Generate Authenticator Secret
-                </button>
+              <div className="space-y-2.5">
+                <div className="flex flex-wrap gap-2">
+                  <input
+                    type="password"
+                    autoComplete="current-password"
+                    placeholder="Current password"
+                    value={mfaSetupPwd}
+                    onChange={(e) => setMfaSetupPwd(e.target.value)}
+                    className="rounded-lg border border-[#E0E0E1] px-2.5 py-1.5 text-xs"
+                  />
+                  <button
+                    type="button"
+                    onClick={async () => {
+                      if (!mfaSetupPwd) return flash(false, 'Enter your current password to start MFA setup.');
+                      const res = await authFetch('/api/auth/mfa/setup', {
+                        method: 'POST',
+                        headers: {'Content-Type': 'application/json'},
+                        body: JSON.stringify({currentPassword: mfaSetupPwd}),
+                      });
+                      const d = await res.json();
+                      if (res.ok) {
+                        setMfaSetup(d);
+                        setMfaSetupPwd('');
+                      } else {
+                        flash(false, d.error || 'Could not initialize MFA setup.');
+                      }
+                    }}
+                    className="rounded-lg border border-[#2B40B6] px-3 py-1.5 text-xs font-semibold text-[#2B40B6] hover:bg-[#2B40B6] hover:text-white cursor-pointer"
+                  >
+                    Generate Authenticator Secret
+                  </button>
+                </div>
                 {mfaSetup && (
                   <div className="rounded-lg border border-[#E0E0E1] bg-[#F2F2F2] p-3 text-xs space-y-2">
                     <div>
@@ -775,13 +941,14 @@ export const CounsellorWorkspace: React.FC<CounsellorWorkspaceProps> = ({
                             headers: {'Content-Type': 'application/json'},
                             body: JSON.stringify({code: mfaCode}),
                           });
+                          const d = await res.json();
                           if (res.ok) {
                             flash(true, 'MFA enabled.');
                             setMfaSetup(null);
                             setMfaCode('');
                             onRefreshUser?.();
                           } else {
-                            flash(false, 'Invalid 6-digit code.');
+                            flash(false, d.error || 'Invalid 6-digit code.');
                           }
                         }}
                         className="rounded bg-[#2B40B6] px-3 py-1 text-xs font-semibold text-white cursor-pointer"
@@ -793,36 +960,103 @@ export const CounsellorWorkspace: React.FC<CounsellorWorkspaceProps> = ({
                 )}
               </div>
             ) : (
-              <button
-                type="button"
-                onClick={async () => {
-                  const res = await authFetch('/api/auth/mfa/disable', {method: 'POST'});
-                  if (res.ok) {
-                    flash(true, 'MFA disabled.');
-                    onRefreshUser?.();
-                  }
-                }}
-                className="rounded-lg border border-red-300 px-3 py-1.5 text-xs font-semibold text-red-700 hover:bg-red-50 cursor-pointer"
-              >
-                Disable MFA
-              </button>
+              <div className="flex flex-wrap gap-2">
+                <input
+                  type="password"
+                  autoComplete="current-password"
+                  placeholder="Current password"
+                  value={mfaDisablePwd}
+                  onChange={(e) => setMfaDisablePwd(e.target.value)}
+                  className="rounded-lg border border-[#E0E0E1] px-2.5 py-1.5 text-xs"
+                />
+                <input
+                  type="text"
+                  inputMode="numeric"
+                  maxLength={6}
+                  placeholder="6-digit MFA code"
+                  value={mfaDisableCode}
+                  onChange={(e) => setMfaDisableCode(e.target.value)}
+                  className="w-32 rounded-lg border border-[#E0E0E1] px-2.5 py-1.5 font-mono text-xs"
+                />
+                <button
+                  type="button"
+                  onClick={async () => {
+                    if (!mfaDisablePwd || mfaDisableCode.trim().length < 6) {
+                      return flash(false, 'Enter your current password and 6-digit MFA code to disable MFA.');
+                    }
+                    const res = await authFetch('/api/auth/mfa/disable', {
+                      method: 'POST',
+                      headers: {'Content-Type': 'application/json'},
+                      body: JSON.stringify({currentPassword: mfaDisablePwd, mfaCode: mfaDisableCode.trim()}),
+                    });
+                    const d = await res.json();
+                    if (res.ok) {
+                      flash(true, 'MFA disabled.');
+                      setMfaDisablePwd('');
+                      setMfaDisableCode('');
+                      onRefreshUser?.();
+                    } else {
+                      flash(false, d.error || 'Could not disable MFA.');
+                    }
+                  }}
+                  className="rounded-lg border border-red-300 px-3 py-1.5 text-xs font-semibold text-red-700 hover:bg-red-50 cursor-pointer"
+                >
+                  Disable MFA
+                </button>
+              </div>
             )}
 
             <form
               onSubmit={async (e) => {
                 e.preventDefault();
+                if (!delPwd) {
+                  return flash(false, 'Enter your current password to confirm account deletion.');
+                }
+                if (user.mfa_enabled && delMfaCode.trim().length < 6) {
+                  return flash(false, 'Enter your 6-digit MFA code to confirm account deletion.');
+                }
                 if (delText.trim().toUpperCase() !== 'DELETE') {
                   return flash(false, 'Type DELETE to confirm account deletion.');
                 }
-                const res = await authFetch('/api/auth/account', {method: 'DELETE'});
+                const res = await authFetch('/api/auth/account', {
+                  method: 'DELETE',
+                  headers: {'Content-Type': 'application/json'},
+                  body: JSON.stringify({
+                    currentPassword: delPwd,
+                    mfaCode: user.mfa_enabled ? delMfaCode.trim() : undefined,
+                  }),
+                });
+                const d = await res.json();
                 if (res.ok) onLogout();
-                else flash(false, 'Could not delete account.');
+                else flash(false, d.error || 'Could not delete account.');
               }}
               className="border-t border-[#E0E0E1] pt-3 space-y-2"
             >
               <div className="text-xs font-semibold text-red-900">Delete My Counsellor Account</div>
-              <div className="flex gap-2">
+              <div className="flex flex-wrap gap-2">
                 <input
+                  required
+                  type="password"
+                  autoComplete="current-password"
+                  placeholder="Current password"
+                  value={delPwd}
+                  onChange={(e) => setDelPwd(e.target.value)}
+                  className="rounded-lg border border-[#E0E0E1] px-2.5 py-1.5 text-xs"
+                />
+                {user.mfa_enabled && (
+                  <input
+                    required
+                    type="text"
+                    inputMode="numeric"
+                    maxLength={6}
+                    placeholder="6-digit MFA code"
+                    value={delMfaCode}
+                    onChange={(e) => setDelMfaCode(e.target.value)}
+                    className="w-32 rounded-lg border border-[#E0E0E1] px-2.5 py-1.5 font-mono text-xs"
+                  />
+                )}
+                <input
+                  required
                   placeholder="Type DELETE"
                   value={delText}
                   onChange={(e) => setDelText(e.target.value)}

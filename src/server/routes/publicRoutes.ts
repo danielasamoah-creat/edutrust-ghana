@@ -9,6 +9,7 @@ import {
   getAccraNow,
   getSessionSecret,
   isAccraDateTimeInPast,
+  logActivity,
   parseJsonSafe,
   requireAuth,
   sanitizeExternalUrl,
@@ -16,7 +17,12 @@ import {
 } from '../security.ts';
 import {getSupportAttachmentsDir, getUploadsDir, recordBookingHistory} from '../db.ts';
 import {buildLearningResourcePdfBuffer, getLearningMaterialsDir} from '../learningPdfs.ts';
-import {buildSupportInfo, DEFAULT_SUPPORT_INFO, parsePoliciesSetting} from '../policiesDefaults.ts';
+import {
+  buildSupportInfo,
+  CURRENT_POLICY_VERSION,
+  DEFAULT_SUPPORT_INFO,
+  parsePoliciesSetting,
+} from '../policiesDefaults.ts';
 import {
   ADMISSION_EDUCATION_LEVELS,
   CAREER_CATEGORIES,
@@ -68,6 +74,7 @@ function optionalSupportAttachment(req: Request, res: Response, next: NextFuncti
 export function createPublicRouter(db: Database.Database): Router {
   const router = Router();
   const formLimiter = createRateLimiter(15, 15 * 60 * 1000);
+  const privacyLimiter = createRateLimiter(10, 15 * 60 * 1000);
   const adEventLimiter = createRateLimiter(300, 15 * 60 * 1000);
   const adImpressionLimiter = createRateLimiter(60, 15 * 60 * 1000);
   const adClickLimiter = createRateLimiter(20, 15 * 60 * 1000);
@@ -1288,39 +1295,131 @@ export function createPublicRouter(db: Database.Database): Router {
     });
   });
 
+  const GUEST_CHECKLIST_KEY_RE = /^(?:guest|chk)-[A-Za-z0-9_-]{12,72}$/;
+  const USER_CHECKLIST_KEY_RE = /^user-(\d+)$/i;
+
+  const sanitizeChecklistProgressRow = (row: Record<string, unknown>) => ({
+    id: row.id,
+    school_id: row.school_id,
+    active_prospectus_id: row.active_prospectus_id,
+    boarding_mode: row.boarding_mode,
+    selected_school_use_group: row.selected_school_use_group,
+    checked_items: parseJsonSafe<string[]>(row.checked_items_json as string, []),
+    updated_at: row.updated_at,
+  });
+
   router.get('/checklist/:sessionKey', (req, res) => {
-    const key = String(req.params.sessionKey || '').slice(0, 80);
-    if (!key) return res.status(400).json({error: 'Session key required.'});
+    const key = String(req.params.sessionKey || '').trim();
+    if (!key || key.length > 80) {
+      return res.status(400).json({error: 'Invalid checklist session key.'});
+    }
+
+    if (/^user-/i.test(key)) {
+      if (!req.user) {
+        return res.status(401).json({error: 'Authentication required to access account checklist progress.'});
+      }
+      const userMatch = USER_CHECKLIST_KEY_RE.exec(key);
+      if (!userMatch) {
+        return res.status(400).json({error: 'Invalid user checklist key format.'});
+      }
+      if (Number(userMatch[1]) !== req.user.id) {
+        return res.status(403).json({error: 'You are not permitted to access another user’s checklist progress.'});
+      }
+      const row = db
+        .prepare('SELECT * FROM checklist_progress WHERE user_id = ? ORDER BY updated_at DESC LIMIT 1')
+        .get(req.user.id) as Record<string, unknown> | undefined;
+      return res.json({progress: row ? sanitizeChecklistProgressRow(row) : null});
+    }
+
+    if (!GUEST_CHECKLIST_KEY_RE.test(key)) {
+      return res.status(400).json({error: 'Invalid guest checklist key format.'});
+    }
+
     const row = db.prepare('SELECT * FROM checklist_progress WHERE session_key = ?').get(key) as
       | Record<string, unknown>
       | undefined;
     if (!row) {
       return res.json({progress: null});
     }
-    return res.json({
-      progress: {
-        ...row,
-        checked_items: parseJsonSafe<string[]>(row.checked_items_json as string, []),
-      },
-    });
+    if (row.user_id !== null && row.user_id !== undefined) {
+      if (!req.user) {
+        return res.status(401).json({error: 'Authentication required to access this checklist.'});
+      }
+      if (Number(row.user_id) !== req.user.id) {
+        return res.status(403).json({error: 'You are not permitted to access this checklist.'});
+      }
+    }
+    return res.json({progress: sanitizeChecklistProgressRow(row)});
   });
 
   router.put('/checklist/:sessionKey', (req, res) => {
-    const key = String(req.params.sessionKey || '').slice(0, 80);
-    if (!key) return res.status(400).json({error: 'Session key required.'});
+    const key = String(req.params.sessionKey || '').trim();
+    if (!key || key.length > 80) {
+      return res.status(400).json({error: 'Invalid checklist session key.'});
+    }
+
     const {school_id, active_prospectus_id, boarding_mode, selected_school_use_group, checked_items} = req.body || {};
     const mode = boarding_mode === 'Day' ? 'Day' : 'Boarding';
     const group = ['Group 1', 'Group 2', 'Group 3'].includes(selected_school_use_group)
       ? selected_school_use_group
       : 'Group 1';
     const checkedArr = Array.isArray(checked_items) ? checked_items.map(String) : [];
-    const uid = req.user?.id ?? null;
 
+    if (/^user-/i.test(key)) {
+      if (!req.user) {
+        return res.status(401).json({error: 'Authentication required to update account checklist progress.'});
+      }
+      const userMatch = USER_CHECKLIST_KEY_RE.exec(key);
+      if (!userMatch) {
+        return res.status(400).json({error: 'Invalid user checklist key format.'});
+      }
+      if (Number(userMatch[1]) !== req.user.id) {
+        return res.status(403).json({error: 'You are not permitted to modify another user’s checklist progress.'});
+      }
+      const canonicalKey = `user-${req.user.id}`;
+      db.prepare(
+        `INSERT INTO checklist_progress (session_key, user_id, school_id, active_prospectus_id, boarding_mode, selected_school_use_group, checked_items_json, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, datetime('now'))
+         ON CONFLICT(session_key) DO UPDATE SET
+           school_id = excluded.school_id,
+           active_prospectus_id = excluded.active_prospectus_id,
+           boarding_mode = excluded.boarding_mode,
+           selected_school_use_group = excluded.selected_school_use_group,
+           checked_items_json = excluded.checked_items_json,
+           updated_at = datetime('now')`
+      ).run(
+        canonicalKey,
+        req.user.id,
+        school_id ? Number(school_id) : null,
+        active_prospectus_id ? Number(active_prospectus_id) : null,
+        mode,
+        group,
+        JSON.stringify(checkedArr)
+      );
+      return res.json({ok: true, saved_at: new Date().toISOString()});
+    }
+
+    if (!GUEST_CHECKLIST_KEY_RE.test(key)) {
+      return res.status(400).json({error: 'Invalid guest checklist key format.'});
+    }
+
+    const existing = db
+      .prepare('SELECT user_id FROM checklist_progress WHERE session_key = ?')
+      .get(key) as {user_id: number | null} | undefined;
+    if (existing && existing.user_id !== null) {
+      if (!req.user) {
+        return res.status(401).json({error: 'Authentication required to modify this checklist.'});
+      }
+      if (Number(existing.user_id) !== req.user.id) {
+        return res.status(403).json({error: 'You are not permitted to modify this checklist.'});
+      }
+    }
+
+    const ownerUid = existing ? existing.user_id : null;
     db.prepare(
       `INSERT INTO checklist_progress (session_key, user_id, school_id, active_prospectus_id, boarding_mode, selected_school_use_group, checked_items_json, updated_at)
        VALUES (?, ?, ?, ?, ?, ?, ?, datetime('now'))
        ON CONFLICT(session_key) DO UPDATE SET
-         user_id = COALESCE(excluded.user_id, checklist_progress.user_id),
          school_id = excluded.school_id,
          active_prospectus_id = excluded.active_prospectus_id,
          boarding_mode = excluded.boarding_mode,
@@ -1329,7 +1428,7 @@ export function createPublicRouter(db: Database.Database): Router {
          updated_at = datetime('now')`
     ).run(
       key,
-      uid,
+      ownerUid,
       school_id ? Number(school_id) : null,
       active_prospectus_id ? Number(active_prospectus_id) : null,
       mode,
@@ -1337,7 +1436,7 @@ export function createPublicRouter(db: Database.Database): Router {
       JSON.stringify(checkedArr)
     );
 
-    res.json({ok: true, saved_at: new Date().toISOString()});
+    return res.json({ok: true, saved_at: new Date().toISOString()});
   });
 
   router.get('/student/checklist', requireAuth, (req, res) => {
@@ -1348,10 +1447,7 @@ export function createPublicRouter(db: Database.Database): Router {
       return res.json({progress: null});
     }
     return res.json({
-      progress: {
-        ...row,
-        checked_items: parseJsonSafe<string[]>(row.checked_items_json as string, []),
-      },
+      progress: sanitizeChecklistProgressRow(row),
     });
   });
 
@@ -1585,7 +1681,10 @@ export function createPublicRouter(db: Database.Database): Router {
              a.placement, a.destination_url, a.banner_url, a.school_id, s.name AS school_name
       FROM advertisements a
       LEFT JOIN schools s ON s.id = a.school_id
+      LEFT JOIN advertisers adv ON adv.id = a.advertiser_id
       WHERE a.is_archived = 0
+        AND COALESCE(a.is_test_data, 0) = 0
+        AND (a.advertiser_id IS NULL OR (adv.id IS NOT NULL AND COALESCE(adv.is_test_data, 0) = 0))
         AND a.approval_status = 'Approved'
         AND (a.start_date = '' OR a.start_date <= ?)
         AND (a.end_date = '' OR a.end_date >= ?)
@@ -1646,9 +1745,11 @@ export function createPublicRouter(db: Database.Database): Router {
       const existingAd = db
         .prepare(
           `SELECT a.id, a.approval_status, a.is_archived, a.is_test_data, a.placement, a.start_date, a.end_date,
-                  a.school_id, s.id AS linked_school_id, s.is_archived AS linked_school_archived
+                  a.school_id, s.id AS linked_school_id, s.is_archived AS linked_school_archived,
+                  COALESCE(adv.is_test_data, 0) AS advertiser_is_test_data
            FROM advertisements a
            LEFT JOIN schools s ON s.id = a.school_id
+           LEFT JOIN advertisers adv ON adv.id = a.advertiser_id
            WHERE a.id = ?`
         )
         .get(id) as
@@ -1657,6 +1758,7 @@ export function createPublicRouter(db: Database.Database): Router {
             approval_status: string;
             is_archived: number;
             is_test_data: number;
+            advertiser_is_test_data: number;
             placement: string;
             start_date: string;
             end_date: string;
@@ -1667,6 +1769,10 @@ export function createPublicRouter(db: Database.Database): Router {
         | undefined;
       if (!existingAd) {
         return res.status(404).json({error: 'Advertisement not found.'});
+      }
+
+      if (Number(existingAd.is_test_data || 0) === 1 || Number(existingAd.advertiser_is_test_data || 0) === 1) {
+        return res.json({ok: true, ignored: true, reason: 'test_campaign'});
       }
 
       const today = getAccraNow().date;
@@ -1850,8 +1956,8 @@ export function createPublicRouter(db: Database.Database): Router {
       attachmentSizeBytes = req.file.size;
     }
 
-    const ticketCode = `SHSG-${Date.now().toString(36).toUpperCase().slice(-5)}${crypto
-      .randomBytes(1)
+    const ticketCode = `SHSG-${Date.now().toString(36).toUpperCase().slice(-4)}${crypto
+      .randomBytes(4)
       .toString('hex')
       .toUpperCase()}`;
 
@@ -1895,7 +2001,7 @@ export function createPublicRouter(db: Database.Database): Router {
     });
   });
 
-  // Authenticated user's own support tickets (strictly isolated to owner user_id or registered email)
+  // Authenticated user's own support tickets (strictly isolated to owner user_id or matching unlinked guest email)
   router.get('/support/my-tickets', requireAuth, (req, res) => {
     const userId = req.user!.id;
     const userEmail = req.user!.email.trim().toLowerCase();
@@ -1905,7 +2011,7 @@ export function createPublicRouter(db: Database.Database): Router {
                 subject, message, target_reference, attachment_name, attachment_mime, attachment_size_bytes,
                 status, priority, assigned_to_name, admin_response, resolved_at, closed_at, created_at, updated_at
          FROM support_requests
-         WHERE user_id = ? OR lower(trim(sender_email)) = ?
+         WHERE user_id = ? OR (user_id IS NULL AND lower(trim(sender_email)) = ?)
          ORDER BY id DESC`
       )
       .all(userId, userEmail) as Array<Record<string, unknown>>;
@@ -4332,7 +4438,8 @@ export function createPublicRouter(db: Database.Database): Router {
       .prepare(
         `SELECT b.id, b.booking_ref, b.category, b.counsellor_id, c.display_name AS counsellor_name,
                 b.availability_id, b.appointment_date, b.appointment_time, b.mode,
-                b.client_name, b.client_role, b.topic_summary, b.status,
+                b.client_name, b.client_role, b.is_minor, b.guardian_consent_given, b.guardian_verified,
+                b.topic_summary, b.status,
                 b.counsellor_response, b.reschedule_reason, b.created_at, b.updated_at
          FROM counselling_bookings b
          LEFT JOIN counsellors c ON c.id = b.counsellor_id
@@ -4441,7 +4548,31 @@ export function createPublicRouter(db: Database.Database): Router {
     const mode = b.mode === 'Online' ? 'Online' : b.mode === 'Telephone' ? 'Telephone' : '';
     const clientName = typeof b.client_name === 'string' ? b.client_name.trim() : '';
     const clientRole = b.client_role === 'Parent/Guardian' ? 'Parent/Guardian' : 'Student';
-    const isMinor = Boolean(b.is_minor);
+    const privacyConsentAccepted = b.privacy_consent_accepted === true;
+
+    let profileMinor = false;
+    if (req.user?.id) {
+      const sp = db
+        .prepare('SELECT is_minor, age_bracket FROM student_profiles WHERE user_id = ?')
+        .get(req.user.id) as {is_minor: number; age_bracket: string} | undefined;
+      if (sp && (Number(sp.is_minor) === 1 || sp.age_bracket === 'under_18')) {
+        profileMinor = true;
+      }
+    }
+
+    // Signed-in under-18 students cannot spoof adult status or masquerade as Parent/Guardian to bypass consent
+    if (profileMinor && (clientRole === 'Parent/Guardian' || b.is_minor === false)) {
+      return res.status(400).json({
+        error: 'Accounts registered under 18 cannot bypass guardian consent requirements.',
+      });
+    }
+    if (!profileMinor && typeof b.is_minor !== 'boolean') {
+      return res.status(400).json({
+        error: 'Please explicitly confirm whether the counselling client/student is under 18 years old.',
+      });
+    }
+
+    const isMinor = profileMinor ? true : Boolean(b.is_minor);
     const guardianConsentGiven = Boolean(b.guardian_consent_given);
     const guardianName = typeof b.guardian_name === 'string' ? b.guardian_name.trim() : '';
     const guardianPhone = typeof b.guardian_phone === 'string' ? b.guardian_phone.trim() : '';
@@ -4458,6 +4589,12 @@ export function createPublicRouter(db: Database.Database): Router {
       return res.status(400).json({error: 'Invalid availability slot selection.'});
     }
 
+    if (!privacyConsentAccepted) {
+      return res.status(400).json({
+        error: 'Please acknowledge the Counselling Confidentiality and Privacy Policy notice before booking.',
+      });
+    }
+
     if (!category || !/^\d{4}-\d{2}-\d{2}$/.test(appointmentDate) || !/^\d{2}:\d{2}$/.test(appointmentTime) || !mode) {
       return res.status(400).json({error: 'Counselling category, date, time, and Telephone/Online mode are required.'});
     }
@@ -4467,15 +4604,18 @@ export function createPublicRouter(db: Database.Database): Router {
     if (clientName.length < 2 || contactPhone.length < 7) {
       return res.status(400).json({error: 'Your full name and valid contact telephone number are required.'});
     }
-    if (clientRole === 'Student' && isMinor) {
+    if (isMinor) {
       if (!guardianConsentGiven || guardianName.length < 2 || guardianPhone.length < 7) {
         return res.status(400).json({
-          error: 'Students under 18 require parent/guardian consent confirmation plus parent/guardian name and telephone number.',
+          error: 'Bookings for students under 18 require parent/guardian consent confirmation plus parent/guardian name and telephone number.',
         });
       }
     }
 
-    const bookingRef = `SHSB-${Date.now().toString(36).toUpperCase().slice(-4)}${Math.floor(10 + Math.random() * 89)}`;
+    const bookingRef = `SHSB-${Date.now().toString(36).toUpperCase().slice(-4)}${crypto
+      .randomBytes(4)
+      .toString('hex')
+      .toUpperCase()}`;
     let resolvedAvailabilityId: number | null = null;
 
     try {
@@ -4575,6 +4715,39 @@ export function createPublicRouter(db: Database.Database): Router {
           actorType: 'client',
           actorLabel: clientName,
         });
+
+        db.prepare(
+          `INSERT INTO privacy_consents (
+             user_id, subject_email, consent_type, policy_version, granted,
+             is_minor, guardian_name, guardian_contact, context, ip_address
+           ) VALUES (?, ?, 'counselling_booking_privacy', ?, 1, ?, ?, ?, ?, ?)`
+        ).run(
+          req.user?.id ?? null,
+          contactEmail || req.user?.email || '',
+          CURRENT_POLICY_VERSION,
+          isMinor ? 1 : 0,
+          isMinor ? guardianName : '',
+          isMinor ? guardianPhone : '',
+          `Counselling booking ${bookingRef} (${category})`,
+          req.ip || ''
+        );
+
+        if (isMinor) {
+          db.prepare(
+            `INSERT INTO privacy_consents (
+               user_id, subject_email, consent_type, policy_version, granted,
+               is_minor, guardian_name, guardian_contact, context, ip_address
+             ) VALUES (?, ?, 'counselling_minor_guardian_consent', ?, 1, 1, ?, ?, ?, ?)`
+          ).run(
+            req.user?.id ?? null,
+            contactEmail || req.user?.email || '',
+            CURRENT_POLICY_VERSION,
+            guardianName,
+            guardianPhone,
+            `Guardian consent recorded for minor booking ${bookingRef} (${clientRole}); awaiting counsellor verification`,
+            req.ip || ''
+          );
+        }
       });
       tx();
     } catch (err) {
@@ -4890,6 +5063,8 @@ export function createPublicRouter(db: Database.Database): Router {
     const profileRow = db
       .prepare(
         `SELECT education_level, region, target_exam, current_school, phone,
+                age_bracket, is_minor, guardian_name, guardian_contact, guardian_relationship,
+                guardian_consent_at, privacy_consent_version, privacy_consented_at,
                 notify_admissions, notify_scholarships, notify_exams, notify_counselling, notify_learning, updated_at
          FROM student_profiles
          WHERE user_id = ?`
@@ -4901,6 +5076,14 @@ export function createPublicRouter(db: Database.Database): Router {
           target_exam: string;
           current_school: string;
           phone: string;
+          age_bracket: string;
+          is_minor: number;
+          guardian_name: string;
+          guardian_contact: string;
+          guardian_relationship: string;
+          guardian_consent_at: string;
+          privacy_consent_version: string;
+          privacy_consented_at: string;
           notify_admissions: number;
           notify_scholarships: number;
           notify_exams: number;
@@ -5048,6 +5231,14 @@ export function createPublicRouter(db: Database.Database): Router {
         target_exam: String(profileRow?.target_exam || ''),
         current_school: String(profileRow?.current_school || ''),
         phone: String(profileRow?.phone || ''),
+        age_bracket: String(profileRow?.age_bracket || 'unspecified'),
+        is_minor: profileRow ? Boolean(profileRow.is_minor) : false,
+        guardian_name: String(profileRow?.guardian_name || ''),
+        guardian_contact: String(profileRow?.guardian_contact || ''),
+        guardian_relationship: String(profileRow?.guardian_relationship || ''),
+        guardian_consent_at: String(profileRow?.guardian_consent_at || ''),
+        privacy_consent_version: String(profileRow?.privacy_consent_version || ''),
+        privacy_consented_at: String(profileRow?.privacy_consented_at || ''),
         notify_admissions: profileRow ? Boolean(profileRow.notify_admissions) : true,
         notify_scholarships: profileRow ? Boolean(profileRow.notify_scholarships) : true,
         notify_exams: profileRow ? Boolean(profileRow.notify_exams) : true,
@@ -5093,6 +5284,23 @@ export function createPublicRouter(db: Database.Database): Router {
   router.put('/student/profile', requireAuth, (req, res) => {
     const userId = req.user!.id;
     const b = req.body || {};
+
+    const PROTECTED_AGE_AND_CONSENT_FIELDS = [
+      'age_bracket',
+      'is_minor',
+      'guardian_name',
+      'guardian_contact',
+      'guardian_relationship',
+      'guardian_consent_at',
+      'privacy_consent_version',
+      'privacy_consented_at',
+    ];
+    if (PROTECTED_AGE_AND_CONSENT_FIELDS.some((field) => b[field] !== undefined)) {
+      return res.status(403).json({
+        error:
+          'Age classification, guardian records, and consent timestamps cannot be modified directly. Submit a verified Rectification privacy request instead.',
+      });
+    }
 
     const cleanStr = (val: unknown, maxLen: number): string =>
       typeof val === 'string' ? val.trim().slice(0, maxLen) : '';
@@ -5263,6 +5471,162 @@ export function createPublicRouter(db: Database.Database): Router {
         sanitizeExternalUrl(rawInfo.cssps_portal_url, false, false) || DEFAULT_SUPPORT_INFO.cssps_portal_url,
     };
     res.json({policies, supportInfo});
+  });
+
+  // Act 843 Data Subject Rights Request submission (Access, Rectification, Erasure, Consent Withdrawal, Objection)
+  router.post('/privacy-requests', privacyLimiter, (req, res) => {
+    const b = req.body || {};
+    const ALLOWED_TYPES = new Set([
+      'Access / Export',
+      'Rectification',
+      'Erasure / Deletion',
+      'Consent Withdrawal',
+      'Objection / Restriction',
+    ]);
+    const requesterName =
+      typeof b.requester_name === 'string' && b.requester_name.trim()
+        ? b.requester_name.trim().slice(0, 120)
+        : req.user?.full_name || '';
+
+    const suppliedEmail =
+      typeof b.requester_email === 'string' && b.requester_email.trim()
+        ? b.requester_email.trim().toLowerCase().slice(0, 160)
+        : '';
+
+    if (req.user && suppliedEmail && suppliedEmail !== req.user.email.trim().toLowerCase()) {
+      return res.status(403).json({
+        error: 'Signed-in accounts must submit privacy requests under their own registered email address.',
+      });
+    }
+
+    const requesterEmail = req.user ? req.user.email.trim().toLowerCase() : suppliedEmail;
+    const requesterPhone = typeof b.requester_phone === 'string' ? b.requester_phone.trim().slice(0, 40) : '';
+    const requestType = typeof b.request_type === 'string' ? b.request_type.trim() : '';
+    const details = typeof b.details === 'string' ? b.details.trim().slice(0, 2000) : '';
+    const isMinorSubject = Boolean(b.is_minor_subject);
+    const guardianName = typeof b.guardian_name === 'string' ? b.guardian_name.trim().slice(0, 120) : '';
+    const guardianContact = typeof b.guardian_contact === 'string' ? b.guardian_contact.trim().slice(0, 140) : '';
+
+    if (requesterName.length < 2 || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(requesterEmail)) {
+      return res.status(400).json({error: 'Full name and a valid email address are required.'});
+    }
+    if (!ALLOWED_TYPES.has(requestType)) {
+      return res.status(400).json({error: 'Please select a valid Act 843 privacy request type.'});
+    }
+    if (details.length < 10) {
+      return res.status(400).json({error: 'Please describe your privacy request in at least 10 characters.'});
+    }
+    if (isMinorSubject && (guardianName.length < 2 || guardianContact.length < 7)) {
+      return res.status(400).json({
+        error: 'Requests relating to a minor under 18 require Parent/Guardian name and contact details.',
+      });
+    }
+
+    const existingOpen = db
+      .prepare(
+        `SELECT request_code FROM privacy_requests
+         WHERE lower(trim(requester_email)) = ? AND request_type = ? AND status IN ('Received', 'In Review')
+         LIMIT 1`
+      )
+      .get(requesterEmail, requestType) as {request_code: string} | undefined;
+    if (existingOpen) {
+      return res.status(409).json({
+        error: `An open privacy request (${existingOpen.request_code}) of type "${requestType}" already exists for this email address.`,
+      });
+    }
+
+    const identityVerified = req.user ? 1 : 0;
+    const verificationMethod = req.user ? 'Authenticated Session' : 'Pending Out-of-Band Verification';
+    const requestCode = `PRV-${Date.now().toString(36).toUpperCase().slice(-4)}${crypto
+      .randomBytes(4)
+      .toString('hex')
+      .toUpperCase()}`;
+    const dueRow = db.prepare("SELECT date('now', '+30 days') AS due_date").get() as {due_date: string};
+    const dueDate = dueRow.due_date;
+
+    const tx = db.transaction(() => {
+      db.prepare(
+        `INSERT INTO privacy_requests (
+           request_code, user_id, requester_name, requester_email, requester_phone,
+           request_type, details, is_minor_subject, guardian_name, guardian_contact,
+           status, identity_verified, verification_method, due_date
+         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'Received', ?, ?, ?)`
+      ).run(
+        requestCode,
+        req.user?.id ?? null,
+        requesterName,
+        requesterEmail,
+        requesterPhone,
+        requestType,
+        details,
+        isMinorSubject ? 1 : 0,
+        guardianName,
+        guardianContact,
+        identityVerified,
+        verificationMethod,
+        dueDate
+      );
+
+      // Only write an authoritative consent ledger entry immediately when requester identity is session-verified;
+      // unauthenticated requests must pass out-of-band identity verification before mutating consent records.
+      if (requestType === 'Consent Withdrawal' && req.user) {
+        db.prepare(
+          `INSERT INTO privacy_consents (
+             user_id, subject_email, consent_type, policy_version, granted,
+             is_minor, guardian_name, guardian_contact, context, ip_address
+           ) VALUES (?, ?, 'formal_consent_withdrawal_request', ?, 0, ?, ?, ?, ?, ?)`
+        ).run(
+          req.user.id,
+          requesterEmail,
+          CURRENT_POLICY_VERSION,
+          isMinorSubject ? 1 : 0,
+          guardianName,
+          guardianContact,
+          `Privacy request ${requestCode}: ${details.slice(0, 160)}`,
+          req.ip || ''
+        );
+      }
+
+      logActivity(db, {
+        actorUserId: req.user?.id ?? null,
+        actorEmail: requesterEmail,
+        actorRole: req.user?.role || 'public_visitor',
+        action: 'PRIVACY_REQUEST_SUBMITTED',
+        targetType: 'privacy_request',
+        targetId: requestCode,
+        details: `${requestType} (verified=${identityVerified}; 30-day target due ${dueDate})`,
+        ipAddress: req.ip || '',
+      });
+    });
+    tx();
+
+    return res.status(201).json({
+      ok: true,
+      request_code: requestCode,
+      request_type: requestType,
+      status: 'Received',
+      identity_verified: Boolean(identityVerified),
+      verification_method: verificationMethod,
+      due_date: dueDate,
+      message: req.user
+        ? `Your privacy request (${requestCode}) has been logged with a 30-day target response date of ${dueDate}.`
+        : `Your privacy request (${requestCode}) has been logged and awaits administrator identity verification (30-day target ${dueDate}).`,
+    });
+  });
+
+  router.get('/privacy-requests/mine', requireAuth, (req, res) => {
+    if (!req.user) return res.status(401).json({error: 'Authentication required.'});
+    const requests = db
+      .prepare(
+        `SELECT id, request_code, request_type, details, is_minor_subject, guardian_name, guardian_contact,
+                status, identity_verified, verification_method, due_date, resolution_notes, completed_at, created_at, updated_at
+         FROM privacy_requests
+         WHERE user_id = ?
+         ORDER BY id DESC
+         LIMIT 50`
+      )
+      .all(req.user.id);
+    return res.json({requests});
   });
 
   return router;

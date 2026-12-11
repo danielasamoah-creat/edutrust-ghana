@@ -1,4 +1,4 @@
-import React, {useCallback, useEffect, useMemo, useRef, useState} from 'react';
+import React, {Suspense, useCallback, useEffect, useMemo, useRef, useState} from 'react';
 import type {
   AuthUser,
   DirectorySection,
@@ -21,22 +21,55 @@ import {
   setupNativeExternalLinkHandler,
   setupNativeLifecycle,
 } from './utils/nativeBridge';
-import {SchoolsModule} from './components/SchoolsModule';
-import {StudentGuidanceModule, type StudentGuidanceTab} from './components/StudentGuidanceModule';
-import {ResultsCheckerModule} from './components/ResultsCheckerModule';
-import {CounsellingModule} from './components/CounsellingModule';
-import {LearningCentreModule} from './components/LearningCentreModule';
-import {OpportunitiesModule} from './components/OpportunitiesModule';
-import {ProspectusModule} from './components/ProspectusModule';
-import {HelpPoliciesModule} from './components/HelpPoliciesModule';
-import {AdminWorkspace} from './components/AdminWorkspace';
-import {AuthModal} from './components/AuthModal';
+import {type StudentGuidanceTab} from './components/StudentGuidanceModule';
 import {ErrorBoundary} from './components/ErrorBoundary';
 import {OfflineIndicator} from './components/PWAInstallButton';
 import {AdBanner} from './components/AdBanner';
 import {AppShell, type MainSection, type SearchNavigateOptions} from './components/AppShell';
 import {HomeSection, type PublicOverviewData} from './components/HomeSection';
-import {MySpaceModule} from './components/MySpaceModule';
+
+const SchoolsModule = React.lazy(() =>
+  import('./components/SchoolsModule').then((m) => ({default: m.SchoolsModule}))
+);
+const StudentGuidanceModule = React.lazy(() =>
+  import('./components/StudentGuidanceModule').then((m) => ({default: m.StudentGuidanceModule}))
+);
+const ResultsCheckerModule = React.lazy(() =>
+  import('./components/ResultsCheckerModule').then((m) => ({default: m.ResultsCheckerModule}))
+);
+const CounsellingModule = React.lazy(() =>
+  import('./components/CounsellingModule').then((m) => ({default: m.CounsellingModule}))
+);
+const LearningCentreModule = React.lazy(() =>
+  import('./components/LearningCentreModule').then((m) => ({default: m.LearningCentreModule}))
+);
+const OpportunitiesModule = React.lazy(() =>
+  import('./components/OpportunitiesModule').then((m) => ({default: m.OpportunitiesModule}))
+);
+const ProspectusModule = React.lazy(() =>
+  import('./components/ProspectusModule').then((m) => ({default: m.ProspectusModule}))
+);
+const HelpPoliciesModule = React.lazy(() =>
+  import('./components/HelpPoliciesModule').then((m) => ({default: m.HelpPoliciesModule}))
+);
+const AdminWorkspace = React.lazy(() =>
+  import('./components/AdminWorkspace').then((m) => ({default: m.AdminWorkspace}))
+);
+const MySpaceModule = React.lazy(() =>
+  import('./components/MySpaceModule').then((m) => ({default: m.MySpaceModule}))
+);
+const AuthModal = React.lazy(() =>
+  import('./components/AuthModal').then((m) => ({default: m.AuthModal}))
+);
+
+function SectionLoadingFallback() {
+  return (
+    <div className="rounded-xl border border-[#E0E0E1] bg-white p-10 text-center">
+      <div className="mx-auto h-7 w-7 animate-spin rounded-full border-2 border-[#0B0B60] border-t-transparent" />
+      <p className="mt-3 text-sm font-medium text-[#424248]">Loading section...</p>
+    </div>
+  );
+}
 
 export default function App() {
   const [section, setSection] = useState<MainSection>('home');
@@ -524,6 +557,7 @@ export default function App() {
         }
       >
         <ErrorBoundary>
+          <Suspense fallback={<SectionLoadingFallback />}>
           {section === 'home' && (
             <HomeSection
               overview={overview}
@@ -629,25 +663,28 @@ export default function App() {
               onRefreshUser={loadAuthState}
             />
           )}
+          </Suspense>
         </ErrorBoundary>
       </AppShell>
 
       {showAuthModal && (
-        <AuthModal
-          bootstrapRequired={bootstrapRequired}
-          emailResetAvailable={emailResetAvailable}
-          onClose={() => setShowAuthModal(false)}
-          onAuthenticated={(authUser) => {
-            setUser(authUser);
-            if (authUser.role === 'super_admin' || authUser.role === 'admin') {
-              setBootstrapRequired(false);
-            }
-            setShowAuthModal(false);
-            if (authUser.role !== 'public_user') {
-              setSection('admin');
-            }
-          }}
-        />
+        <Suspense fallback={null}>
+          <AuthModal
+            bootstrapRequired={bootstrapRequired}
+            emailResetAvailable={emailResetAvailable}
+            onClose={() => setShowAuthModal(false)}
+            onAuthenticated={(authUser) => {
+              setUser(authUser);
+              if (authUser.role === 'super_admin' || authUser.role === 'admin') {
+                setBootstrapRequired(false);
+              }
+              setShowAuthModal(false);
+              if (authUser.role !== 'public_user') {
+                setSection('admin');
+              }
+            }}
+          />
+        </Suspense>
       )}
 
       <OfflineIndicator />

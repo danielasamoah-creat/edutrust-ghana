@@ -34,7 +34,6 @@ import {
   X,
   type LucideIcon,
 } from 'lucide-react';
-import {jsPDF} from 'jspdf';
 import {
   ADMISSION_EDUCATION_LEVELS,
   CHECKLIST_PREPARATION_CATEGORIES,
@@ -136,10 +135,27 @@ const CHECKLIST_SCENARIO_PRESETS: Array<{
   },
 ];
 
+const GUEST_KEY_FORMAT_RE = /^(?:guest|chk)-[A-Za-z0-9_-]{12,72}$/;
+
+function createCryptographicGuestKey(): string {
+  const bytes = new Uint8Array(16);
+  if (typeof window !== 'undefined' && window.crypto?.getRandomValues) {
+    window.crypto.getRandomValues(bytes);
+  } else {
+    for (let i = 0; i < bytes.length; i++) {
+      bytes[i] = Math.floor(Math.random() * 256);
+    }
+  }
+  const hex = Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('');
+  return `guest-${hex}`;
+}
+
 function getOrCreateChecklistSessionKey(): string {
   const existing = window.localStorage.getItem('shs_guide_checklist_key');
-  if (existing) return existing;
-  const generated = `chk-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
+  if (existing && GUEST_KEY_FORMAT_RE.test(existing) && !/^user-/i.test(existing)) {
+    return existing;
+  }
+  const generated = createCryptographicGuestKey();
   window.localStorage.setItem('shs_guide_checklist_key', generated);
   return generated;
 }
@@ -566,13 +582,14 @@ export const ProspectusModule: React.FC<ProspectusModuleProps> = ({
         checked_items: nextChecked,
       };
       try {
-        await apiFetch(`/api/public/checklist/${encodeURIComponent(sessionKey)}`, {
-          method: 'PUT',
-          headers: {'Content-Type': 'application/json'},
-          body: JSON.stringify(payload),
-        });
         if (user) {
           await authFetch('/api/public/student/checklist', {
+            method: 'PUT',
+            headers: {'Content-Type': 'application/json'},
+            body: JSON.stringify(payload),
+          });
+        } else {
+          await apiFetch(`/api/public/checklist/${encodeURIComponent(sessionKey)}`, {
             method: 'PUT',
             headers: {'Content-Type': 'application/json'},
             body: JSON.stringify(payload),
@@ -705,8 +722,9 @@ export const ProspectusModule: React.FC<ProspectusModuleProps> = ({
     return !raw && p.requirement_scope !== 'Official School Requirement';
   };
 
-  const downloadChecklistPdf = () => {
+  const downloadChecklistPdf = async () => {
     if (!activeProspectus) return;
+    const {jsPDF} = await import('jspdf');
     const doc = new jsPDF();
     const pageWidth = doc.internal.pageSize.getWidth();
     let y = 18;

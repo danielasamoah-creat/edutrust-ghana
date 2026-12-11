@@ -95,6 +95,14 @@ export function apiUrl(pathOrUrl: string): string {
 
 export function apiFetch(input: RequestInfo | URL, init?: RequestInit): Promise<Response> {
   if (typeof input === 'string') {
+    const method = (init?.method || 'GET').toUpperCase();
+    if (input.startsWith('/api/') && method !== 'GET' && method !== 'HEAD') {
+      const headers = new Headers(init?.headers || undefined);
+      if (!headers.has('X-Requested-With')) {
+        headers.set('X-Requested-With', 'EduTrustApp');
+      }
+      return fetch(apiUrl(input), {...init, headers});
+    }
     return fetch(apiUrl(input), init);
   }
   return fetch(input, init);

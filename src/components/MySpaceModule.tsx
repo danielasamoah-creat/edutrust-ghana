@@ -7,6 +7,8 @@ import {
   Check,
   CheckCircle2,
   ClipboardCheck,
+  Download,
+  FileText,
   Headset,
   KeyRound,
   LogIn,
@@ -16,6 +18,7 @@ import {
   School as SchoolIcon,
   Settings,
   Shield,
+  ShieldCheck,
   Signpost,
   Trash2,
   TrendingUp,
@@ -26,6 +29,8 @@ import type {
   AuthUser,
   OpportunityDeadlineNotification,
   PlatformAnnouncement,
+  PrivacyConsentRecord,
+  PrivacyRequestRecord,
   School,
   StudentCounsellingNotification,
   StudentExamNotification,
@@ -146,6 +151,51 @@ export const MySpaceModule: React.FC<MySpaceModuleProps> = ({
   const [confirmPassword, setConfirmPassword] = useState('');
   const [savingPassword, setSavingPassword] = useState(false);
   const [passwordMsg, setPasswordMsg] = useState<{type: 'ok' | 'err'; text: string} | null>(null);
+
+  // Account deletion form state
+  const [deletePassword, setDeletePassword] = useState('');
+  const [deleteMfaCode, setDeleteMfaCode] = useState('');
+  const [deleteConfirmText, setDeleteConfirmText] = useState('');
+  const [deleteAcknowledge, setDeleteAcknowledge] = useState(false);
+  const [deletingAccount, setDeletingAccount] = useState(false);
+  const [deleteMsg, setDeleteMsg] = useState<string | null>(null);
+
+  // Ghana Act 843 Privacy, Consent Ledger & Rights Requests state
+  const [policyVersion, setPolicyVersion] = useState('2026-12-v2');
+  const [consents, setConsents] = useState<PrivacyConsentRecord[]>([]);
+  const [privacyRequests, setPrivacyRequests] = useState<PrivacyRequestRecord[]>([]);
+  const [exportingData, setExportingData] = useState(false);
+  const [privacyMsg, setPrivacyMsg] = useState<{type: 'ok' | 'err'; text: string} | null>(null);
+  const [prType, setPrType] = useState<PrivacyRequestRecord['request_type']>('Access / Export');
+  const [prDetails, setPrDetails] = useState('');
+  const [prGuardianName, setPrGuardianName] = useState('');
+  const [prGuardianContact, setPrGuardianContact] = useState('');
+  const [submittingPr, setSubmittingPr] = useState(false);
+
+  const loadPrivacyConsents = React.useCallback(async () => {
+    if (!user) return;
+    try {
+      const res = await authFetch('/api/auth/consents');
+      if (res.ok) {
+        const d = (await res.json()) as {
+          policyVersion?: string;
+          consents?: PrivacyConsentRecord[];
+          privacyRequests?: PrivacyRequestRecord[];
+        };
+        if (d.policyVersion) setPolicyVersion(d.policyVersion);
+        setConsents(Array.isArray(d.consents) ? d.consents : []);
+        setPrivacyRequests(Array.isArray(d.privacyRequests) ? d.privacyRequests : []);
+      }
+    } catch {
+      // ignore offline
+    }
+  }, [user]);
+
+  useEffect(() => {
+    if (user && activeTab === 'settings') {
+      void loadPrivacyConsents();
+    }
+  }, [user, activeTab, loadPrivacyConsents]);
 
   // Sync local saved schools on mount
   useEffect(() => {
@@ -372,6 +422,145 @@ export const MySpaceModule: React.FC<MySpaceModuleProps> = ({
       setPasswordMsg({type: 'err', text: 'Network error while updating password.'});
     } finally {
       setSavingPassword(false);
+    }
+  };
+
+  const handleDownloadDataExport = async () => {
+    setPrivacyMsg(null);
+    setExportingData(true);
+    try {
+      const res = await authFetch('/api/auth/export-data');
+      if (!res.ok) {
+        const parsed = await parseApiJson<{error?: string}>(res);
+        setPrivacyMsg({
+          type: 'err',
+          text: parsed.data?.error || 'Could not export your personal data.',
+        });
+        return;
+      }
+      const blob = await res.blob();
+      const url = URL.createObjectURL(blob);
+      const link = document.createElement('a');
+      link.href = url;
+      link.download = 'edutrust-ghana-personal-data.json';
+      document.body.appendChild(link);
+      link.click();
+      link.remove();
+      URL.revokeObjectURL(url);
+      setPrivacyMsg({type: 'ok', text: 'Your portable personal data export (JSON) has been downloaded.'});
+    } catch {
+      setPrivacyMsg({type: 'err', text: 'Network error while exporting personal data.'});
+    } finally {
+      setExportingData(false);
+    }
+  };
+
+  const handleConsentPreference = async (consentType: string, granted: boolean) => {
+    setPrivacyMsg(null);
+    try {
+      const res = await authFetch('/api/auth/consents', {
+        method: 'PUT',
+        headers: {'Content-Type': 'application/json'},
+        body: JSON.stringify({consent_type: consentType, granted}),
+      });
+      const parsed = await parseApiJson<{ok?: boolean; error?: string}>(res);
+      if (!res.ok || !parsed.ok) {
+        setPrivacyMsg({type: 'err', text: parsed.data?.error || 'Could not update consent preference.'});
+        return;
+      }
+      setPrivacyMsg({
+        type: 'ok',
+        text: granted ? 'Privacy consent preference recorded.' : 'Optional consent withdrawn and logged.',
+      });
+      await Promise.all([loadPrivacyConsents(), onRefreshMySpace()]);
+    } catch {
+      setPrivacyMsg({type: 'err', text: 'Network error updating consent record.'});
+    }
+  };
+
+  const handleSubmitPrivacyRequest = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!user) return;
+    setPrivacyMsg(null);
+    if (prDetails.trim().length < 10) {
+      setPrivacyMsg({type: 'err', text: 'Please describe your privacy request in at least 10 characters.'});
+      return;
+    }
+    setSubmittingPr(true);
+    try {
+      const isMinorAcct = Number(mySpaceData?.profile?.is_minor) === 1;
+      const res = await authFetch('/api/public/privacy-requests', {
+        method: 'POST',
+        headers: {'Content-Type': 'application/json'},
+        body: JSON.stringify({
+          requester_name: mySpaceData?.account.full_name || user.full_name,
+          requester_email: user.email,
+          request_type: prType,
+          details: prDetails.trim(),
+          is_minor_subject: isMinorAcct,
+          guardian_name: prGuardianName.trim() || mySpaceData?.profile?.guardian_name || '',
+          guardian_contact: prGuardianContact.trim() || mySpaceData?.profile?.guardian_contact || '',
+        }),
+      });
+      const parsed = await parseApiJson<{ok?: boolean; message?: string; error?: string}>(res);
+      if (!res.ok || !parsed.ok) {
+        setPrivacyMsg({type: 'err', text: parsed.data?.error || 'Could not submit privacy request.'});
+        return;
+      }
+      setPrDetails('');
+      setPrivacyMsg({type: 'ok', text: parsed.data?.message || 'Privacy request logged.'});
+      await Promise.all([loadPrivacyConsents(), onRefreshMySpace()]);
+    } catch {
+      setPrivacyMsg({type: 'err', text: 'Network error submitting privacy request.'});
+    } finally {
+      setSubmittingPr(false);
+    }
+  };
+
+  const handleDeleteAccount = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setDeleteMsg(null);
+    if (!deletePassword) {
+      setDeleteMsg('Enter your current password to confirm account deletion.');
+      return;
+    }
+    if (user?.mfa_enabled && deleteMfaCode.trim().length < 6) {
+      setDeleteMsg('Enter your 6-digit authenticator code to confirm deletion.');
+      return;
+    }
+    if (deleteConfirmText.trim().toUpperCase() !== 'DELETE') {
+      setDeleteMsg('Type DELETE in uppercase to confirm permanent removal of your account.');
+      return;
+    }
+    if (!deleteAcknowledge) {
+      setDeleteMsg('Confirm that you understand your personal account data will be permanently removed.');
+      return;
+    }
+
+    setDeletingAccount(true);
+    try {
+      const res = await authFetch('/api/auth/account', {
+        method: 'DELETE',
+        headers: {'Content-Type': 'application/json'},
+        body: JSON.stringify({
+          currentPassword: deletePassword,
+          mfaCode: user?.mfa_enabled ? deleteMfaCode.trim() : undefined,
+        }),
+      });
+      const parsed = await parseApiJson<{ok?: boolean; error?: string}>(res);
+      if (!res.ok || !parsed.ok || !parsed.data?.ok) {
+        setDeleteMsg(parsed.data?.error || parsed.nonJsonError || 'Could not delete your account.');
+        return;
+      }
+      setDeletePassword('');
+      setDeleteMfaCode('');
+      setDeleteConfirmText('');
+      setDeleteAcknowledge(false);
+      onLogout();
+    } catch {
+      setDeleteMsg('Network error while deleting your account.');
+    } finally {
+      setDeletingAccount(false);
     }
   };
 
@@ -1491,6 +1680,274 @@ export const MySpaceModule: React.FC<MySpaceModuleProps> = ({
                     Account email: <span className="font-medium text-slate-700">{user.email}</span>
                   </p>
                 </div>
+
+                {/* Ghana Data Protection Act 2012 (Act 843) Privacy Rights, Consents & Export */}
+                <div className="rounded-2xl border border-slate-200 bg-white p-5 shadow-xs space-y-4">
+                  <div className="flex items-center gap-2 border-b border-slate-100 pb-3">
+                    <ShieldCheck className="h-4 w-4 text-[#0B0B60]" />
+                    <h3 className="font-display text-sm font-bold text-slate-900">
+                      Privacy Rights &amp; Data Protection (Act 843)
+                    </h3>
+                  </div>
+
+                  <div className="rounded-xl border border-slate-200 bg-slate-50/80 p-3 text-xs text-slate-700 space-y-1">
+                    <div>
+                      <strong>Age Classification:</strong>{' '}
+                      {Number(mySpaceData?.profile?.is_minor) === 1
+                        ? 'Under 18 (Minor Safeguarding Active)'
+                        : mySpaceData?.profile?.age_bracket === '18_plus'
+                          ? '18 Years or Older'
+                          : 'Not yet declared'}
+                    </div>
+                    {Number(mySpaceData?.profile?.is_minor) === 1 && mySpaceData?.profile?.guardian_name && (
+                      <div>
+                        <strong>Recorded Parent/Guardian:</strong> {mySpaceData.profile.guardian_name} (
+                        {mySpaceData.profile.guardian_contact || 'Contact on file'})
+                      </div>
+                    )}
+                    <div>
+                      <strong>Consented Notice Version:</strong>{' '}
+                      <span className="font-mono text-[#0B0B60]">
+                        {mySpaceData?.profile?.privacy_consent_version || policyVersion}
+                      </span>
+                    </div>
+                  </div>
+
+                  <div className="flex flex-wrap gap-2">
+                    <button
+                      type="button"
+                      disabled={exportingData}
+                      onClick={() => void handleDownloadDataExport()}
+                      className="inline-flex min-h-[38px] items-center gap-1.5 rounded-xl bg-[#0B0B60] px-3.5 py-2 text-xs font-bold text-white hover:bg-[#2B40B6] disabled:opacity-60 cursor-pointer"
+                    >
+                      <Download className="h-3.5 w-3.5" />
+                      <span>{exportingData ? 'Preparing JSON…' : 'Download My Data (JSON)'}</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => void handleConsentPreference('all_optional_notifications', false)}
+                      className="inline-flex min-h-[38px] items-center gap-1.5 rounded-xl border border-slate-300 bg-white px-3 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50 cursor-pointer"
+                    >
+                      Withdraw Optional Alert Consents
+                    </button>
+                    {Number(mySpaceData?.profile?.is_minor) === 1 && mySpaceData?.profile?.guardian_consent_at && (
+                      <button
+                        type="button"
+                        onClick={() => void handleConsentPreference('minor_guardian_consent', false)}
+                        className="inline-flex min-h-[38px] items-center gap-1.5 rounded-xl border border-amber-300 bg-amber-50 px-3 py-2 text-xs font-semibold text-amber-900 hover:bg-amber-100 cursor-pointer"
+                      >
+                        Withdraw Minor Guardian Consent
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      onClick={() => void handleConsentPreference('privacy_policy_reconsent', true)}
+                      className="inline-flex min-h-[38px] items-center gap-1.5 rounded-xl border border-[#2563EB]/30 bg-[#2563EB]/5 px-3 py-2 text-xs font-semibold text-[#1D4ED8] hover:bg-[#2563EB]/10 cursor-pointer"
+                    >
+                      Re-Confirm Policy ({policyVersion})
+                    </button>
+                  </div>
+
+                  <form onSubmit={handleSubmitPrivacyRequest} className="border-t border-slate-100 pt-3 space-y-2.5">
+                    <div className="flex items-center gap-1.5 text-xs font-bold text-slate-800">
+                      <FileText className="h-3.5 w-3.5 text-[#0B0B60]" />
+                      <span>Submit Formal Act 843 Subject Rights Request (30-Day Target)</span>
+                    </div>
+                    <select
+                      aria-label="Privacy request type"
+                      value={prType}
+                      onChange={(e) => setPrType(e.target.value as PrivacyRequestRecord['request_type'])}
+                      className="h-9 w-full rounded-xl border border-slate-200 bg-slate-50/70 px-3 text-xs text-slate-900"
+                    >
+                      <option value="Access / Export">Access / Data Portability Request</option>
+                      <option value="Rectification">Correction / Rectification of Records</option>
+                      <option value="Consent Withdrawal">Withdrawal of Consent</option>
+                      <option value="Objection / Restriction">Objection or Processing Restriction</option>
+                      <option value="Erasure / Deletion">Erasure / Deletion Request</option>
+                    </select>
+                    {Number(mySpaceData?.profile?.is_minor) === 1 && (
+                      <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+                        <input
+                          type="text"
+                          value={prGuardianName}
+                          onChange={(e) => setPrGuardianName(e.target.value)}
+                          placeholder="Parent/Guardian Name (optional override)"
+                          className="h-9 rounded-xl border border-slate-200 bg-white px-3 text-xs text-slate-900"
+                        />
+                        <input
+                          type="text"
+                          value={prGuardianContact}
+                          onChange={(e) => setPrGuardianContact(e.target.value)}
+                          placeholder="Guardian Contact (optional)"
+                          className="h-9 rounded-xl border border-slate-200 bg-white px-3 text-xs text-slate-900"
+                        />
+                      </div>
+                    )}
+                    <textarea
+                      rows={2}
+                      required
+                      minLength={10}
+                      value={prDetails}
+                      onChange={(e) => setPrDetails(e.target.value)}
+                      placeholder="Describe the personal data you wish to access, correct, restrict, or erase..."
+                      className="w-full rounded-xl border border-slate-200 bg-slate-50/70 px-3 py-2 text-xs text-slate-900 focus:border-[#2563EB] focus:bg-white focus:outline-none"
+                    />
+                    <button
+                      type="submit"
+                      disabled={submittingPr}
+                      className="inline-flex min-h-[36px] items-center gap-1.5 rounded-xl bg-[#2563EB] px-4 py-1.5 text-xs font-bold text-white hover:bg-[#1D4ED8] disabled:opacity-60 cursor-pointer"
+                    >
+                      {submittingPr ? 'Submitting…' : 'Submit Privacy Request'}
+                    </button>
+                  </form>
+
+                  {privacyMsg && (
+                    <p
+                      className={`rounded-xl px-3 py-2 text-xs font-medium ${
+                        privacyMsg.type === 'ok'
+                          ? 'bg-emerald-50 text-emerald-800'
+                          : 'bg-rose-50 text-rose-700'
+                      }`}
+                    >
+                      {privacyMsg.text}
+                    </p>
+                  )}
+
+                  {privacyRequests.length > 0 && (
+                    <div className="border-t border-slate-100 pt-3 space-y-1.5">
+                      <p className="text-[11px] font-bold uppercase tracking-wide text-slate-500">
+                        Your Privacy Requests ({privacyRequests.length})
+                      </p>
+                      <div className="max-h-36 space-y-1.5 overflow-y-auto pr-1 text-xs">
+                        {privacyRequests.map((r) => (
+                          <div key={r.id} className="rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-2">
+                            <div className="flex items-center justify-between gap-2 font-semibold text-slate-900">
+                              <span className="font-mono text-[#0B0B60]">{r.request_code}</span>
+                              <span>
+                                {r.status} · Due {r.due_date}
+                              </span>
+                            </div>
+                            <div className="text-[11px] text-slate-600">{r.request_type}</div>
+                            {r.resolution_notes && (
+                              <div className="mt-1 text-[11px] text-emerald-800">Note: {r.resolution_notes}</div>
+                            )}
+                          </div>
+                        ))}
+                      </div>
+                    </div>
+                  )}
+
+                  {consents.length > 0 && (
+                    <div className="border-t border-slate-100 pt-3 space-y-1.5">
+                      <p className="text-[11px] font-bold uppercase tracking-wide text-slate-500">
+                        Recent Consent Ledger Entries ({consents.length})
+                      </p>
+                      <div className="max-h-32 space-y-1 overflow-y-auto pr-1 text-[11px] text-slate-600">
+                        {consents.slice(0, 6).map((c) => (
+                          <div key={c.id} className="flex items-center justify-between gap-2 border-b border-slate-100 py-1">
+                            <span>
+                              <strong className="text-slate-800">{c.consent_type}</strong> ·{' '}
+                              {c.granted ? 'Granted' : 'Withdrawn'} ({c.policy_version})
+                            </span>
+                            <span className="font-mono text-slate-500">{c.created_at?.slice(0, 10)}</span>
+                          </div>
+                        ))}
+                      </div>
+                    </div>
+                  )}
+
+                  <p className="text-[11px] leading-relaxed text-slate-500">
+                    Technical controls here support data subject rights under Ghana’s Data Protection Act, 2012 (Act 843); formal legal counsel review and Data Protection Commission (DPC) registration remain separate administrative steps.
+                  </p>
+                </div>
+
+                <form
+                  onSubmit={handleDeleteAccount}
+                  className="rounded-2xl border border-rose-200 bg-rose-50/40 p-5 shadow-xs space-y-3"
+                >
+                  <div className="flex items-center gap-2 border-b border-rose-200/80 pb-2.5">
+                    <Trash2 className="h-4 w-4 text-rose-700" />
+                    <h3 className="font-display text-sm font-bold text-rose-950">Delete My Account</h3>
+                  </div>
+                  <p className="text-xs leading-relaxed text-slate-700">
+                    Deleting your account permanently removes your profile, saved schools, bookmarks, exam and
+                    checklist progress, and immediately signs out all active sessions. Safeguarding, counselling
+                    bookings, support history, and system audit records are retained under EduTrust Ghana compliance
+                    and safeguarding rules without active login access.
+                  </p>
+
+                  <label className="block">
+                    <span className="text-xs font-semibold text-slate-700">Current Password</span>
+                    <input
+                      type="password"
+                      value={deletePassword}
+                      onChange={(e) => setDeletePassword(e.target.value)}
+                      autoComplete="current-password"
+                      required
+                      placeholder="Verify your password"
+                      className="mt-1 h-10 w-full rounded-xl border border-slate-200 bg-white px-3 text-sm text-slate-900 focus:border-rose-600 focus:outline-none"
+                    />
+                  </label>
+
+                  {user.mfa_enabled && (
+                    <label className="block">
+                      <span className="text-xs font-semibold text-slate-700">
+                        6-Digit Authenticator Code (MFA)
+                      </span>
+                      <input
+                        type="text"
+                        inputMode="numeric"
+                        maxLength={6}
+                        value={deleteMfaCode}
+                        onChange={(e) => setDeleteMfaCode(e.target.value)}
+                        required
+                        placeholder="000000"
+                        className="mt-1 h-10 w-full rounded-xl border border-slate-200 bg-white px-3 font-mono text-sm tracking-widest text-slate-900 focus:border-rose-600 focus:outline-none"
+                      />
+                    </label>
+                  )}
+
+                  <label className="block">
+                    <span className="text-xs font-semibold text-slate-700">
+                      Type <strong className="font-mono text-rose-800">DELETE</strong> to confirm
+                    </span>
+                    <input
+                      type="text"
+                      value={deleteConfirmText}
+                      onChange={(e) => setDeleteConfirmText(e.target.value)}
+                      required
+                      placeholder="DELETE"
+                      className="mt-1 h-10 w-full rounded-xl border border-slate-200 bg-white px-3 font-mono text-sm text-slate-900 focus:border-rose-600 focus:outline-none"
+                    />
+                  </label>
+
+                  <label className="flex items-start gap-2.5 text-xs text-slate-700 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={deleteAcknowledge}
+                      onChange={(e) => setDeleteAcknowledge(e.target.checked)}
+                      className="mt-0.5 h-4 w-4 rounded border-slate-300 text-rose-700 focus:ring-rose-600"
+                    />
+                    <span>
+                      I understand that this action permanently deletes my personal account and cannot be undone.
+                    </span>
+                  </label>
+
+                  {deleteMsg && (
+                    <p className="rounded-xl border border-rose-200 bg-white px-3 py-2 text-xs font-medium text-rose-700">
+                      {deleteMsg}
+                    </p>
+                  )}
+
+                  <button
+                    type="submit"
+                    disabled={deletingAccount}
+                    className="inline-flex min-h-[42px] items-center gap-2 rounded-xl border border-rose-300 bg-rose-700 px-4 py-2 text-xs font-bold text-white hover:bg-rose-800 disabled:opacity-60 cursor-pointer"
+                  >
+                    <Trash2 className="h-4 w-4" />
+                    <span>{deletingAccount ? 'Deleting Account…' : 'Permanently Delete Account'}</span>
+                  </button>
+                </form>
               </div>
             </div>
           )}

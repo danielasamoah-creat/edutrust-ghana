@@ -1,6 +1,5 @@
 import React, {useEffect, useMemo, useState} from 'react';
 import {AlertTriangle, CheckCircle2, Compass, FileDown, Printer, SlidersHorizontal} from 'lucide-react';
-import {jsPDF} from 'jspdf';
 import type {Programme, School, Subject, SubjectCombination} from '../types';
 import {apiFetch} from '../utils/apiConfig';
 import {saveJsPdfDocument} from '../utils/nativeBridge';
@@ -152,8 +151,9 @@ export const ToolsModule: React.FC<ToolsModuleProps> = ({
     }
   };
 
-  const downloadSelectionPdf = () => {
+  const downloadSelectionPdf = async () => {
     if (!selectionResult) return;
+    const {jsPDF} = await import('jspdf');
     const doc = new jsPDF();
     doc.setFontSize(16);
     doc.text('EduTrust Ghana — Provisional School Selection Guidance Report', 14, 20);

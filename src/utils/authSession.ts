@@ -70,6 +70,10 @@ export function authFetch(input: RequestInfo | URL, init: RequestInit = {}): Pro
   if (memorySessionToken && !headers.has('Authorization')) {
     headers.set('Authorization', `Bearer ${memorySessionToken}`);
   }
+  const method = (init.method || 'GET').toUpperCase();
+  if (method !== 'GET' && method !== 'HEAD' && !headers.has('X-Requested-With')) {
+    headers.set('X-Requested-With', 'EduTrustApp');
+  }
   const target = typeof input === 'string' ? apiUrl(input) : input;
   return fetch(target, {
     ...init,

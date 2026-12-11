@@ -28,15 +28,25 @@ import {
   validateUploadedFileMagicBytes,
 } from '../security.ts';
 import {getSmtpStatus, verifySmtpConnection} from '../email.ts';
-import {checkpointDb, getSupportAttachmentsDir, getUploadsDir, recordBookingHistory} from '../db.ts';
+import {
+  checkpointDb,
+  getSupportAttachmentsDir,
+  getUploadsDir,
+  recordBookingHistory,
+  runDataRetentionCleanup,
+} from '../db.ts';
 import {
   ADMISSION_EDUCATION_LEVELS,
+  GUARDIAN_VERIFICATION_METHODS,
   LEARNING_CATEGORIES,
   OPPORTUNITY_FUNDING_TYPES,
   OPPORTUNITY_TYPES,
   PROSPECTUS_DISTRIBUTION_PERMISSIONS,
   SCHOLARSHIP_CATEGORIES,
 } from '../../types.ts';
+import {CURRENT_POLICY_VERSION} from '../policiesDefaults.ts';
+
+const ALLOWED_GUARDIAN_METHODS = new Set<string>(GUARDIAN_VERIFICATION_METHODS);
 import {buildSupportInfo, DEFAULT_SUPPORT_INFO, parsePoliciesSetting, type PolicyItem} from '../policiesDefaults.ts';
 import {getLearningMaterialsDir} from '../learningPdfs.ts';
 
@@ -156,11 +166,8 @@ function canAccessCandidate(
   if (!user) return false;
   if (isAdminRole(user.role)) return true;
   if (user.role !== 'teacher') return false;
-  if (!user.assigned_school_id) return true;
-  return (
-    candidate.preferred_school_id === user.assigned_school_id ||
-    candidate.assigned_teacher_id === user.id
-  );
+  if (!user.assigned_school_id) return false;
+  return candidate.preferred_school_id === user.assigned_school_id;
 }
 
 function defaultInstitutionCategoryForSection(section: string): string {
@@ -261,13 +268,11 @@ export function createAdminRouter(db: Database.Database): Router {
       if (req.user?.assigned_school_id) {
         totalCandidates = (
           db
-            .prepare(
-              'SELECT COUNT(*) AS cnt FROM candidates WHERE is_archived = 0 AND (preferred_school_id = ? OR assigned_teacher_id = ?)'
-            )
-            .get(req.user.assigned_school_id, req.user.id) as {cnt: number}
+            .prepare('SELECT COUNT(*) AS cnt FROM candidates WHERE is_archived = 0 AND preferred_school_id = ?')
+            .get(req.user.assigned_school_id) as {cnt: number}
         ).cnt;
       } else {
-        totalCandidates = (db.prepare('SELECT COUNT(*) AS cnt FROM candidates WHERE is_archived = 0').get() as {cnt: number}).cnt;
+        totalCandidates = 0;
       }
     }
 
@@ -522,6 +527,12 @@ export function createAdminRouter(db: Database.Database): Router {
         schoolsByCategory,
       },
       recentActivities,
+      teacherScope: isTeacher
+        ? {
+            assigned_school_id: req.user?.assigned_school_id ?? null,
+            candidate_access_enabled: Boolean(req.user?.assigned_school_id),
+          }
+        : null,
     });
   });
 
@@ -2666,9 +2677,15 @@ export function createAdminRouter(db: Database.Database): Router {
     `;
     const params: unknown[] = [];
 
-    if (req.user?.role === 'teacher' && req.user.assigned_school_id) {
-      sql += ' AND (c.preferred_school_id = ? OR c.assigned_teacher_id = ?)';
-      params.push(req.user.assigned_school_id, req.user.id);
+    if (req.user?.role === 'teacher') {
+      if (!req.user.assigned_school_id) {
+        return res.status(403).json({
+          error:
+            'Your teacher account has not been assigned to a school by an Administrator yet. Candidate access is blocked until a school assignment is configured.',
+        });
+      }
+      sql += ' AND c.preferred_school_id = ?';
+      params.push(req.user.assigned_school_id);
     }
     if (typeof q === 'string' && q.trim()) {
       sql += ' AND (c.full_name LIKE ? OR c.candidate_code LIKE ? OR c.current_school LIKE ?)';
@@ -2733,7 +2750,22 @@ export function createAdminRouter(db: Database.Database): Router {
     if (dup) {
       return res.status(409).json({error: `Candidate ID ${cleanCode} already exists.`});
     }
-    const preferredSchoolId = b.preferred_school_id ? Number(b.preferred_school_id) : null;
+    let preferredSchoolId = b.preferred_school_id ? Number(b.preferred_school_id) : null;
+    if (req.user?.role === 'teacher') {
+      if (!req.user.assigned_school_id) {
+        return res.status(403).json({
+          error:
+            'Your teacher account has not been assigned to a school by an Administrator yet. Adding candidates is blocked until a school assignment is configured.',
+        });
+      }
+      if (preferredSchoolId !== null && preferredSchoolId !== req.user.assigned_school_id) {
+        return res.status(403).json({
+          error: 'Teachers may only add candidates assigned to their own school.',
+        });
+      }
+      preferredSchoolId = req.user.assigned_school_id;
+    }
+
     const aggScore =
       b.aggregate_score !== undefined && b.aggregate_score !== '' && b.aggregate_score !== null
         ? Number(b.aggregate_score)
@@ -2810,11 +2842,20 @@ export function createAdminRouter(db: Database.Database): Router {
     }
 
     const preferredSchoolIdProvided = b.preferred_school_id !== undefined;
-    const nextPreferredSchoolId = preferredSchoolIdProvided
+    let nextPreferredSchoolId = preferredSchoolIdProvided
       ? b.preferred_school_id
         ? Number(b.preferred_school_id)
         : null
       : existing.preferred_school_id;
+    if (req.user?.role === 'teacher') {
+      if (!req.user.assigned_school_id) {
+        return res.status(403).json({error: 'Teacher school assignment is required to modify candidate records.'});
+      }
+      if (preferredSchoolIdProvided && Number(b.preferred_school_id || 0) !== req.user.assigned_school_id) {
+        return res.status(403).json({error: 'Teachers cannot reassign candidates to another school.'});
+      }
+      nextPreferredSchoolId = req.user.assigned_school_id;
+    }
 
     db.prepare(
       `UPDATE candidates SET
@@ -2903,9 +2944,15 @@ export function createAdminRouter(db: Database.Database): Router {
   router.get('/export/candidates.csv', requireRole(...CANDIDATE_ROLES), (req, res) => {
     let sql = 'SELECT * FROM candidates WHERE is_archived = 0';
     const params: unknown[] = [];
-    if (req.user?.role === 'teacher' && req.user.assigned_school_id) {
-      sql += ' AND (preferred_school_id = ? OR assigned_teacher_id = ?)';
-      params.push(req.user.assigned_school_id, req.user.id);
+    if (req.user?.role === 'teacher') {
+      if (!req.user.assigned_school_id) {
+        return res.status(403).json({
+          error:
+            'Your teacher account has not been assigned to a school by an Administrator yet. Candidate export is blocked until a school assignment is configured.',
+        });
+      }
+      sql += ' AND preferred_school_id = ?';
+      params.push(req.user.assigned_school_id);
     }
     sql += ' ORDER BY id DESC';
     const rows = db.prepare(sql).all(...params) as Array<Record<string, unknown>>;
@@ -4134,7 +4181,11 @@ export function createAdminRouter(db: Database.Database): Router {
     const safeProvider = ['Manual', 'Paystack', 'Flutterwave', 'Hubtel'].includes(provider) ? provider : 'Manual';
     // Never fabricate external gateway verification: external providers stay 'Pending' until signed webhook arrives
     const status = safeProvider === 'Manual' ? 'Recorded' : 'Pending';
-    const isTestFlag = Number(adExists.is_test_data || 0) === 1 || Boolean(req.body?.is_test_data) ? 1 : 0;
+    const providerUsingTestKey =
+      (safeProvider === 'Paystack' && String(process.env.PAYSTACK_SECRET_KEY || '').trim().startsWith('sk_test_')) ||
+      (safeProvider === 'Flutterwave' && String(process.env.FLUTTERWAVE_SECRET_KEY || '').trim().startsWith('FLWSECK_TEST'));
+    const isTestFlag =
+      Number(adExists.is_test_data || 0) === 1 || Boolean(req.body?.is_test_data) || providerUsingTestKey ? 1 : 0;
     const info = db
       .prepare(
         `INSERT INTO ad_payments (advertisement_id, provider, reference, amount_ghs, status, notes, recorded_by, is_test_data)
@@ -4248,6 +4299,30 @@ export function createAdminRouter(db: Database.Database): Router {
       validSchoolId = parsedId;
     }
 
+    if (req.user?.role === 'teacher') {
+      if (!req.user.assigned_school_id) {
+        try {
+          fs.unlinkSync(req.file.path);
+        } catch {
+          // ignore cleanup failure
+        }
+        return res.status(403).json({
+          error: 'Teacher accounts must be assigned to a school before uploading documents.',
+        });
+      }
+      if (validSchoolId !== null && validSchoolId !== req.user.assigned_school_id) {
+        try {
+          fs.unlinkSync(req.file.path);
+        } catch {
+          // ignore cleanup failure
+        }
+        return res.status(403).json({
+          error: 'Teachers may only upload documents for their own assigned school.',
+        });
+      }
+      validSchoolId = req.user.assigned_school_id;
+    }
+
     const safeOriginalName =
       path.basename(req.file.originalname).replace(/[\r\n\t\0]/g, '').slice(0, 180) || req.file.filename;
 
@@ -4283,9 +4358,55 @@ export function createAdminRouter(db: Database.Database): Router {
     });
   });
 
-  router.get('/uploads', requireRole(...UPLOAD_ROLES), (_req, res) => {
+  router.get('/uploads', requireRole(...UPLOAD_ROLES), (req, res) => {
+    if (req.user?.role === 'teacher') {
+      if (!req.user.assigned_school_id) {
+        return res.status(403).json({
+          error: 'Teacher accounts require an assigned school before accessing school documents.',
+        });
+      }
+      const docs = db
+        .prepare('SELECT * FROM uploaded_documents WHERE school_id = ? ORDER BY id DESC')
+        .all(req.user.assigned_school_id);
+      return res.json({documents: docs});
+    }
     const docs = db.prepare('SELECT * FROM uploaded_documents ORDER BY id DESC').all();
     res.json({documents: docs});
+  });
+
+  router.get('/uploads/:id/file', requireRole(...UPLOAD_ROLES), (req, res) => {
+    const id = Number(req.params.id);
+    if (!Number.isInteger(id) || id <= 0) {
+      return res.status(400).json({error: 'Invalid document ID.'});
+    }
+    const doc = db
+      .prepare('SELECT id, original_name, stored_name, mime_type, school_id FROM uploaded_documents WHERE id = ?')
+      .get(id) as
+      | {id: number; original_name: string; stored_name: string; mime_type: string; school_id: number | null}
+      | undefined;
+    if (!doc) {
+      return res.status(404).json({error: 'Uploaded document not found.'});
+    }
+    if (req.user?.role === 'teacher') {
+      if (!req.user.assigned_school_id || doc.school_id !== req.user.assigned_school_id) {
+        return res.status(403).json({
+          error: 'Teachers may only download uploaded documents assigned to their own school.',
+        });
+      }
+    }
+    const uploadsDir = path.resolve(getUploadsDir());
+    const safeFile = path.basename(doc.stored_name || '');
+    const resolvedPath = path.resolve(uploadsDir, safeFile);
+    if (!safeFile || !resolvedPath.startsWith(uploadsDir + path.sep) || !fs.existsSync(resolvedPath)) {
+      return res.status(404).json({error: 'Uploaded file is missing from storage.'});
+    }
+    const downloadName = path.basename(doc.original_name || safeFile).replace(/["\r\n]/g, '');
+    res.setHeader('Content-Type', doc.mime_type || 'application/octet-stream');
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('Content-Security-Policy', "default-src 'none'");
+    res.setHeader('Cache-Control', 'private, no-store');
+    res.setHeader('Content-Disposition', `attachment; filename="${downloadName}"`);
+    return res.sendFile(resolvedPath);
   });
 
   // --- USERS, ROLES, SETTINGS, AUDIT LOGS, BACKUPS (ADMIN ONLY) ---
@@ -4453,12 +4574,22 @@ export function createAdminRouter(db: Database.Database): Router {
       return res.status(403).json({error: 'Only a Super Administrator can promote a user to Super Administrator.'});
     }
 
-    const nextAssignedSchoolId =
-      assigned_school_id !== undefined
-        ? assigned_school_id
-          ? Number(assigned_school_id)
-          : null
-        : target.assigned_school_id;
+    let nextAssignedSchoolId: number | null = target.assigned_school_id;
+    if (assigned_school_id !== undefined) {
+      if (assigned_school_id === null || String(assigned_school_id).trim() === '') {
+        nextAssignedSchoolId = null;
+      } else {
+        const parsedSchoolId = Number(assigned_school_id);
+        if (!Number.isInteger(parsedSchoolId) || parsedSchoolId <= 0) {
+          return res.status(400).json({error: 'Invalid assigned school ID.'});
+        }
+        const schoolExists = db.prepare('SELECT id FROM schools WHERE id = ?').get(parsedSchoolId);
+        if (!schoolExists) {
+          return res.status(400).json({error: 'Assigned institution does not exist.'});
+        }
+        nextAssignedSchoolId = parsedSchoolId;
+      }
+    }
 
     db.prepare(
       `UPDATE users SET
@@ -5616,7 +5747,9 @@ export function createAdminRouter(db: Database.Database): Router {
         `SELECT cb.id, cb.booking_ref, cb.category, cb.counsellor_id, c.display_name AS counsellor_name,
           cb.availability_id, cb.appointment_date, cb.appointment_time, cb.mode,
           cb.client_name, cb.client_role, cb.is_minor, cb.guardian_consent_given,
-          cb.guardian_name, cb.guardian_phone, cb.contact_phone, cb.contact_email,
+          cb.guardian_name, cb.guardian_phone, cb.guardian_verified, cb.guardian_verification_method, cb.guardian_verified_at,
+          cb.safeguarding_flag, cb.safeguarding_escalated_at,
+          cb.contact_phone, cb.contact_email,
           cb.topic_summary, cb.status, cb.counsellor_response, cb.reschedule_reason, cb.created_at, cb.updated_at
          FROM counselling_bookings cb
          LEFT JOIN counsellors c ON c.id = cb.counsellor_id
@@ -5645,7 +5778,11 @@ export function createAdminRouter(db: Database.Database): Router {
 
     const existing = db
       .prepare(
-        'SELECT id, booking_ref, counsellor_id, availability_id, appointment_date, appointment_time, mode, status, counsellor_response FROM counselling_bookings WHERE id = ?'
+        `SELECT id, booking_ref, counsellor_id, availability_id, appointment_date, appointment_time,
+                mode, status, counsellor_response, is_minor, guardian_consent_given,
+                guardian_verified, guardian_verified_by, guardian_verified_at,
+                guardian_verification_method, guardian_verification_notes
+         FROM counselling_bookings WHERE id = ?`
       )
       .get(id) as
       | {
@@ -5658,6 +5795,13 @@ export function createAdminRouter(db: Database.Database): Router {
           mode: string;
           status: string;
           counsellor_response: string;
+          is_minor: number;
+          guardian_consent_given: number;
+          guardian_verified: number;
+          guardian_verified_by: number | null;
+          guardian_verified_at: string;
+          guardian_verification_method: string;
+          guardian_verification_notes: string;
         }
       | undefined;
     if (!existing) return res.status(404).json({error: 'Booking not found.'});
@@ -5789,6 +5933,51 @@ export function createAdminRouter(db: Database.Database): Router {
 
         const effectiveStatus =
           scheduleChanged && nextStatus === existing.status && isActiveTarget ? 'Rescheduled' : nextStatus;
+        const prevGuardianVerified = Number(existing.guardian_verified || 0);
+        const nextGuardianVerified =
+          typeof b.guardian_verified === 'boolean' ? (b.guardian_verified ? 1 : 0) : prevGuardianVerified;
+        const prevVerificationMethod = String(existing.guardian_verification_method || '');
+        const suppliedMethod =
+          typeof b.guardian_verification_method === 'string' ? b.guardian_verification_method.trim() : '';
+        const nextVerificationMethod =
+          nextGuardianVerified === 1
+            ? suppliedMethod || (prevGuardianVerified === 1 ? prevVerificationMethod : '')
+            : '';
+        const nextVerificationNotes =
+          nextGuardianVerified === 1
+            ? typeof b.guardian_verification_notes === 'string'
+              ? b.guardian_verification_notes.trim().slice(0, 500)
+              : String(existing.guardian_verification_notes || '')
+            : '';
+
+        if (
+          nextGuardianVerified === 1 &&
+          (prevGuardianVerified === 0 || suppliedMethod !== '' || !nextVerificationMethod) &&
+          !ALLOWED_GUARDIAN_METHODS.has(nextVerificationMethod) &&
+          !(prevGuardianVerified === 1 && nextVerificationMethod === 'Legacy Verified Flag' && suppliedMethod === '')
+        ) {
+          throw new Error('GUARDIAN_METHOD_REQUIRED');
+        }
+        if (
+          Number(existing.is_minor || 0) === 1 &&
+          (effectiveStatus === 'Confirmed' || effectiveStatus === 'Completed') &&
+          (Number(existing.guardian_consent_given || 0) !== 1 || nextGuardianVerified !== 1)
+        ) {
+          throw new Error('MINOR_GUARDIAN_UNVERIFIED');
+        }
+        const guardianVerifiedByVal =
+          nextGuardianVerified === 1
+            ? prevGuardianVerified === 1 && existing.guardian_verified_by
+              ? existing.guardian_verified_by
+              : (req.user?.id ?? null)
+            : null;
+        const guardianVerifiedAtVal =
+          nextGuardianVerified === 1
+            ? prevGuardianVerified === 1 && existing.guardian_verified_at
+              ? existing.guardian_verified_at
+              : new Date().toISOString()
+            : '';
+
         const cleanResponse =
           typeof b.counsellor_response === 'string' ? b.counsellor_response.trim().slice(0, 1000) : null;
         const responseChanged =
@@ -5802,6 +5991,11 @@ export function createAdminRouter(db: Database.Database): Router {
             appointment_time = ?,
             mode = ?,
             status = ?,
+            guardian_verified = ?,
+            guardian_verified_by = ?,
+            guardian_verified_at = ?,
+            guardian_verification_method = ?,
+            guardian_verification_notes = ?,
             counsellor_response = COALESCE(?, counsellor_response),
             reschedule_reason = COALESCE(?, reschedule_reason),
             updated_by = ?,
@@ -5814,6 +6008,11 @@ export function createAdminRouter(db: Database.Database): Router {
           nextTime,
           nextMode,
           effectiveStatus,
+          nextGuardianVerified,
+          guardianVerifiedByVal,
+          guardianVerifiedAtVal,
+          nextVerificationMethod,
+          nextVerificationNotes,
           cleanResponse,
           typeof b.reschedule_reason === 'string' ? b.reschedule_reason.trim().slice(0, 300) : null,
           req.user?.id ?? null,
@@ -5859,10 +6058,47 @@ export function createAdminRouter(db: Database.Database): Router {
             actorLabel: req.user?.full_name || req.user?.email || 'Administrator',
           });
         }
+
+        if (nextGuardianVerified !== prevGuardianVerified || nextVerificationMethod !== prevVerificationMethod) {
+          recordBookingHistory(db, {
+            bookingId: id,
+            bookingRef: existing.booking_ref,
+            action: nextGuardianVerified === 1 ? 'GUARDIAN_VERIFIED' : 'GUARDIAN_VERIFICATION_CLEARED',
+            previousStatus: existing.status,
+            newStatus: effectiveStatus,
+            previousCounsellorId: existing.counsellor_id,
+            newCounsellorId: nextCounsellorId,
+            previousAvailabilityId: resolvedAvailabilityId,
+            newAvailabilityId: resolvedAvailabilityId,
+            previousDate: nextDate,
+            previousTime: nextTime,
+            newDate: nextDate,
+            newTime: nextTime,
+            mode: nextMode,
+            reason:
+              nextGuardianVerified === 1
+                ? `Admin verified parent/guardian consent via ${nextVerificationMethod}${nextVerificationNotes ? ` — ${nextVerificationNotes}` : ''}`
+                : 'Guardian consent verification cleared',
+            actorType: 'admin',
+            actorUserId: req.user?.id ?? null,
+            actorLabel: req.user?.full_name || req.user?.email || 'Administrator',
+          });
+        }
       });
       tx();
     } catch (err) {
       const msg = err instanceof Error ? err.message : '';
+      if (msg === 'GUARDIAN_METHOD_REQUIRED') {
+        return res.status(400).json({
+          error: `Select a valid Parent/Guardian verification method (${GUARDIAN_VERIFICATION_METHODS.join(', ')}) before verifying guardian consent.`,
+        });
+      }
+      if (msg === 'MINOR_GUARDIAN_UNVERIFIED') {
+        return res.status(400).json({
+          error:
+            'Minor counselling sessions require Parent/Guardian consent verification before confirming or completing the appointment.',
+        });
+      }
       if (msg === 'UNAPPROVED_COUNSELLOR') {
         return res.status(400).json({error: 'Assigned counsellor must be Approved and have an active account.'});
       }
@@ -6517,6 +6753,213 @@ export function createAdminRouter(db: Database.Database): Router {
       ipAddress: req.ip || '',
     });
     res.json({ok: true});
+  });
+
+  // --- ACT 843 PRIVACY GOVERNANCE, CONSENT LEDGER & DATA RETENTION (ADMIN ONLY) ---
+  router.get('/privacy', requireRole(...ADMIN_ROLES), (_req, res) => {
+    const privacyRequests = db
+      .prepare(
+        `SELECT pr.*, u.full_name AS handled_by_name
+         FROM privacy_requests pr
+         LEFT JOIN users u ON u.id = pr.handled_by
+         ORDER BY CASE WHEN pr.status IN ('Received', 'In Review') THEN 0 ELSE 1 END, pr.due_date ASC, pr.id DESC
+         LIMIT 150`
+      )
+      .all();
+
+    const privacyConsents = db
+      .prepare(
+        `SELECT id, user_id, subject_email, consent_type, policy_version, granted, is_minor,
+                guardian_name, guardian_contact, context, created_at
+         FROM privacy_consents
+         ORDER BY id DESC
+         LIMIT 120`
+      )
+      .all();
+
+    const summary = db
+      .prepare(
+        `SELECT
+           (SELECT COUNT(*) FROM privacy_requests WHERE status IN ('Received', 'In Review')) AS openRequestsCount,
+           (SELECT COUNT(*) FROM privacy_requests) AS totalRequestsCount,
+           (SELECT COUNT(*) FROM privacy_consents WHERE granted = 1) AS grantedConsentsCount,
+           (SELECT COUNT(*) FROM privacy_consents WHERE granted = 0) AS withdrawnConsentsCount,
+           (SELECT COUNT(*) FROM student_profiles WHERE is_minor = 1) AS registeredMinorsCount,
+           (SELECT COUNT(*) FROM counselling_bookings WHERE safeguarding_flag = 1) AS safeguardingFlaggedCount`
+      )
+      .get();
+
+    const retentionPreview = runDataRetentionCleanup(db, {dryRun: true});
+
+    res.json({
+      privacyRequests,
+      privacyConsents,
+      summary,
+      retentionPreview,
+    });
+  });
+
+  router.patch('/privacy/requests/:id', requireRole(...ADMIN_ROLES), (req, res) => {
+    const id = Number(req.params.id);
+    if (!Number.isInteger(id) || id <= 0) {
+      return res.status(400).json({error: 'Invalid privacy request ID.'});
+    }
+    const existing = db
+      .prepare(
+        `SELECT id, request_code, user_id, requester_email, request_type, is_minor_subject,
+                guardian_name, guardian_contact, status, identity_verified, verification_method, resolution_notes
+         FROM privacy_requests WHERE id = ?`
+      )
+      .get(id) as
+      | {
+          id: number;
+          request_code: string;
+          user_id: number | null;
+          requester_email: string;
+          request_type: string;
+          is_minor_subject: number;
+          guardian_name: string;
+          guardian_contact: string;
+          status: string;
+          identity_verified: number;
+          verification_method: string;
+          resolution_notes: string;
+        }
+      | undefined;
+    if (!existing) {
+      return res.status(404).json({error: 'Privacy request not found.'});
+    }
+
+    const ALLOWED_STATUSES = ['Received', 'In Review', 'Completed', 'Declined'];
+    const nextStatus =
+      typeof req.body?.status === 'string' && ALLOWED_STATUSES.includes(req.body.status)
+        ? req.body.status
+        : existing.status;
+    const resolutionNotes =
+      typeof req.body?.resolution_notes === 'string'
+        ? req.body.resolution_notes.trim().slice(0, 1500)
+        : null;
+    const effectiveNotes = resolutionNotes ?? existing.resolution_notes;
+
+    const prevVerified = Number(existing.identity_verified || 0);
+    const nextIdentityVerified =
+      typeof req.body?.identity_verified === 'boolean'
+        ? req.body.identity_verified
+          ? 1
+          : 0
+        : prevVerified;
+
+    if (nextStatus === 'Completed' && nextIdentityVerified !== 1) {
+      return res.status(400).json({
+        error:
+          'Unauthenticated privacy requests require explicit administrator identity verification (identity_verified: true) before marking Completed.',
+      });
+    }
+    if (prevVerified === 0 && nextIdentityVerified === 1 && effectiveNotes.trim().length < 10) {
+      return res.status(400).json({
+        error:
+          'Provide at least 10 characters in resolution_notes documenting how the data subject identity was verified out-of-band.',
+      });
+    }
+
+    const nextVerificationMethod =
+      nextIdentityVerified === 1
+        ? prevVerified === 1
+          ? existing.verification_method || 'Authenticated Session'
+          : 'Admin Out-of-Band Verification'
+        : 'Pending Out-of-Band Verification';
+
+    const isTerminal = nextStatus === 'Completed' || nextStatus === 'Declined';
+
+    const tx = db.transaction(() => {
+      db.prepare(
+        `UPDATE privacy_requests
+         SET status = ?,
+             identity_verified = ?,
+             verification_method = ?,
+             resolution_notes = COALESCE(?, resolution_notes),
+             handled_by = ?,
+             completed_at = CASE WHEN ? THEN CASE WHEN completed_at = '' THEN datetime('now') ELSE completed_at END ELSE '' END,
+             updated_at = datetime('now')
+         WHERE id = ?`
+      ).run(
+        nextStatus,
+        nextIdentityVerified,
+        nextVerificationMethod,
+        resolutionNotes,
+        req.user?.id ?? null,
+        isTerminal ? 1 : 0,
+        id
+      );
+
+      if (prevVerified === 0 && nextIdentityVerified === 1) {
+        logActivity(db, {
+          actorUserId: req.user?.id,
+          actorEmail: req.user?.email,
+          actorRole: req.user?.role,
+          action: 'PRIVACY_REQUEST_IDENTITY_VERIFIED',
+          targetType: 'privacy_request',
+          targetId: existing.request_code,
+          details: `Verified via ${nextVerificationMethod}: ${effectiveNotes.slice(0, 180)}`,
+          ipAddress: req.ip || '',
+        });
+
+        if (existing.request_type === 'Consent Withdrawal') {
+          db.prepare(
+            `INSERT INTO privacy_consents (
+               user_id, subject_email, consent_type, policy_version, granted,
+               is_minor, guardian_name, guardian_contact, context, ip_address
+             ) VALUES (?, ?, 'formal_consent_withdrawal_request', ?, 0, ?, ?, ?, ?, ?)`
+          ).run(
+            existing.user_id,
+            existing.requester_email,
+            CURRENT_POLICY_VERSION,
+            existing.is_minor_subject,
+            existing.guardian_name,
+            existing.guardian_contact,
+            `Verified privacy request ${existing.request_code}: ${effectiveNotes.slice(0, 160)}`,
+            req.ip || ''
+          );
+        }
+      }
+
+      logActivity(db, {
+        actorUserId: req.user?.id,
+        actorEmail: req.user?.email,
+        actorRole: req.user?.role,
+        action: 'UPDATE_PRIVACY_REQUEST',
+        targetType: 'privacy_request',
+        targetId: existing.request_code,
+        details: `${existing.status} -> ${nextStatus} (verified=${nextIdentityVerified})`,
+        ipAddress: req.ip || '',
+      });
+    });
+    tx();
+
+    return res.json({
+      ok: true,
+      status: nextStatus,
+      identity_verified: Boolean(nextIdentityVerified),
+      verification_method: nextVerificationMethod,
+    });
+  });
+
+  router.post('/privacy/retention/run', requireRole(...ADMIN_ROLES), (req, res) => {
+    const dryRun = Boolean(req.body?.dryRun);
+    const report = runDataRetentionCleanup(db, {dryRun});
+    if (!dryRun) {
+      checkpointDb(db);
+      logActivity(db, {
+        actorUserId: req.user?.id,
+        actorEmail: req.user?.email,
+        actorRole: req.user?.role,
+        action: 'RUN_DATA_RETENTION_CLEANUP',
+        targetType: 'retention_policy',
+        details: JSON.stringify(report.counts),
+        ipAddress: req.ip || '',
+      });
+    }
+    return res.json(report);
   });
 
   return router;

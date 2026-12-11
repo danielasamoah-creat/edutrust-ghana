@@ -758,8 +758,8 @@ export function seedIfEmpty(db: Database.Database): void {
     const adStmt = db.prepare(`
       INSERT INTO advertisements (
         advertiser_id, advertiser_name, title, description, format, category, placement,
-        destination_url, start_date, end_date, fee_ghs, approval_status, impressions_count, clicks_count, is_test_data
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'Approved', ?, ?, 1)
+        destination_url, start_date, end_date, fee_ghs, approval_status, impressions_count, clicks_count, is_archived, is_test_data
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'Approved', ?, ?, 1, 1)
     `);
     const ad1Id = Number(adStmt.run(adv1, 'Akan Academic Books & Stationers', 'Approved WASSCE Core & Elective Workbook Bundles', 'Contextual curriculum study guides and scientific calculators for incoming SHS 1 boarding and day students.', 'Product Promotion', 'Bookshops', 'Admission Prospectus', '#prospectus', '2026-01-01', '2027-12-31', 1200, 142, 19).lastInsertRowid);
     const ad2Id = Number(adStmt.run(adv2, 'Ghana STEM Youth Workshop', 'Holiday Robotics & Coding Bootcamps for SHS Freshers', 'Hands-on microcontroller, Python, and physics problem-solving workshops in Accra, Kumasi, and Takoradi.', 'Educational Banner', 'Tutoring & STEM', 'STEM', '#stem', '2026-01-01', '2027-12-31', 1800, 98, 14).lastInsertRowid);

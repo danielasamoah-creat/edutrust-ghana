@@ -1,4 +1,4 @@
-import React, {useCallback, useEffect, useMemo, useState} from 'react';
+import React, {Suspense, useCallback, useEffect, useMemo, useState} from 'react';
 import {
   Archive,
   Award,
@@ -34,9 +34,9 @@ import {
   X,
   type LucideIcon,
 } from 'lucide-react';
-import {jsPDF} from 'jspdf';
 import {
   ADMISSION_EDUCATION_LEVELS,
+  GUARDIAN_VERIFICATION_METHODS,
   INSTITUTION_CATEGORIES,
   LEARNING_CATEGORIES,
   LEARNING_LEVELS,
@@ -61,8 +61,11 @@ import {
   type OpportunityRecord,
   type PlatformAnnouncement,
   type PolicyItem,
+  type PrivacyConsentRecord,
+  type PrivacyRequestRecord,
   type Programme,
   type ProspectusRecord,
+  type RetentionCleanupReport,
   SUPPORT_FAQ_CATEGORIES,
   SUPPORT_TICKET_CATEGORIES,
   type School,
@@ -77,7 +80,10 @@ import {sanitizeExternalUrl} from '../utils/url';
 import {apiUrl} from '../utils/apiConfig';
 import {authDownload, authFetch, setSessionToken} from '../utils/authSession';
 import {saveJsPdfDocument, saveOrShareBlob} from '../utils/nativeBridge';
-import {CounsellorWorkspace} from './CounsellorWorkspace';
+
+const CounsellorWorkspace = React.lazy(() =>
+  import('./CounsellorWorkspace').then((m) => ({default: m.CounsellorWorkspace}))
+);
 
 const AD_PLACEMENT_OPTIONS: Array<{value: string; label: string; hint: string}> = [
   {value: 'Dashboard', label: 'Homepage', hint: 'Main EduTrust homepage overview'},
@@ -269,11 +275,19 @@ export const AdminWorkspace: React.FC<AdminWorkspaceProps> = (props) => {
   }
   if (props.user.role === 'counsellor') {
     return (
-      <CounsellorWorkspace
-        user={props.user}
-        onLogout={props.onLogout}
-        onRefreshUser={props.onRefreshUser}
-      />
+      <Suspense
+        fallback={
+          <div className="rounded-xl border border-[#E0E0E1] bg-white p-8 text-center text-sm text-[#424248]">
+            Loading Counsellor Workspace...
+          </div>
+        }
+      >
+        <CounsellorWorkspace
+          user={props.user}
+          onLogout={props.onLogout}
+          onRefreshUser={props.onRefreshUser}
+        />
+      </Suspense>
     );
   }
   return <AdminStaffConsole {...props} />;
@@ -288,8 +302,11 @@ const AdminStaffConsole: React.FC<AdminWorkspaceProps> = ({
 }) => {
   const isAdmin = user.role === 'super_admin' || user.role === 'admin';
   const isContentManager = user.role === 'content_manager';
+  const isTeacher = user.role === 'teacher';
+  const teacherAssignedSchoolId = isTeacher && user.assigned_school_id ? Number(user.assigned_school_id) : null;
+  const teacherUnassigned = isTeacher && !teacherAssignedSchoolId;
   const canManageCatalog = isAdmin || isContentManager;
-  const canAccessCandidates = isAdmin || user.role === 'teacher';
+  const canAccessCandidates = isAdmin || isTeacher;
 
   const [tab, setTab] = useState<AdminTab>('dashboard');
   const [notice, setNotice] = useState<{ok: boolean; msg: string} | null>(null);
@@ -297,6 +314,7 @@ const AdminStaffConsole: React.FC<AdminWorkspaceProps> = ({
   // Dashboard state
   const [dash, setDash] = useState<{
     stats: Record<string, number>;
+    teacherScope?: {assignedSchoolId: number | null; unassignedBlocked: boolean; schoolName?: string | null};
     topAds?: Array<Record<string, unknown>>;
     charts: {
       schoolsByRegion: Array<{region: string; count: number}>;
@@ -613,7 +631,7 @@ const AdminStaffConsole: React.FC<AdminWorkspaceProps> = ({
   // Counselling & Bookings oversight state
   const [counsellorsAdmin, setCounsellorsAdmin] = useState<Array<CounsellorPublic & {email?: string; active_slots?: number; total_bookings?: number}>>([]);
   const [bookingsAdmin, setBookingsAdmin] = useState<CounsellingBooking[]>([]);
-  const [bookingDrafts, setBookingDrafts] = useState<Record<number, {counsellor_id: string; availability_id: string; appointment_date: string; appointment_time: string; mode: 'Telephone' | 'Online'; status: string; reschedule_reason: string; counsellor_response: string}>>({});
+  const [bookingDrafts, setBookingDrafts] = useState<Record<number, {counsellor_id: string; availability_id: string; appointment_date: string; appointment_time: string; mode: 'Telephone' | 'Online'; status: string; reschedule_reason: string; counsellor_response: string; guardian_verified: boolean; guardian_verification_method: string; guardian_verification_notes: string}>>({});
 
   // Reports state
   const [reportsData, setReportsData] = useState<{
@@ -631,6 +649,7 @@ const AdminStaffConsole: React.FC<AdminWorkspaceProps> = ({
 
   // Candidates state
   const [candidates, setCandidates] = useState<Array<Record<string, unknown>>>([]);
+  const [candRestrictionError, setCandRestrictionError] = useState('');
   const [candSearch, setCandSearch] = useState('');
   const [candRegion, setCandRegion] = useState('All');
   const [candExamYear, setCandExamYear] = useState('All');
@@ -644,7 +663,7 @@ const AdminStaffConsole: React.FC<AdminWorkspaceProps> = ({
     exam_year: '2026',
     aggregate_score: '',
     preferred_programme: 'General Science',
-    preferred_school_id: '',
+    preferred_school_id: user.role === 'teacher' && user.assigned_school_id ? String(user.assigned_school_id) : '',
   });
   const [editingCandidate, setEditingCandidate] = useState<{
     id: number;
@@ -830,8 +849,23 @@ const AdminStaffConsole: React.FC<AdminWorkspaceProps> = ({
   const [savingExamSettings, setSavingExamSettings] = useState(false);
   const [savingPolicies, setSavingPolicies] = useState(false);
 
-  // Support, Complaints & FAQs state
-  const [supportSubTab, setSupportSubTab] = useState<'tickets' | 'faqs'>('tickets');
+  // Support, Complaints, Privacy Governance & FAQs state
+  const [supportSubTab, setSupportSubTab] = useState<'tickets' | 'faqs' | 'privacy'>('tickets');
+  const [privacyRequestsAdmin, setPrivacyRequestsAdmin] = useState<PrivacyRequestRecord[]>([]);
+  const [privacyConsentsAdmin, setPrivacyConsentsAdmin] = useState<PrivacyConsentRecord[]>([]);
+  const [privacySummary, setPrivacySummary] = useState<{
+    openRequestsCount: number;
+    totalRequestsCount: number;
+    grantedConsentsCount: number;
+    withdrawnConsentsCount: number;
+    registeredMinorsCount: number;
+    safeguardingFlaggedCount: number;
+  } | null>(null);
+  const [retentionReport, setRetentionReport] = useState<RetentionCleanupReport | null>(null);
+  const [prStatusDrafts, setPrStatusDrafts] = useState<Record<number, string>>({});
+  const [prNotesDrafts, setPrNotesDrafts] = useState<Record<number, string>>({});
+  const [prVerifiedDrafts, setPrVerifiedDrafts] = useState<Record<number, boolean>>({});
+  const [runningRetention, setRunningRetention] = useState(false);
   const [tickets, setTickets] = useState<SupportTicket[]>([]);
   const [staffAssignees, setStaffAssignees] = useState<Array<{id: number; full_name: string; email: string; role: string}>>([]);
   const [ticketFilterView, setTicketFilterView] = useState<'all' | 'complaints'>('all');
@@ -877,9 +911,14 @@ const AdminStaffConsole: React.FC<AdminWorkspaceProps> = ({
   const [migrations, setMigrations] = useState<Array<{version: number; name: string; applied_at: string}>>([]);
   const [mfaSetup, setMfaSetup] = useState<{secret: string; otpauthUrl: string} | null>(null);
   const [mfaConfirmCode, setMfaConfirmCode] = useState('');
+  const [mfaCurrentPassword, setMfaCurrentPassword] = useState('');
+  const [mfaDisablePassword, setMfaDisablePassword] = useState('');
+  const [mfaDisableCode, setMfaDisableCode] = useState('');
   const [uploadStatus, setUploadStatus] = useState('');
   const [restoreStatus, setRestoreStatus] = useState('');
   const [deleteConfirmText, setDeleteConfirmText] = useState('');
+  const [deletePassword, setDeletePassword] = useState('');
+  const [deleteMfaCode, setDeleteMfaCode] = useState('');
 
   const flash = useCallback((ok: boolean, msg: string) => {
     setNotice({ok, msg});
@@ -957,9 +996,13 @@ const AdminStaffConsole: React.FC<AdminWorkspaceProps> = ({
       if (candRegion !== 'All') params.set('region', candRegion);
       if (candExamYear !== 'All') params.set('exam_year', candExamYear);
       const res = await authFetch(`/api/admin/candidates?${params.toString()}`);
+      const d = await res.json();
       if (res.ok) {
-        const d = await res.json();
+        setCandRestrictionError('');
         setCandidates(d.candidates || []);
+      } else {
+        setCandidates([]);
+        setCandRestrictionError(d.error || 'Access to candidate records is restricted.');
       }
     } catch {
       // ignore
@@ -1012,7 +1055,11 @@ const AdminStaffConsole: React.FC<AdminWorkspaceProps> = ({
   const loadSupport = useCallback(async () => {
     if (!isAdmin) return;
     try {
-      const [supRes, faqRes] = await Promise.all([authFetch('/api/admin/support'), authFetch('/api/admin/faqs')]);
+      const [supRes, faqRes, privRes] = await Promise.all([
+        authFetch('/api/admin/support'),
+        authFetch('/api/admin/faqs'),
+        authFetch('/api/admin/privacy'),
+      ]);
       if (supRes.ok) {
         const d = await supRes.json();
         setTickets(d.tickets || []);
@@ -1021,6 +1068,22 @@ const AdminStaffConsole: React.FC<AdminWorkspaceProps> = ({
       if (faqRes.ok) {
         const fd = await faqRes.json();
         setFaqsList(fd.faqs || []);
+      }
+      if (privRes.ok) {
+        const pd = (await privRes.json()) as {
+          privacyRequests?: PrivacyRequestRecord[];
+          privacyConsents?: PrivacyConsentRecord[];
+          summary?: typeof privacySummary;
+          retentionPreview?: RetentionCleanupReport;
+        };
+        const reqs = pd.privacyRequests || [];
+        setPrivacyRequestsAdmin(reqs);
+        setPrivacyConsentsAdmin(pd.privacyConsents || []);
+        setPrivacySummary(pd.summary || null);
+        if (pd.retentionPreview) setRetentionReport(pd.retentionPreview);
+        setPrStatusDrafts(Object.fromEntries(reqs.map((r) => [r.id, r.status])));
+        setPrNotesDrafts(Object.fromEntries(reqs.map((r) => [r.id, r.resolution_notes || ''])));
+        setPrVerifiedDrafts(Object.fromEntries(reqs.map((r) => [r.id, Number(r.identity_verified) === 1])));
       }
     } catch {
       // ignore
@@ -1085,6 +1148,9 @@ const AdminStaffConsole: React.FC<AdminWorkspaceProps> = ({
                 status: b.status || 'Pending',
                 reschedule_reason: b.reschedule_reason || '',
                 counsellor_response: b.counsellor_response || '',
+                guardian_verified: Number(b.guardian_verified) === 1,
+                guardian_verification_method: b.guardian_verification_method || '',
+                guardian_verification_notes: b.guardian_verification_notes || '',
               },
             ])
           )
@@ -1636,7 +1702,7 @@ const AdminStaffConsole: React.FC<AdminWorkspaceProps> = ({
         exam_year: '2026',
         aggregate_score: '',
         preferred_programme: 'General Science',
-        preferred_school_id: '',
+        preferred_school_id: teacherAssignedSchoolId ? String(teacherAssignedSchoolId) : '',
       });
       loadCandidates();
       loadDashboard();
@@ -1752,7 +1818,8 @@ const AdminStaffConsole: React.FC<AdminWorkspaceProps> = ({
     }
   };
 
-  const exportCandidatePdf = (c: Record<string, unknown>) => {
+  const exportCandidatePdf = async (c: Record<string, unknown>) => {
+    const {jsPDF} = await import('jspdf');
     const doc = new jsPDF();
     doc.setFontSize(15);
     doc.text('EduTrust Ghana — Candidate Placement Guidance Summary', 14, 18);
@@ -2167,8 +2234,9 @@ const AdminStaffConsole: React.FC<AdminWorkspaceProps> = ({
     }
   };
 
-  const exportRevenuePdf = () => {
+  const exportRevenuePdf = async () => {
     if (!adData) return;
+    const {jsPDF} = await import('jspdf');
     const doc = new jsPDF();
     doc.setFontSize(16);
     doc.text('EduTrust Ghana — Genuine Advertising Performance & Revenue Report', 14, 18);
@@ -2291,11 +2359,24 @@ const AdminStaffConsole: React.FC<AdminWorkspaceProps> = ({
 
   const handleDeleteOwnAccount = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (!deletePassword) {
+      return flash(false, 'Enter your current password to confirm account deletion.');
+    }
+    if (user.mfa_enabled && deleteMfaCode.trim().length < 6) {
+      return flash(false, 'Enter your 6-digit MFA code to confirm account deletion.');
+    }
     if (deleteConfirmText.trim().toUpperCase() !== 'DELETE') {
       return flash(false, 'Type DELETE to confirm permanent removal of your account.');
     }
     try {
-      const res = await authFetch('/api/auth/account', {method: 'DELETE'});
+      const res = await authFetch('/api/auth/account', {
+        method: 'DELETE',
+        headers: {'Content-Type': 'application/json'},
+        body: JSON.stringify({
+          currentPassword: deletePassword,
+          mfaCode: user.mfa_enabled ? deleteMfaCode.trim() : undefined,
+        }),
+      });
       const d = await res.json();
       if (!res.ok) return flash(false, d.error || 'Could not delete account.');
       setSessionToken(null);
@@ -7331,10 +7412,16 @@ const AdminStaffConsole: React.FC<AdminWorkspaceProps> = ({
                     status: bk.status,
                     reschedule_reason: bk.reschedule_reason || '',
                     counsellor_response: bk.counsellor_response || '',
+                    guardian_verified: Number(bk.guardian_verified) === 1,
+                    guardian_verification_method: bk.guardian_verification_method || '',
+                    guardian_verification_notes: bk.guardian_verification_notes || '',
                   };
                   const approvedOnly = counsellorsAdmin.filter((c) => c.status === 'Approved');
                   const selectedCounsellor = approvedOnly.find((c) => String(c.id) === draft.counsellor_id);
                   const counsellorSlots = selectedCounsellor?.availability || [];
+                  const studentPhoneDigits = String(bk.contact_phone || '').replace(/\D+/g, '');
+                  const guardianPhoneDigits = String(bk.guardian_phone || '').replace(/\D+/g, '');
+                  const samePhoneAlert = Boolean(studentPhoneDigits) && studentPhoneDigits === guardianPhoneDigits;
                   return (
                     <div key={bk.id} className="p-4 space-y-2 text-xs">
                       <div className="flex flex-wrap items-center justify-between gap-2">
@@ -7344,10 +7431,24 @@ const AdminStaffConsole: React.FC<AdminWorkspaceProps> = ({
                           <span>{bk.category}</span> · <span>{bk.mode}</span> ·{' '}
                           <span className="font-mono">{bk.appointment_date} {bk.appointment_time} (Accra)</span>
                           {bk.is_minor ? (
-                            <span className="ml-2 rounded border border-amber-300 bg-amber-50 px-1.5 py-0.5 text-[10px] font-semibold text-amber-900">
-                              Minor · Guardian: {bk.guardian_name || 'Verified'}
+                            <span
+                              className={`ml-2 rounded border px-1.5 py-0.5 text-[10px] font-semibold ${
+                                draft.guardian_verified
+                                  ? 'border-emerald-300 bg-emerald-50 text-emerald-900'
+                                  : 'border-amber-300 bg-amber-50 text-amber-900'
+                              }`}
+                            >
+                              Minor · Guardian: {bk.guardian_name || 'Provided'} ({bk.guardian_phone || 'No phone'}) ·{' '}
+                              {draft.guardian_verified
+                                ? `Verified${draft.guardian_verification_method ? ` (${draft.guardian_verification_method})` : ''}`
+                                : 'Pending Verification'}
                             </span>
                           ) : null}
+                          {Number(bk.safeguarding_flag) === 1 && (
+                            <span className="ml-2 rounded border border-red-300 bg-red-50 px-1.5 py-0.5 text-[10px] font-bold text-red-800">
+                              Safeguarding Flagged
+                            </span>
+                          )}
                         </div>
                         <span className="font-semibold text-[#151515]">Current: {bk.status}</span>
                       </div>
@@ -7355,6 +7456,64 @@ const AdminStaffConsole: React.FC<AdminWorkspaceProps> = ({
                         Topic: {bk.topic_summary || 'General consultation'} · Contact: {bk.contact_phone}
                         {bk.contact_email ? ` (${bk.contact_email})` : ''}
                       </p>
+                      {bk.is_minor ? (
+                        <div className="rounded border border-amber-200 bg-amber-50/70 p-2.5 space-y-2 text-[11px] text-amber-950">
+                          {samePhoneAlert && (
+                            <div className="rounded border border-red-300 bg-red-50 px-2 py-1 font-semibold text-red-900">
+                              Warning: Student phone matches Guardian phone. Independently confirm adult consent before verifying.
+                            </div>
+                          )}
+                          <label className="inline-flex items-center gap-2 font-semibold cursor-pointer">
+                            <input
+                              type="checkbox"
+                              checked={draft.guardian_verified}
+                              onChange={(e) =>
+                                setBookingDrafts({
+                                  ...bookingDrafts,
+                                  [bk.id]: {...draft, guardian_verified: e.target.checked},
+                                })
+                              }
+                            />
+                            <span>
+                              Parent/Guardian Consent Verified (required before Confirming or Completing minor sessions)
+                            </span>
+                          </label>
+                          {draft.guardian_verified && (
+                            <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+                              <select
+                                aria-label={`Guardian verification method for ${bk.booking_ref}`}
+                                value={draft.guardian_verification_method}
+                                onChange={(e) =>
+                                  setBookingDrafts({
+                                    ...bookingDrafts,
+                                    [bk.id]: {...draft, guardian_verification_method: e.target.value},
+                                  })
+                                }
+                                className="rounded-lg border border-amber-300 bg-white px-2.5 py-1 text-xs text-[#151515]"
+                              >
+                                <option value="">Select verification method (required)...</option>
+                                {GUARDIAN_VERIFICATION_METHODS.map((m) => (
+                                  <option key={m} value={m}>
+                                    {m}
+                                  </option>
+                                ))}
+                              </select>
+                              <input
+                                type="text"
+                                value={draft.guardian_verification_notes}
+                                onChange={(e) =>
+                                  setBookingDrafts({
+                                    ...bookingDrafts,
+                                    [bk.id]: {...draft, guardian_verification_notes: e.target.value},
+                                  })
+                                }
+                                placeholder="Verification notes / evidence reference..."
+                                className="rounded-lg border border-amber-300 bg-white px-2.5 py-1 text-xs text-[#151515]"
+                              />
+                            </div>
+                          )}
+                        </div>
+                      ) : null}
                       <div className="grid grid-cols-1 gap-2 sm:grid-cols-6">
                         <select
                           aria-label="Assign approved counsellor"
@@ -7471,6 +7630,9 @@ const AdminStaffConsole: React.FC<AdminWorkspaceProps> = ({
                                 status: draft.status,
                                 reschedule_reason: draft.reschedule_reason,
                                 counsellor_response: draft.counsellor_response,
+                                guardian_verified: draft.guardian_verified,
+                                guardian_verification_method: draft.guardian_verification_method,
+                                guardian_verification_notes: draft.guardian_verification_notes,
                               }),
                             });
                             const d = await res.json();
@@ -7520,8 +7682,25 @@ const AdminStaffConsole: React.FC<AdminWorkspaceProps> = ({
         <div className="space-y-6">
           <div className="rounded-xl border border-amber-300 bg-amber-50 p-3.5 text-xs text-amber-950">
             <strong>Confidential Candidate Records:</strong> Protected by role-based access control. Never exposed on public pages or to advertisers.
+            {isTeacher && teacherAssignedSchoolId && (
+              <span className="block mt-1 font-semibold text-[#0B0B60]">
+                Teacher School Restriction Active: Your access is strictly scoped to{' '}
+                {schools.find((s) => s.id === teacherAssignedSchoolId)?.name || `School #${teacherAssignedSchoolId}`}.
+              </span>
+            )}
           </div>
 
+          {(teacherUnassigned || candRestrictionError) && (
+            <div className="rounded-xl border border-red-300 bg-red-50 p-4 text-xs text-red-900 space-y-1">
+              <div className="font-bold">Teacher School Assignment Required</div>
+              <p>
+                {candRestrictionError ||
+                  'Your teacher account does not have an assigned school yet. Ask an EduTrust Ghana Administrator to assign your school before viewing, creating, or exporting candidate records.'}
+              </p>
+            </div>
+          )}
+
+          {!teacherUnassigned && (
           <form onSubmit={handleCreateCandidate} className="rounded-xl border border-[#E0E0E1] bg-white p-6 space-y-4">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <h3 className="font-display text-lg font-semibold text-[#151515]">Add Candidate Record</h3>
@@ -7588,16 +7767,19 @@ const AdminStaffConsole: React.FC<AdminWorkspaceProps> = ({
                 className="rounded-lg border border-[#E0E0E1] bg-white px-3 py-2 text-xs text-[#151515] tabular-nums focus:border-[#2B40B6] focus:outline-none"
               />
               <select
-                value={newCand.preferred_school_id}
+                value={teacherAssignedSchoolId ? String(teacherAssignedSchoolId) : newCand.preferred_school_id}
+                disabled={Boolean(teacherAssignedSchoolId)}
                 onChange={(e) => setNewCand({...newCand, preferred_school_id: e.target.value})}
-                className="rounded-lg border border-[#E0E0E1] bg-white px-3 py-2 text-xs text-[#151515] focus:border-[#2B40B6] focus:outline-none"
+                className="rounded-lg border border-[#E0E0E1] bg-white px-3 py-2 text-xs text-[#151515] disabled:bg-slate-100 focus:border-[#2B40B6] focus:outline-none"
               >
-                <option value="">Preferred School (Optional)</option>
-                {schools.filter((s) => !s.is_archived).map((s) => (
-                  <option key={s.id} value={String(s.id)}>
-                    {s.name}
-                  </option>
-                ))}
+                {!teacherAssignedSchoolId && <option value="">Preferred School (Optional)</option>}
+                {schools
+                  .filter((s) => !s.is_archived && (!teacherAssignedSchoolId || s.id === teacherAssignedSchoolId))
+                  .map((s) => (
+                    <option key={s.id} value={String(s.id)}>
+                      {s.name}
+                    </option>
+                  ))}
               </select>
             </div>
             <button
@@ -7607,6 +7789,7 @@ const AdminStaffConsole: React.FC<AdminWorkspaceProps> = ({
               Save Candidate
             </button>
           </form>
+          )}
 
           <div className="rounded-xl border border-[#E0E0E1] bg-white p-4 space-y-3">
             <div className="flex flex-wrap items-center justify-between gap-3">
@@ -8974,6 +9157,15 @@ const AdminStaffConsole: React.FC<AdminWorkspaceProps> = ({
               >
                 Help Centre FAQs ({faqsList.length})
               </button>
+              <button
+                type="button"
+                onClick={() => setSupportSubTab('privacy')}
+                className={`rounded-md px-3.5 py-2 text-xs font-semibold cursor-pointer ${
+                  supportSubTab === 'privacy' ? 'bg-[#2B40B6] text-white' : 'text-[#151515] hover:bg-white'
+                }`}
+              >
+                Privacy &amp; Retention ({privacySummary?.openRequestsCount ?? privacyRequestsAdmin.length})
+              </button>
             </div>
 
             {supportSubTab === 'tickets' && (
@@ -9451,6 +9643,263 @@ const AdminStaffConsole: React.FC<AdminWorkspaceProps> = ({
               </div>
             </div>
           )}
+
+          {supportSubTab === 'privacy' && (
+            <div className="space-y-6 text-xs">
+              <div className="rounded-xl border border-amber-300 bg-amber-50 p-4 text-amber-950">
+                <strong>Ghana Data Protection Act, 2012 (Act 843) Governance:</strong> This workspace manages data subject requests (30-day target), consent ledger oversight, and automated data retention cleanup. Technical safeguards do <strong>not</strong> constitute completed legal compliance or Data Protection Commission (DPC) registration — formal legal counsel review and DPC filing remain separate institutional steps.
+              </div>
+
+              {privacySummary && (
+                <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-6">
+                  {[
+                    ['Open Privacy Requests', privacySummary.openRequestsCount],
+                    ['Total Requests', privacySummary.totalRequestsCount],
+                    ['Consents Granted', privacySummary.grantedConsentsCount],
+                    ['Consents Withdrawn', privacySummary.withdrawnConsentsCount],
+                    ['Registered Minors (<18)', privacySummary.registeredMinorsCount],
+                    ['Safeguarding Flagged', privacySummary.safeguardingFlaggedCount],
+                  ].map(([label, val]) => (
+                    <div key={String(label)} className="rounded-xl border border-[#E0E0E1] bg-white p-3.5">
+                      <div className="text-[11px] text-[#5A5A62]">{label}</div>
+                      <div className="mt-1 font-mono text-xl font-bold text-[#0B0B60] tabular-nums">{val}</div>
+                    </div>
+                  ))}
+                </div>
+              )}
+
+              {/* Data Retention Controls */}
+              <div className="rounded-xl border border-[#E0E0E1] bg-white p-5 space-y-3">
+                <div className="flex flex-wrap items-center justify-between gap-3">
+                  <div>
+                    <h4 className="font-display text-base font-semibold text-[#151515]">
+                      Scheduled &amp; Manual Data Retention Cleanup
+                    </h4>
+                    <p className="text-[#5A5A62]">
+                      Purges expired auth sessions &amp; reset tokens, removes guest checklists (&gt;90d), scrubs ad visitor hashes (&gt;90d), and anonymizes closed non-safeguarding support contact details (&gt;365d). Preserves aggregate metrics, audit logs, and safeguarding records.
+                    </p>
+                  </div>
+                  <div className="flex flex-wrap gap-2">
+                    <button
+                      type="button"
+                      disabled={runningRetention}
+                      onClick={async () => {
+                        setRunningRetention(true);
+                        try {
+                          const res = await authFetch('/api/admin/privacy/retention/run', {
+                            method: 'POST',
+                            headers: {'Content-Type': 'application/json'},
+                            body: JSON.stringify({dryRun: true}),
+                          });
+                          const d = (await res.json()) as RetentionCleanupReport & {error?: string};
+                          if (!res.ok) return flash(false, d.error || 'Could not preview retention cleanup.');
+                          setRetentionReport(d);
+                          flash(true, 'Dry-run retention preview refreshed.');
+                        } catch {
+                          flash(false, 'Network error running dry-run retention preview.');
+                        } finally {
+                          setRunningRetention(false);
+                        }
+                      }}
+                      className="rounded-lg border border-[#2B40B6] bg-white px-3.5 py-2 font-semibold text-[#2B40B6] hover:bg-[#2B40B6]/5 disabled:opacity-50 cursor-pointer"
+                    >
+                      Preview (Dry-Run)
+                    </button>
+                    <button
+                      type="button"
+                      disabled={runningRetention}
+                      onClick={async () => {
+                        setRunningRetention(true);
+                        try {
+                          const res = await authFetch('/api/admin/privacy/retention/run', {
+                            method: 'POST',
+                            headers: {'Content-Type': 'application/json'},
+                            body: JSON.stringify({dryRun: false}),
+                          });
+                          const d = (await res.json()) as RetentionCleanupReport & {error?: string};
+                          if (!res.ok) return flash(false, d.error || 'Retention cleanup failed.');
+                          setRetentionReport(d);
+                          flash(true, 'Data retention cleanup executed and logged.');
+                        } catch {
+                          flash(false, 'Network error executing retention cleanup.');
+                        } finally {
+                          setRunningRetention(false);
+                        }
+                      }}
+                      className="rounded-lg bg-[#0B0B60] px-3.5 py-2 font-semibold text-white hover:bg-[#2B40B6] disabled:opacity-50 cursor-pointer"
+                    >
+                      Execute Retention Cleanup
+                    </button>
+                  </div>
+                </div>
+
+                {retentionReport && (
+                  <div className="grid grid-cols-2 gap-2.5 rounded-lg border border-[#E0E0E1] bg-[#F8F9FC] p-3 sm:grid-cols-5">
+                    <div>
+                      <span className="block text-[11px] text-[#5A5A62]">Mode</span>
+                      <strong className="text-[#0B0B60]">
+                        {retentionReport.dryRun ? 'Dry-Run Preview' : 'Executed'}
+                      </strong>
+                    </div>
+                    <div>
+                      <span className="block text-[11px] text-[#5A5A62]">Expired Sessions</span>
+                      <strong className="font-mono text-[#151515]">
+                        {retentionReport.counts.expiredSessionsPurged}
+                      </strong>
+                    </div>
+                    <div>
+                      <span className="block text-[11px] text-[#5A5A62]">Guest Checklists (&gt;90d)</span>
+                      <strong className="font-mono text-[#151515]">
+                        {retentionReport.counts.guestChecklistsPurged}
+                      </strong>
+                    </div>
+                    <div>
+                      <span className="block text-[11px] text-[#5A5A62]">Ad Hashes Scrubbed (&gt;90d)</span>
+                      <strong className="font-mono text-[#151515]">
+                        {retentionReport.counts.adEventVisitorHashesScrubbed}
+                      </strong>
+                    </div>
+                    <div>
+                      <span className="block text-[11px] text-[#5A5A62]">Closed Support PII Redacted</span>
+                      <strong className="font-mono text-[#151515]">
+                        {retentionReport.counts.closedSupportPiiAnonymized}
+                      </strong>
+                    </div>
+                  </div>
+                )}
+              </div>
+
+              {/* Act 843 Subject Rights Requests */}
+              <div className="rounded-xl border border-[#E0E0E1] bg-white p-5 space-y-3">
+                <h4 className="font-display text-base font-semibold text-[#151515]">
+                  Act 843 Privacy &amp; Subject Rights Requests ({privacyRequestsAdmin.length})
+                </h4>
+                {privacyRequestsAdmin.length === 0 ? (
+                  <p className="text-[#5A5A62]">No formal data subject privacy requests submitted yet.</p>
+                ) : (
+                  <div className="divide-y divide-[#E0E0E1]">
+                    {privacyRequestsAdmin.map((pr) => (
+                      <div key={pr.id} className="py-3 space-y-2">
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <div>
+                            <span className="font-mono font-bold text-[#0B0B60]">{pr.request_code}</span> ·{' '}
+                            <strong className="text-[#151515]">{pr.request_type}</strong> ·{' '}
+                            <span>
+                              {pr.requester_name} ({pr.requester_email})
+                            </span>
+                            {pr.is_minor_subject === 1 && (
+                              <span className="ml-2 rounded border border-amber-300 bg-amber-50 px-1.5 py-0.5 text-[10px] font-semibold text-amber-950">
+                                Minor Subject{pr.guardian_name ? ` · Guardian: ${pr.guardian_name}` : ''}
+                              </span>
+                            )}
+                            <span
+                              className={`ml-2 rounded border px-1.5 py-0.5 text-[10px] font-semibold ${
+                                Number(pr.identity_verified) === 1
+                                  ? 'border-emerald-300 bg-emerald-50 text-emerald-900'
+                                  : 'border-red-300 bg-red-50 text-red-900'
+                              }`}
+                            >
+                              {Number(pr.identity_verified) === 1
+                                ? `Verified (${pr.verification_method || 'Authenticated'})`
+                                : 'Unverified Requester'}
+                            </span>
+                          </div>
+                          <span className="font-mono text-[#5A5A62]">
+                            Due: {pr.due_date} · Status: <strong>{pr.status}</strong>
+                          </span>
+                        </div>
+                        <p className="text-[#424248]">{pr.details}</p>
+                        {Number(pr.identity_verified) !== 1 && (
+                          <label className="inline-flex items-center gap-2 rounded border border-amber-200 bg-amber-50 px-2.5 py-1 text-[11px] font-semibold text-amber-950 cursor-pointer">
+                            <input
+                              type="checkbox"
+                              checked={prVerifiedDrafts[pr.id] ?? false}
+                              onChange={(e) =>
+                                setPrVerifiedDrafts({...prVerifiedDrafts, [pr.id]: e.target.checked})
+                              }
+                            />
+                            <span>
+                              Identity verified out-of-band (required with verification note below before marking Completed)
+                            </span>
+                          </label>
+                        )}
+                        <div className="flex flex-wrap items-center gap-2">
+                          <select
+                            aria-label={`Status for ${pr.request_code}`}
+                            value={prStatusDrafts[pr.id] ?? pr.status}
+                            onChange={(e) => setPrStatusDrafts({...prStatusDrafts, [pr.id]: e.target.value})}
+                            className="rounded-lg border border-[#E0E0E1] bg-white px-2.5 py-1.5"
+                          >
+                            <option value="Received">Received</option>
+                            <option value="In Review">In Review</option>
+                            <option value="Completed">Completed</option>
+                            <option value="Declined">Declined</option>
+                          </select>
+                          <input
+                            value={prNotesDrafts[pr.id] ?? ''}
+                            onChange={(e) => setPrNotesDrafts({...prNotesDrafts, [pr.id]: e.target.value})}
+                            placeholder="Resolution notes / out-of-band verification details..."
+                            className="flex-1 min-w-[200px] rounded-lg border border-[#E0E0E1] bg-white px-3 py-1.5"
+                          />
+                          <button
+                            type="button"
+                            onClick={async () => {
+                              try {
+                                const res = await authFetch(`/api/admin/privacy/requests/${pr.id}`, {
+                                  method: 'PATCH',
+                                  headers: {'Content-Type': 'application/json'},
+                                  body: JSON.stringify({
+                                    status: prStatusDrafts[pr.id] ?? pr.status,
+                                    resolution_notes: prNotesDrafts[pr.id] ?? '',
+                                    identity_verified: prVerifiedDrafts[pr.id] ?? (Number(pr.identity_verified) === 1),
+                                  }),
+                                });
+                                const d = await res.json();
+                                if (!res.ok) return flash(false, d.error || 'Could not update privacy request.');
+                                flash(true, `Updated privacy request ${pr.request_code}.`);
+                                loadSupport();
+                              } catch {
+                                flash(false, 'Network error updating privacy request.');
+                              }
+                            }}
+                            className="rounded-lg bg-[#2B40B6] px-3 py-1.5 font-semibold text-white hover:bg-[#0B0B60] cursor-pointer"
+                          >
+                            Save
+                          </button>
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+
+              {/* Recent Consent Ledger */}
+              <div className="rounded-xl border border-[#E0E0E1] bg-white p-5 space-y-2">
+                <h4 className="font-display text-base font-semibold text-[#151515]">
+                  Immutable Consent Ledger (Latest {privacyConsentsAdmin.length})
+                </h4>
+                {privacyConsentsAdmin.length === 0 ? (
+                  <p className="text-[#5A5A62]">No consent records logged yet.</p>
+                ) : (
+                  <div className="max-h-60 overflow-y-auto divide-y divide-[#E0E0E1]">
+                    {privacyConsentsAdmin.map((c) => (
+                      <div key={c.id} className="flex flex-wrap items-center justify-between gap-2 py-2">
+                        <div>
+                          <strong className="text-[#151515]">{c.consent_type}</strong> ·{' '}
+                          <span className={c.granted ? 'text-emerald-700 font-semibold' : 'text-red-700 font-semibold'}>
+                            {c.granted ? 'Granted' : 'Withdrawn'}
+                          </span>{' '}
+                          · {c.subject_email || `User #${c.user_id || 'Guest'}`} · {c.policy_version}
+                          {c.is_minor === 1 && c.guardian_name ? ` · Guardian: ${c.guardian_name}` : ''}
+                        </div>
+                        <span className="font-mono text-[#5A5A62]">{c.created_at?.slice(0, 16).replace('T', ' ')}</span>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+            </div>
+          )}
         </div>
       )}
 
@@ -9681,11 +10130,12 @@ const AdminStaffConsole: React.FC<AdminWorkspaceProps> = ({
                   {user.role === 'super_admin' && <option value="super_admin">Super Administrator</option>}
                 </select>
                 <select
+                  aria-label="Assign school for teacher account"
                   value={newUser.assigned_school_id}
                   onChange={(e) => setNewUser({...newUser, assigned_school_id: e.target.value})}
                   className="rounded-lg border border-[#E0E0E1] bg-white px-3 py-2 text-xs text-[#151515] sm:col-span-2 focus:border-[#2B40B6] focus:outline-none"
                 >
-                  <option value="">Optional: Scope Teacher to Specific School (All if blank)</option>
+                  <option value="">Assign School (Required for Teacher candidate access)</option>
                   {schools.filter((s) => !s.is_archived).map((s) => (
                     <option key={s.id} value={String(s.id)}>
                       {s.name}
@@ -9741,6 +10191,7 @@ const AdminStaffConsole: React.FC<AdminWorkspaceProps> = ({
                   })
                   .map((u) => {
                     const isStudentAccount = String(u.role) === 'public_user';
+                    const isTeacherUser = String(u.role) === 'teacher';
                     return (
                       <div key={String(u.id)} className="flex flex-wrap items-center justify-between gap-2 py-3">
                         <div className="min-w-0">
@@ -9749,6 +10200,11 @@ const AdminStaffConsole: React.FC<AdminWorkspaceProps> = ({
                             {!u.is_active && (
                               <span className="ml-2 rounded border border-red-200 bg-red-50 px-1.5 py-0.5 text-[10px] font-semibold text-red-700">
                                 Suspended
+                              </span>
+                            )}
+                            {isTeacherUser && !u.assigned_school_id && (
+                              <span className="ml-2 rounded border border-amber-300 bg-amber-50 px-1.5 py-0.5 text-[10px] font-semibold text-amber-900">
+                                No School Assigned (Candidate Access Blocked)
                               </span>
                             )}
                           </div>
@@ -9763,33 +10219,66 @@ const AdminStaffConsole: React.FC<AdminWorkspaceProps> = ({
                               Student Account (public_user)
                             </span>
                           ) : (
-                            <select
-                              aria-label="Update user role"
-                              value={String(u.role)}
-                              onChange={async (e) => {
-                                try {
-                                  const res = await authFetch(`/api/admin/users/${u.id}`, {
-                                    method: 'PATCH',
-                                    headers: {'Content-Type': 'application/json'},
-                                    body: JSON.stringify({role: e.target.value}),
-                                  });
-                                  const d = await res.json();
-                                  if (!res.ok) return flash(false, d.error || 'Could not update role.');
-                                  flash(true, `Updated role for ${String(u.email)}.`);
-                                  loadUsersAndSettings();
-                                } catch {
-                                  flash(false, 'Network error updating role.');
-                                }
-                              }}
-                              className="rounded border border-[#E0E0E1] bg-white px-2 py-1 text-xs text-[#151515] focus:border-[#2B40B6] focus:outline-none"
-                            >
-                              {user.role === 'super_admin' && <option value="super_admin">super_admin</option>}
-                              <option value="admin">admin</option>
-                              <option value="content_manager">content_manager</option>
-                              <option value="counsellor">counsellor</option>
-                              <option value="teacher">teacher</option>
-                              <option value="viewer">viewer</option>
-                            </select>
+                            <>
+                              <select
+                                aria-label="Update user role"
+                                value={String(u.role)}
+                                onChange={async (e) => {
+                                  try {
+                                    const res = await authFetch(`/api/admin/users/${u.id}`, {
+                                      method: 'PATCH',
+                                      headers: {'Content-Type': 'application/json'},
+                                      body: JSON.stringify({role: e.target.value}),
+                                    });
+                                    const d = await res.json();
+                                    if (!res.ok) return flash(false, d.error || 'Could not update role.');
+                                    flash(true, `Updated role for ${String(u.email)}.`);
+                                    loadUsersAndSettings();
+                                  } catch {
+                                    flash(false, 'Network error updating role.');
+                                  }
+                                }}
+                                className="rounded border border-[#E0E0E1] bg-white px-2 py-1 text-xs text-[#151515] focus:border-[#2B40B6] focus:outline-none"
+                              >
+                                {user.role === 'super_admin' && <option value="super_admin">super_admin</option>}
+                                <option value="admin">admin</option>
+                                <option value="content_manager">content_manager</option>
+                                <option value="counsellor">counsellor</option>
+                                <option value="teacher">teacher</option>
+                                <option value="viewer">viewer</option>
+                              </select>
+                              {isTeacherUser && (
+                                <select
+                                  aria-label={`Assign school for ${String(u.email)}`}
+                                  value={u.assigned_school_id ? String(u.assigned_school_id) : ''}
+                                  onChange={async (e) => {
+                                    try {
+                                      const res = await authFetch(`/api/admin/users/${u.id}`, {
+                                        method: 'PATCH',
+                                        headers: {'Content-Type': 'application/json'},
+                                        body: JSON.stringify({
+                                          assigned_school_id: e.target.value ? Number(e.target.value) : null,
+                                        }),
+                                      });
+                                      const d = await res.json();
+                                      if (!res.ok) return flash(false, d.error || 'Could not assign school.');
+                                      flash(true, `Updated assigned school for ${String(u.email)}.`);
+                                      loadUsersAndSettings();
+                                    } catch {
+                                      flash(false, 'Network error assigning school.');
+                                    }
+                                  }}
+                                  className="max-w-[180px] rounded border border-[#E0E0E1] bg-white px-2 py-1 text-xs text-[#151515] focus:border-[#2B40B6] focus:outline-none"
+                                >
+                                  <option value="">No School Assigned</option>
+                                  {schools.filter((s) => !s.is_archived).map((s) => (
+                                    <option key={s.id} value={String(s.id)}>
+                                      {s.name}
+                                    </option>
+                                  ))}
+                                </select>
+                              )}
+                            </>
                           )}
                           <button
                             type="button"
@@ -9835,22 +10324,45 @@ const AdminStaffConsole: React.FC<AdminWorkspaceProps> = ({
                   Status: <strong className="text-[#151515]">{user.mfa_enabled ? 'Enabled' : 'Not Enabled'}</strong>
                 </p>
                 {!user.mfa_enabled ? (
-                  <div className="space-y-2">
-                    <button
-                      type="button"
-                      onClick={async () => {
-                        try {
-                          const res = await authFetch('/api/auth/mfa/setup', {method: 'POST'});
-                          if (res.ok) setMfaSetup(await res.json());
-                          else flash(false, 'Could not initialize MFA setup.');
-                        } catch {
-                          flash(false, 'Network error generating MFA secret.');
-                        }
-                      }}
-                      className="rounded-lg border border-[#2B40B6] px-3.5 py-2 text-xs font-semibold text-[#2B40B6] hover:bg-[#2B40B6] hover:text-white cursor-pointer"
-                    >
-                      Generate Authenticator Secret
-                    </button>
+                  <div className="space-y-2.5">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <input
+                        type="password"
+                        autoComplete="current-password"
+                        placeholder="Current password to authorise MFA setup"
+                        value={mfaCurrentPassword}
+                        onChange={(e) => setMfaCurrentPassword(e.target.value)}
+                        className="rounded-lg border border-[#E0E0E1] bg-white px-3 py-1.5 text-xs text-[#151515] focus:border-[#2B40B6] focus:outline-none"
+                      />
+                      <button
+                        type="button"
+                        onClick={async () => {
+                          if (!mfaCurrentPassword) {
+                            flash(false, 'Enter your current password before generating an authenticator secret.');
+                            return;
+                          }
+                          try {
+                            const res = await authFetch('/api/auth/mfa/setup', {
+                              method: 'POST',
+                              headers: {'Content-Type': 'application/json'},
+                              body: JSON.stringify({currentPassword: mfaCurrentPassword}),
+                            });
+                            const d = await res.json();
+                            if (res.ok) {
+                              setMfaSetup(d);
+                              setMfaCurrentPassword('');
+                            } else {
+                              flash(false, d.error || 'Could not initialize MFA setup.');
+                            }
+                          } catch {
+                            flash(false, 'Network error generating MFA secret.');
+                          }
+                        }}
+                        className="rounded-lg border border-[#2B40B6] px-3.5 py-2 text-xs font-semibold text-[#2B40B6] hover:bg-[#2B40B6] hover:text-white cursor-pointer"
+                      >
+                        Generate Authenticator Secret
+                      </button>
+                    </div>
                     {mfaSetup && (
                       <div className="rounded-lg border border-[#E0E0E1] bg-[#F2F2F2] p-3 text-xs space-y-2">
                         <p className="text-[#151515]">
@@ -9872,13 +10384,14 @@ const AdminStaffConsole: React.FC<AdminWorkspaceProps> = ({
                                   headers: {'Content-Type': 'application/json'},
                                   body: JSON.stringify({code: mfaConfirmCode}),
                                 });
+                                const d = await res.json();
                                 if (res.ok) {
                                   flash(true, 'MFA enabled on your administrator account.');
                                   setMfaSetup(null);
                                   setMfaConfirmCode('');
                                   onRefreshUser?.();
                                 } else {
-                                  flash(false, 'Invalid 6-digit authenticator code.');
+                                  flash(false, d.error || 'Invalid 6-digit authenticator code.');
                                 }
                               } catch {
                                 flash(false, 'Network error enabling MFA.');
@@ -9893,25 +10406,58 @@ const AdminStaffConsole: React.FC<AdminWorkspaceProps> = ({
                     )}
                   </div>
                 ) : (
-                  <button
-                    type="button"
-                    onClick={async () => {
-                      try {
-                        const res = await authFetch('/api/auth/mfa/disable', {method: 'POST'});
-                        if (res.ok) {
-                          flash(true, 'MFA disabled.');
-                          onRefreshUser?.();
-                        } else {
-                          flash(false, 'Could not disable MFA.');
+                  <div className="flex flex-wrap items-center gap-2">
+                    <input
+                      type="password"
+                      autoComplete="current-password"
+                      placeholder="Current password"
+                      value={mfaDisablePassword}
+                      onChange={(e) => setMfaDisablePassword(e.target.value)}
+                      className="rounded-lg border border-[#E0E0E1] bg-white px-2.5 py-1.5 text-xs text-[#151515] focus:border-[#2B40B6] focus:outline-none"
+                    />
+                    <input
+                      type="text"
+                      inputMode="numeric"
+                      maxLength={6}
+                      placeholder="6-digit MFA code"
+                      value={mfaDisableCode}
+                      onChange={(e) => setMfaDisableCode(e.target.value)}
+                      className="w-36 rounded-lg border border-[#E0E0E1] bg-white px-2.5 py-1.5 font-mono text-xs text-[#151515] focus:border-[#2B40B6] focus:outline-none"
+                    />
+                    <button
+                      type="button"
+                      onClick={async () => {
+                        if (!mfaDisablePassword || mfaDisableCode.trim().length < 6) {
+                          flash(false, 'Enter your password and 6-digit MFA code to disable MFA.');
+                          return;
                         }
-                      } catch {
-                        flash(false, 'Network error disabling MFA.');
-                      }
-                    }}
-                    className="rounded-lg border border-red-300 px-3.5 py-2 text-xs font-semibold text-red-700 hover:bg-red-50 cursor-pointer"
-                  >
-                    Disable MFA
-                  </button>
+                        try {
+                          const res = await authFetch('/api/auth/mfa/disable', {
+                            method: 'POST',
+                            headers: {'Content-Type': 'application/json'},
+                            body: JSON.stringify({
+                              currentPassword: mfaDisablePassword,
+                              mfaCode: mfaDisableCode.trim(),
+                            }),
+                          });
+                          const d = await res.json();
+                          if (res.ok) {
+                            flash(true, 'MFA disabled.');
+                            setMfaDisablePassword('');
+                            setMfaDisableCode('');
+                            onRefreshUser?.();
+                          } else {
+                            flash(false, d.error || 'Could not disable MFA.');
+                          }
+                        } catch {
+                          flash(false, 'Network error disabling MFA.');
+                        }
+                      }}
+                      className="rounded-lg border border-red-300 px-3.5 py-2 text-xs font-semibold text-red-700 hover:bg-red-50 cursor-pointer"
+                    >
+                      Disable MFA
+                    </button>
+                  </div>
                 )}
               </div>
 
@@ -10057,10 +10603,32 @@ const AdminStaffConsole: React.FC<AdminWorkspaceProps> = ({
               <form onSubmit={handleDeleteOwnAccount} className="rounded-xl border border-red-200 bg-white p-5 space-y-2.5">
                 <h4 className="font-display text-sm font-semibold text-red-900">Delete My Staff Account</h4>
                 <p className="text-xs text-[#424248]">
-                  Sole active administrators cannot self-delete until another active administrator exists. Type <strong className="font-mono">DELETE</strong> below to permanently delete your own account and close your sessions.
+                  Sole active administrators and protected Super Administrators cannot self-delete. Enter your password{user.mfa_enabled ? ', 6-digit MFA code,' : ''} and type <strong className="font-mono">DELETE</strong> below to permanently delete your own account and close your sessions.
                 </p>
                 <div className="flex flex-wrap gap-2">
                   <input
+                    required
+                    type="password"
+                    autoComplete="current-password"
+                    placeholder="Current password"
+                    value={deletePassword}
+                    onChange={(e) => setDeletePassword(e.target.value)}
+                    className="rounded-lg border border-[#E0E0E1] bg-white px-3 py-1.5 text-xs text-[#151515] focus:border-red-600 focus:outline-none"
+                  />
+                  {user.mfa_enabled && (
+                    <input
+                      required
+                      type="text"
+                      inputMode="numeric"
+                      maxLength={6}
+                      placeholder="6-digit MFA code"
+                      value={deleteMfaCode}
+                      onChange={(e) => setDeleteMfaCode(e.target.value)}
+                      className="w-36 rounded-lg border border-[#E0E0E1] bg-white px-3 py-1.5 font-mono text-xs text-[#151515] focus:border-red-600 focus:outline-none"
+                    />
+                  )}
+                  <input
+                    required
                     placeholder="Type DELETE to confirm"
                     value={deleteConfirmText}
                     onChange={(e) => setDeleteConfirmText(e.target.value)}
@@ -10802,16 +11370,19 @@ const AdminStaffConsole: React.FC<AdminWorkspaceProps> = ({
               <div>
                 <label className="block font-medium text-[#151515]">Preferred School</label>
                 <select
-                  value={editingCandidate.preferred_school_id}
+                  value={teacherAssignedSchoolId ? String(teacherAssignedSchoolId) : editingCandidate.preferred_school_id}
+                  disabled={Boolean(teacherAssignedSchoolId)}
                   onChange={(e) => setEditingCandidate({...editingCandidate, preferred_school_id: e.target.value})}
-                  className="mt-1 w-full rounded-lg border border-[#E0E0E1] px-3 py-2 text-sm focus:border-[#2B40B6] focus:outline-none"
+                  className="mt-1 w-full rounded-lg border border-[#E0E0E1] px-3 py-2 text-sm disabled:bg-slate-100 focus:border-[#2B40B6] focus:outline-none"
                 >
-                  <option value="">Unassigned</option>
-                  {schools.filter((s) => !s.is_archived).map((s) => (
-                    <option key={s.id} value={String(s.id)}>
-                      {s.name}
-                    </option>
-                  ))}
+                  {!teacherAssignedSchoolId && <option value="">Unassigned</option>}
+                  {schools
+                    .filter((s) => !s.is_archived && (!teacherAssignedSchoolId || s.id === teacherAssignedSchoolId))
+                    .map((s) => (
+                      <option key={s.id} value={String(s.id)}>
+                        {s.name}
+                      </option>
+                    ))}
                 </select>
               </div>
               <div>

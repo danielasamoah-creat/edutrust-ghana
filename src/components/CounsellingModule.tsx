@@ -377,12 +377,14 @@ export const CounsellingModule: React.FC<CounsellingModuleProps> = ({
   const [clientRole, setClientRole] = useState<'Student' | 'Parent/Guardian'>('Student');
   const [clientName, setClientName] = useState(user?.full_name || '');
   const [isMinor, setIsMinor] = useState(true);
+  const [accountLockedMinor, setAccountLockedMinor] = useState(false);
   const [guardianConsent, setGuardianConsent] = useState(false);
   const [guardianName, setGuardianName] = useState('');
   const [guardianPhone, setGuardianPhone] = useState('');
   const [contactPhone, setContactPhone] = useState('');
   const [contactEmail, setContactEmail] = useState(user?.email || '');
   const [topicSummary, setTopicSummary] = useState('');
+  const [privacyConsentAccepted, setPrivacyConsentAccepted] = useState(false);
   const [bookingBusy, setBookingBusy] = useState(false);
   const [bookingError, setBookingError] = useState('');
   const [bookingSuccess, setBookingSuccess] = useState<{
@@ -476,15 +478,41 @@ export const CounsellingModule: React.FC<CounsellingModuleProps> = ({
     if (!user) {
       setMyAppointments([]);
       setMyNotifications([]);
+      setAccountLockedMinor(false);
       return;
     }
     setLoadingMyBookings(true);
     try {
-      const res = await authFetch('/api/public/student/counselling/state');
+      const [res, consentRes] = await Promise.all([
+        authFetch('/api/public/student/counselling/state'),
+        authFetch('/api/auth/consents'),
+      ]);
       if (res.ok) {
         const d = await res.json();
         setMyAppointments(Array.isArray(d.appointments) ? d.appointments : []);
         setMyNotifications(Array.isArray(d.notifications) ? d.notifications : []);
+      }
+      if (consentRes.ok) {
+        const cd = (await consentRes.json()) as {
+          profile?: {
+            age_bracket?: string;
+            is_minor?: number;
+            guardian_name?: string;
+            guardian_contact?: string;
+          } | null;
+        };
+        const p = cd.profile;
+        if (p && (Number(p.is_minor) === 1 || p.age_bracket === 'under_18')) {
+          setAccountLockedMinor(true);
+          setClientRole('Student');
+          setIsMinor(true);
+          if (p.guardian_name) setGuardianName((prev) => prev || p.guardian_name || '');
+          if (p.guardian_contact && !p.guardian_contact.includes('@')) {
+            setGuardianPhone((prev) => prev || p.guardian_contact || '');
+          }
+        } else {
+          setAccountLockedMinor(false);
+        }
       }
     } catch {
       // ignore offline
@@ -814,10 +842,15 @@ export const CounsellingModule: React.FC<CounsellingModuleProps> = ({
       setBookingError('Please select one of the published open appointment slots for this counsellor.');
       return;
     }
+    if (!privacyConsentAccepted) {
+      setBookingError('Please review and accept the EduTrust Ghana Privacy Notice (Act 843) before submitting.');
+      return;
+    }
     setBookingBusy(true);
     setBookingError('');
     setBookingSuccess(null);
     try {
+      const effectiveMinor = accountLockedMinor || isMinor;
       const res = await authFetch('/api/public/bookings', {
         method: 'POST',
         headers: {'Content-Type': 'application/json'},
@@ -829,14 +862,15 @@ export const CounsellingModule: React.FC<CounsellingModuleProps> = ({
           appointment_time: appointmentTime,
           mode: bookingMode,
           client_name: clientName,
-          client_role: clientRole,
-          is_minor: clientRole === 'Student' ? isMinor : false,
-          guardian_consent_given: clientRole === 'Student' && isMinor ? guardianConsent : true,
+          client_role: accountLockedMinor ? 'Student' : clientRole,
+          is_minor: effectiveMinor,
+          guardian_consent_given: effectiveMinor ? guardianConsent : true,
           guardian_name: guardianName,
           guardian_phone: guardianPhone,
           contact_phone: contactPhone,
           contact_email: contactEmail,
           topic_summary: topicSummary,
+          privacy_consent_accepted: privacyConsentAccepted,
         }),
       });
       const data = await res.json();
@@ -849,6 +883,7 @@ export const CounsellingModule: React.FC<CounsellingModuleProps> = ({
       setLookupContact(contactPhone);
       setSelectedAvailabilityId('');
       setTopicSummary('');
+      setPrivacyConsentAccepted(false);
       loadCounsellors();
       if (user) {
         loadStudentCounsellingState();
@@ -2349,6 +2384,14 @@ export const CounsellingModule: React.FC<CounsellingModuleProps> = ({
                         {apt.appointment_date} at {apt.appointment_time} ({apt.mode}) · Counsellor:{' '}
                         {apt.counsellor_name || 'Pending Assignment'}
                       </div>
+                      {apt.is_minor === 1 && (
+                        <div className="text-[11px] font-medium text-amber-900">
+                          Minor Safeguarding:{' '}
+                          {apt.guardian_verified === 1
+                            ? 'Parent/Guardian Consent Verified'
+                            : 'Awaiting Counsellor Guardian Verification'}
+                        </div>
+                      )}
                       {apt.topic_summary && (
                         <div className="text-[#5A5A62]">
                           <strong>Topic:</strong> {apt.topic_summary}
@@ -2602,12 +2645,13 @@ export const CounsellingModule: React.FC<CounsellingModuleProps> = ({
                 <div>
                   <label className="block text-xs font-medium text-[#151515]">Requester Role *</label>
                   <select
-                    value={clientRole}
+                    value={accountLockedMinor ? 'Student' : clientRole}
+                    disabled={accountLockedMinor}
                     onChange={(e) => setClientRole(e.target.value as 'Student' | 'Parent/Guardian')}
-                    className="mt-1 min-h-[40px] w-full rounded-lg border border-[#E0E0E1] bg-white px-3 py-2 text-xs text-[#151515] focus:border-[#2B40B6] focus:outline-none"
+                    className="mt-1 min-h-[40px] w-full rounded-lg border border-[#E0E0E1] bg-white px-3 py-2 text-xs text-[#151515] disabled:bg-slate-100 focus:border-[#2B40B6] focus:outline-none"
                   >
                     <option value="Student">Student / Candidate</option>
-                    <option value="Parent/Guardian">Parent / Guardian</option>
+                    {!accountLockedMinor && <option value="Parent/Guardian">Parent / Guardian</option>}
                   </select>
                 </div>
 
@@ -2646,51 +2690,53 @@ export const CounsellingModule: React.FC<CounsellingModuleProps> = ({
                 />
               </div>
 
-              {clientRole === 'Student' && (
-                <div className="rounded-xl border border-amber-300 bg-amber-50 p-4 space-y-3">
-                  <label className="flex items-center gap-2 text-xs font-semibold text-amber-950 cursor-pointer">
-                    <input
-                      type="checkbox"
-                      checked={isMinor}
-                      onChange={(e) => setIsMinor(e.target.checked)}
-                    />
-                    Student is under 18 years old (Minor — Ghana Data Protection Act 843 Safeguarding)
-                  </label>
-                  {isMinor && (
-                    <div className="space-y-3 border-t border-amber-200 pt-3">
-                      <label className="flex items-start gap-2 text-xs text-amber-950 cursor-pointer">
-                        <input
-                          required
-                          type="checkbox"
-                          checked={guardianConsent}
-                          onChange={(e) => setGuardianConsent(e.target.checked)}
-                          className="mt-0.5"
-                        />
-                        <span>
-                          I confirm that a Parent or Legal Guardian has consented to this educational guidance booking and is aware of the session details. *
-                        </span>
-                      </label>
-                      <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
-                        <input
-                          required
-                          placeholder="Parent / Guardian Full Name *"
-                          value={guardianName}
-                          onChange={(e) => setGuardianName(e.target.value)}
-                          className="rounded-lg border border-amber-300 bg-white px-3 py-2 text-xs text-[#151515] focus:border-[#2B40B6] focus:outline-none"
-                        />
-                        <input
-                          required
-                          type="tel"
-                          placeholder="Parent / Guardian Phone *"
-                          value={guardianPhone}
-                          onChange={(e) => setGuardianPhone(e.target.value)}
-                          className="rounded-lg border border-amber-300 bg-white px-3 py-2 text-xs text-[#151515] focus:border-[#2B40B6] focus:outline-none"
-                        />
-                      </div>
+              <div className="rounded-xl border border-amber-300 bg-amber-50 p-4 space-y-3">
+                <label className="flex items-center gap-2 text-xs font-semibold text-amber-950 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={accountLockedMinor || isMinor}
+                    disabled={accountLockedMinor}
+                    onChange={(e) => setIsMinor(e.target.checked)}
+                  />
+                  <span>
+                    Student / Client is under 18 years old (Minor — Ghana Data Protection Act 843 Safeguarding)
+                    {accountLockedMinor ? ' · Locked by Account Age Profile' : ''}
+                  </span>
+                </label>
+                {(accountLockedMinor || isMinor) && (
+                  <div className="space-y-3 border-t border-amber-200 pt-3">
+                    <label className="flex items-start gap-2 text-xs text-amber-950 cursor-pointer">
+                      <input
+                        required
+                        type="checkbox"
+                        checked={guardianConsent}
+                        onChange={(e) => setGuardianConsent(e.target.checked)}
+                        className="mt-0.5"
+                      />
+                      <span>
+                        I confirm that a Parent or Legal Guardian has consented to this educational guidance booking and is aware of the session details. Self-entered contact details do not prove legal identity until our counsellor verifies consent directly with the parent/guardian before confirmation. *
+                      </span>
+                    </label>
+                    <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
+                      <input
+                        required
+                        placeholder="Parent / Guardian Full Name *"
+                        value={guardianName}
+                        onChange={(e) => setGuardianName(e.target.value)}
+                        className="rounded-lg border border-amber-300 bg-white px-3 py-2 text-xs text-[#151515] focus:border-[#2B40B6] focus:outline-none"
+                      />
+                      <input
+                        required
+                        type="tel"
+                        placeholder="Parent / Guardian Phone *"
+                        value={guardianPhone}
+                        onChange={(e) => setGuardianPhone(e.target.value)}
+                        className="rounded-lg border border-amber-300 bg-white px-3 py-2 text-xs text-[#151515] focus:border-[#2B40B6] focus:outline-none"
+                      />
                     </div>
-                  )}
-                </div>
-              )}
+                  </div>
+                )}
+              </div>
 
               <div>
                 <label className="block text-xs font-medium text-[#151515]">Short Description of Concern / Question</label>
@@ -2702,6 +2748,19 @@ export const CounsellingModule: React.FC<CounsellingModuleProps> = ({
                   className="mt-1 w-full rounded-lg border border-[#E0E0E1] bg-white px-3 py-2 text-xs text-[#151515] focus:border-[#2B40B6] focus:outline-none"
                 />
               </div>
+
+              <label className="flex items-start gap-2 rounded-lg border border-[#E0E0E1] bg-[#F5F7FB] p-3 text-xs text-[#151515] cursor-pointer">
+                <input
+                  required
+                  type="checkbox"
+                  checked={privacyConsentAccepted}
+                  onChange={(e) => setPrivacyConsentAccepted(e.target.checked)}
+                  className="mt-0.5"
+                />
+                <span>
+                  I acknowledge the EduTrust Ghana Privacy Policy &amp; Data Protection Notice (Act 843) and consent to storing my confidential counselling booking details solely for guidance scheduling. *
+                </span>
+              </label>
 
               {bookingError && (
                 <div className="rounded-lg border border-red-200 bg-red-50 p-3 text-xs text-red-900">

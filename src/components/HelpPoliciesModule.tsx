@@ -407,7 +407,7 @@ export const HelpPoliciesModule: React.FC<{initialSubTab?: 'support' | 'advertis
             <div>
               <h3 className="font-display text-lg font-semibold text-[#151515]">Submit a Private Support Request</h3>
               <p className="mt-1 text-xs text-[#5A5A62]">
-                Report technical issues, incorrect school records, suggestions, or school update requests. Support messages remain private.
+                Report technical issues, incorrect school records, safeguarding concerns, or Act 843 privacy requests. Signed-in users can also download their data JSON directly under <strong>My Space &rarr; Account Settings</strong>.
               </p>
             </div>
 
@@ -423,6 +423,8 @@ export const HelpPoliciesModule: React.FC<{initialSubTab?: 'support' | 'advertis
                   <option value="Technical Problem">Technical Problem</option>
                   <option value="Incorrect Information">Incorrect Information</option>
                   <option value="School Update Request">School Information Update Request</option>
+                  <option value="Privacy & Data Request">Privacy &amp; Data Request (Act 843)</option>
+                  <option value="Complaint / Safeguarding">Complaint / Child Safeguarding</option>
                   <option value="Suggestion">Suggestion</option>
                 </select>
               </div>

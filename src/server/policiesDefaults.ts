@@ -1,3 +1,5 @@
+export const CURRENT_POLICY_VERSION = '2026-12-v2';
+
 export interface PolicyItem {
   id: string;
   title: string;
@@ -65,16 +67,16 @@ export const DEFAULT_PUBLIC_POLICIES: PolicyItem[] = [
     id: 'privacy',
     title: '1. Privacy Policy',
     category: 'Privacy & Data Governance',
-    updated: '2026-11-01',
+    updated: '2026-12-10',
     status: 'Published',
     requires_legal_review: true,
     review_note:
-      'Requires formal Ghanaian legal review and Data Protection Commission (DPC) registration verification prior to commercial public launch.',
+      'Technical controls align with Ghana Data Protection Act, 2012 (Act 843) principles; formal Ghanaian legal review and Data Protection Commission (DPC) registration remain pending prior to commercial launch.',
     body: [
       'EduTrust Ghana enables students, parents, and educators to browse public school directories, learning resources, examination guidance, scholarships, and career pathways without creating an account.',
-      'We practise data minimisation. When a user saves optional progress without signing in, only browser-local preferences or a random checklist session key are kept. When submitting a support ticket, counselling request, or advertising enquiry, we collect only the contact details, message, and optional attachment necessary to handle that request.',
-      'Confidential support requests, attachments, counselling bookings, and authorised staff/teacher candidate records remain strictly private behind role-based authentication and are never published publicly, sold, or shared with advertisers.',
-      'EduTrust Ghana does not claim formal regulatory certification. This document reflects our technical architecture with reference to Ghana’s Data Protection Act, 2012 (Act 843) and awaits formal Ghanaian legal counsel sign-off before commercial launch.',
+      'When creating an optional account or booking confidential guidance counselling, users must review this Privacy Notice, declare whether they are 18+ or under 18, and provide verifiable Parent/Guardian contact and consent details where under 18.',
+      'Every privacy consent grant, policy version, and consent withdrawal is recorded in a dedicated consent audit ledger. Confidential support tickets, attachments, counselling bookings, and teacher-scoped candidate records remain isolated behind role-based access controls and are never sold or shared with advertisers.',
+      'EduTrust Ghana does not claim completed legal certification or Data Protection Commission (DPC) registration merely from these technical safeguards; formal legal review and DPC registration remain required prior to public commercial launch.',
     ],
   },
   {
@@ -95,13 +97,13 @@ export const DEFAULT_PUBLIC_POLICIES: PolicyItem[] = [
     id: 'cookie',
     title: '3. Cookie Policy',
     category: 'Browser Storage & Sessions',
-    updated: '2026-11-01',
+    updated: '2026-12-10',
     status: 'Published',
     requires_legal_review: true,
     review_note: 'Requires legal review to confirm cookie/storage notice compliance prior to public commercial launch.',
     body: [
-      'EduTrust Ghana uses strictly necessary HTTP-only session cookies and local browser storage strictly to maintain signed-in security sessions, remember saved learning/comparison bookmarks, and store admission checklist preferences.',
-      'We do NOT deploy third-party behavioural advertising cookies, cross-site ad retargeting trackers, or student profiling scripts.',
+      'EduTrust Ghana uses strictly necessary HTTP-only session cookies and local browser storage strictly to maintain signed-in security sessions, remember saved learning/comparison bookmarks, and store admission checklist preferences (guest checklists expire automatically after 90 days of inactivity).',
+      'We do NOT deploy third-party behavioural advertising cookies, cross-site ad retargeting trackers, or student profiling scripts. Ephemeral aggregate ad analytics visitor hashes are automatically scrubbed after 90 days while retaining anonymous impression totals.',
       'Users may clear browser storage or sign out at any time from the account menu or browser privacy controls. Public service-worker caching applies only to public static assets and never caches private account, counselling, or support ticket endpoints.',
     ],
   },
@@ -151,30 +153,30 @@ export const DEFAULT_PUBLIC_POLICIES: PolicyItem[] = [
     id: 'child-safety',
     title: '7. Child and Student Protection Policy',
     category: 'Safeguarding & Minors',
-    updated: '2026-11-01',
+    updated: '2026-12-10',
     status: 'Published',
     requires_legal_review: true,
-    review_note: 'Requires safeguarding & Ghanaian child-protection legal review before commercial launch.',
+    review_note: 'Technical safeguarding gates implemented; requires formal child-protection & Ghanaian legal review before commercial launch.',
     body: [
       'EduTrust Ghana serves JHS and SHS learners across Ghana, including minors under 18 years of age.',
-      'Public learning and school discovery require zero personal registration. Private counselling bookings for learners under 18 require explicit Parent/Guardian consent and guardian contact details, and private counsellor session notes remain confidential.',
-      'Private candidate management records are strictly segregated by server-side role checks and blocked from public visitors, advertisers, and unrelated staff roles. EduTrust Ghana never requests or stores WAEC Result Checker PINs, voucher serial numbers, or exam passwords.',
-      'Any safeguarding concern, inappropriate advert, or suspicious contact can be escalated urgently via +233544660316 or the Support Ticket system under "Complaint / Safeguarding".',
+      'Account registration requires age-bracket declaration; users under 18 must supply Parent/Guardian name, contact details, and consent confirmation. Signed-in under-18 student profiles are enforced server-side on counselling booking requests and cannot bypass guardian consent requirements.',
+      'Counsellors must verify parent/guardian consent before confirming or completing any minor counselling appointment. Private counsellor session notes and safeguarding escalation notes remain isolated from students, parents, advertisers, and unauthorised staff. EduTrust Ghana never requests or stores WAEC Result Checker PINs or exam passwords.',
+      'Teacher accounts require explicit Administrator school assignment and are restricted strictly to candidates assigned to their own school. Any safeguarding concern, inappropriate advert, or suspicious contact can be escalated urgently via +233544660316 or "Complaint / Safeguarding" in Help & Policies.',
     ],
   },
   {
     id: 'data-protection',
     title: '8. Data Protection Policy',
     category: 'Privacy & Data Governance',
-    updated: '2026-11-01',
+    updated: '2026-12-10',
     status: 'Published',
     requires_legal_review: true,
     review_note:
       'Designed around Ghana Data Protection Act, 2012 (Act 843) principles; formal DPC registration and legal sign-off remain pending.',
     body: [
-      'EduTrust Ghana applies strict technical safeguards: salted scrypt password hashing, HTTP-only session tokens, CSRF origin protection, parameterised SQLite queries, magic-byte file verification, and role-based access enforcement on every private endpoint.',
-      'Confidential support ticket conversations and supporting attachments are isolated from public directories and accessible solely to authorised support administrators and the verified ticket owner.',
-      'Support tickets and enquiries are retained only as long as required to resolve requests and maintain audit accountability. Users may request access, correction, or deletion of personal information via Support Tickets ("Privacy & Data Request") or megaprophetgyan@gmail.com, and signed-in users may delete eligible accounts directly.',
+      'EduTrust Ghana applies technical safeguards aligned with Act 843 principles: salted scrypt password hashing, encrypted MFA secrets, HTTP-only sessions, CSRF origin protection, parameterised SQLite queries, strict teacher school-level scoping, and magic-byte upload validation.',
+      'Automated data retention rules purge expired sessions and expired password-reset tokens immediately at startup, expire inactive guest checklists after 90 days, scrub ad-analytics visitor hashes after 90 days, and redact submitter contact PII on non-safeguarding closed support tickets after 365 days.',
+      'Data subjects may export their personal records in portable JSON format from My Space -> Settings, update/withdraw consent preferences, or submit a formal Privacy Request ("Access / Export", "Rectification", "Erasure / Deletion", "Consent Withdrawal", or "Objection / Restriction") tracked on a 30-day statutory target window. Technical implementation does not constitute formal DPC registration or legal sign-off.',
     ],
   },
   {
@@ -218,7 +220,7 @@ export function parsePoliciesSetting(raw: string | undefined): PolicyItem[] {
         title: String(item.title).trim(),
         category: typeof item.category === 'string' && item.category.trim() ? item.category.trim() : 'Platform Policy',
         updated: typeof item.updated === 'string' && item.updated.trim() ? item.updated.trim() : '2026-11-01',
-        status: item.status === 'Draft' ? 'Draft' : 'Published',
+        status: (item.status === 'Draft' ? 'Draft' : 'Published') as PolicyItem['status'],
         requires_legal_review:
           typeof item.requires_legal_review === 'boolean' ? item.requires_legal_review : true,
         review_note: typeof item.review_note === 'string' ? item.review_note.trim() : '',

@@ -10,6 +10,9 @@ import {
   requireRole,
 } from '../security.ts';
 import {recordBookingHistory} from '../db.ts';
+import {GUARDIAN_VERIFICATION_METHODS} from '../../types.ts';
+
+const ALLOWED_GUARDIAN_METHODS = new Set<string>(GUARDIAN_VERIFICATION_METHODS);
 
 export function createCounsellorRouter(db: Database.Database): Router {
   const router = Router();
@@ -237,7 +240,21 @@ export function createCounsellorRouter(db: Database.Database): Router {
       return res.status(403).json({error: 'Access denied: booking belongs to another counsellor.'});
     }
 
-    const {status, availability_id, appointment_date, appointment_time, mode, private_notes, counsellor_response, reschedule_reason} = req.body || {};
+    const {
+      status,
+      availability_id,
+      appointment_date,
+      appointment_time,
+      mode,
+      private_notes,
+      counsellor_response,
+      reschedule_reason,
+      guardian_verified,
+      guardian_verification_method,
+      guardian_verification_notes,
+      safeguarding_flag,
+      safeguarding_notes,
+    } = req.body || {};
     const allowedStatuses = ['Pending', 'Confirmed', 'Rescheduled', 'Completed', 'Cancelled', 'Declined'];
     const currentStatus = String(booking.status);
     const nextStatus = typeof status === 'string' && allowedStatuses.includes(status) ? status : currentStatus;
@@ -277,7 +294,7 @@ export function createCounsellorRouter(db: Database.Database): Router {
     if (['Cancelled', 'Declined', 'Completed'].includes(currentStatus)) {
       if (scheduleChanged || nextStatus !== currentStatus) {
         return res.status(400).json({
-          error: `Bookings already marked "${currentStatus}" cannot change status or schedule. You may only update private session notes.`,
+          error: `Bookings already marked "${currentStatus}" cannot change status or schedule. You may only update private session or safeguarding notes.`,
         });
       }
     }
@@ -286,6 +303,54 @@ export function createCounsellorRouter(db: Database.Database): Router {
       if (isAccraDateTimeInPast(nextDate, nextTime)) {
         return res.status(400).json({
           error: 'Rescheduled appointment date and time cannot be in the past (Ghana local time, Africa/Accra).',
+        });
+      }
+    }
+
+    const effectivePreviewStatus = scheduleChanged && nextStatus === currentStatus ? 'Rescheduled' : nextStatus;
+    const prevGuardianVerified = Number(booking.guardian_verified || 0);
+    const nextGuardianVerified =
+      typeof guardian_verified === 'boolean' ? (guardian_verified ? 1 : 0) : prevGuardianVerified;
+    const prevVerificationMethod = String(booking.guardian_verification_method || '');
+    const suppliedMethod =
+      typeof guardian_verification_method === 'string' ? guardian_verification_method.trim() : '';
+    const nextVerificationMethod =
+      nextGuardianVerified === 1
+        ? suppliedMethod || (prevGuardianVerified === 1 ? prevVerificationMethod : '')
+        : '';
+    const nextVerificationNotes =
+      nextGuardianVerified === 1
+        ? typeof guardian_verification_notes === 'string'
+          ? guardian_verification_notes.trim().slice(0, 500)
+          : String(booking.guardian_verification_notes || '')
+        : '';
+
+    if (
+      nextGuardianVerified === 1 &&
+      (prevGuardianVerified === 0 || suppliedMethod !== '' || !nextVerificationMethod) &&
+      !ALLOWED_GUARDIAN_METHODS.has(nextVerificationMethod) &&
+      !(prevGuardianVerified === 1 && nextVerificationMethod === 'Legacy Verified Flag' && suppliedMethod === '')
+    ) {
+      return res.status(400).json({
+        error: `Select a valid Parent/Guardian verification method (${GUARDIAN_VERIFICATION_METHODS.join(', ')}) before verifying guardian consent.`,
+      });
+    }
+
+    const prevSafeguardingFlag = Number(booking.safeguarding_flag || 0);
+    const nextSafeguardingFlag =
+      typeof safeguarding_flag === 'boolean' ? (safeguarding_flag ? 1 : 0) : prevSafeguardingFlag;
+    const cleanSafeguardingNotes =
+      typeof safeguarding_notes === 'string' ? safeguarding_notes.trim().slice(0, 2000) : null;
+
+    // Safeguarding Gate: minor counselling bookings cannot move to Confirmed or Completed until guardian consent is verified
+    if (
+      Number(booking.is_minor || 0) === 1 &&
+      (effectivePreviewStatus === 'Confirmed' || effectivePreviewStatus === 'Completed')
+    ) {
+      if (Number(booking.guardian_consent_given || 0) !== 1 || nextGuardianVerified !== 1) {
+        return res.status(400).json({
+          error:
+            'Minor counselling sessions require Parent/Guardian consent verification ("Parent/Guardian Consent Verified") before confirming or completing the appointment.',
         });
       }
     }
@@ -336,6 +401,25 @@ export function createCounsellorRouter(db: Database.Database): Router {
         const responseChanged =
           cleanResponse !== null && cleanResponse !== String(booking.counsellor_response || '');
 
+        const guardianVerifiedByVal =
+          nextGuardianVerified === 1
+            ? prevGuardianVerified === 1 && booking.guardian_verified_by
+              ? Number(booking.guardian_verified_by)
+              : req.user!.id
+            : null;
+        const guardianVerifiedAtVal =
+          nextGuardianVerified === 1
+            ? prevGuardianVerified === 1 && booking.guardian_verified_at
+              ? String(booking.guardian_verified_at)
+              : new Date().toISOString()
+            : '';
+        const safeguardingEscalatedAtVal =
+          nextSafeguardingFlag === 1
+            ? prevSafeguardingFlag === 1 && booking.safeguarding_escalated_at
+              ? String(booking.safeguarding_escalated_at)
+              : new Date().toISOString()
+            : '';
+
         db.prepare(
           `UPDATE counselling_bookings SET
             availability_id = ?,
@@ -346,6 +430,14 @@ export function createCounsellorRouter(db: Database.Database): Router {
             private_notes = COALESCE(?, private_notes),
             counsellor_response = COALESCE(?, counsellor_response),
             reschedule_reason = COALESCE(?, reschedule_reason),
+            guardian_verified = ?,
+            guardian_verified_by = ?,
+            guardian_verified_at = ?,
+            guardian_verification_method = ?,
+            guardian_verification_notes = ?,
+            safeguarding_flag = ?,
+            safeguarding_notes = COALESCE(?, safeguarding_notes),
+            safeguarding_escalated_at = ?,
             updated_by = ?,
             updated_at = datetime('now')
            WHERE id = ?`
@@ -358,6 +450,14 @@ export function createCounsellorRouter(db: Database.Database): Router {
           typeof private_notes === 'string' ? private_notes : null,
           cleanResponse,
           typeof reschedule_reason === 'string' ? reschedule_reason : null,
+          nextGuardianVerified,
+          guardianVerifiedByVal,
+          guardianVerifiedAtVal,
+          nextVerificationMethod,
+          nextVerificationNotes,
+          nextSafeguardingFlag,
+          cleanSafeguardingNotes,
+          safeguardingEscalatedAtVal,
           req.user!.id,
           id
         );
@@ -402,6 +502,58 @@ export function createCounsellorRouter(db: Database.Database): Router {
           });
         }
 
+        if (nextGuardianVerified !== prevGuardianVerified || nextVerificationMethod !== prevVerificationMethod) {
+          recordBookingHistory(db, {
+            bookingId: id,
+            bookingRef: String(booking.booking_ref),
+            action: nextGuardianVerified === 1 ? 'GUARDIAN_VERIFIED' : 'GUARDIAN_VERIFICATION_CLEARED',
+            previousStatus: currentStatus,
+            newStatus: effectiveStatus,
+            previousCounsellorId: Number(booking.counsellor_id),
+            newCounsellorId: Number(booking.counsellor_id),
+            previousAvailabilityId: resolvedAvailabilityId,
+            newAvailabilityId: resolvedAvailabilityId,
+            previousDate: nextDate,
+            previousTime: nextTime,
+            newDate: nextDate,
+            newTime: nextTime,
+            mode: nextMode,
+            reason:
+              nextGuardianVerified === 1
+                ? `Counsellor verified parent/guardian consent via ${nextVerificationMethod}${nextVerificationNotes ? ` — ${nextVerificationNotes}` : ''}`
+                : 'Guardian consent verification cleared',
+            actorType: 'counsellor',
+            actorUserId: req.user!.id,
+            actorLabel: String(profile.display_name || req.user!.full_name),
+          });
+        }
+
+        if (nextSafeguardingFlag !== prevSafeguardingFlag) {
+          recordBookingHistory(db, {
+            bookingId: id,
+            bookingRef: String(booking.booking_ref),
+            action: 'SAFEGUARDING_FLAG_UPDATED',
+            previousStatus: currentStatus,
+            newStatus: effectiveStatus,
+            previousCounsellorId: Number(booking.counsellor_id),
+            newCounsellorId: Number(booking.counsellor_id),
+            previousAvailabilityId: resolvedAvailabilityId,
+            newAvailabilityId: resolvedAvailabilityId,
+            previousDate: nextDate,
+            previousTime: nextTime,
+            newDate: nextDate,
+            newTime: nextTime,
+            mode: nextMode,
+            reason:
+              nextSafeguardingFlag === 1
+                ? 'Booking flagged for confidential safeguarding attention'
+                : 'Safeguarding flag cleared',
+            actorType: 'counsellor',
+            actorUserId: req.user!.id,
+            actorLabel: String(profile.display_name || req.user!.full_name),
+          });
+        }
+
         logActivity(db, {
           actorUserId: req.user!.id,
           actorEmail: req.user!.email,
@@ -409,7 +561,7 @@ export function createCounsellorRouter(db: Database.Database): Router {
           action: 'COUNSELLOR_UPDATE_BOOKING',
           targetType: 'counselling_booking',
           targetId: id,
-          details: `${String(booking.booking_ref)} -> ${effectiveStatus}`,
+          details: `${String(booking.booking_ref)} -> ${effectiveStatus}${nextGuardianVerified ? ' [guardian-verified]' : ''}${nextSafeguardingFlag ? ' [safeguarding-flag]' : ''}`,
           ipAddress: req.ip || '',
         });
       });
@@ -433,7 +585,12 @@ export function createCounsellorRouter(db: Database.Database): Router {
       throw err;
     }
 
-    return res.json({ok: true, status: scheduleChanged && nextStatus === currentStatus ? 'Rescheduled' : nextStatus});
+    return res.json({
+      ok: true,
+      status: scheduleChanged && nextStatus === currentStatus ? 'Rescheduled' : nextStatus,
+      guardian_verified: nextGuardianVerified,
+      safeguarding_flag: nextSafeguardingFlag,
+    });
   });
 
   return router;

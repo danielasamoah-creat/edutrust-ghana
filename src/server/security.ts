@@ -167,8 +167,242 @@ export function safeCompareStrings(a: string, b: string): boolean {
   return crypto.timingSafeEqual(bufA, bufB);
 }
 
+// Hash both values with SHA-256 first so length differences cannot leak via timing
+export function safeCompareConstantTime(a: string, b: string): boolean {
+  const digestA = crypto.createHash('sha256').update(a, 'utf8').digest();
+  const digestB = crypto.createHash('sha256').update(b, 'utf8').digest();
+  return crypto.timingSafeEqual(digestA, digestB);
+}
+
 export function generateOpaqueToken(): string {
   return crypto.randomBytes(32).toString('hex');
+}
+
+export function getBootstrapAdminToken(): string | null {
+  const raw = process.env.BOOTSTRAP_ADMIN_TOKEN?.trim();
+  if (!raw || isWeakOrPlaceholderSecret(raw)) {
+    return null;
+  }
+  return raw;
+}
+
+export class MfaEncryptionError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = 'MfaEncryptionError';
+  }
+}
+
+const MFA_CIPHER_PREFIX = 'enc:v1:';
+
+function getMfaEncryptionKey(): Buffer {
+  const raw = process.env.MFA_ENCRYPTION_KEY?.trim();
+  if (!raw || isWeakOrPlaceholderSecret(raw)) {
+    throw new MfaEncryptionError(
+      'MFA encryption key (MFA_ENCRYPTION_KEY) is not configured or is too weak on this server.'
+    );
+  }
+  const derived = crypto.hkdfSync(
+    'sha256',
+    Buffer.from(raw, 'utf8'),
+    Buffer.from('edutrust-ghana-mfa-v1-salt', 'utf8'),
+    Buffer.from('edutrust-ghana-totp-aes-256-gcm', 'utf8'),
+    32
+  );
+  return Buffer.from(derived);
+}
+
+export function isMfaEncryptionConfigured(): boolean {
+  try {
+    getMfaEncryptionKey();
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export function encryptMfaSecret(plainSecret: string): string {
+  const clean = plainSecret.trim();
+  if (!clean || !/^[A-Z2-7]{16,128}$/.test(clean)) {
+    throw new MfaEncryptionError('Invalid MFA secret format for encryption.');
+  }
+  const key = getMfaEncryptionKey();
+  const iv = crypto.randomBytes(12);
+  const cipher = crypto.createCipheriv('aes-256-gcm', key, iv);
+  const encrypted = Buffer.concat([cipher.update(clean, 'utf8'), cipher.final()]);
+  const authTag = cipher.getAuthTag();
+  return `${MFA_CIPHER_PREFIX}${iv.toString('base64url')}:${authTag.toString('base64url')}:${encrypted.toString('base64url')}`;
+}
+
+export function decryptMfaSecret(storedValue: string): {secret: string; wasPlaintext: boolean} {
+  if (typeof storedValue !== 'string' || !storedValue.trim()) {
+    throw new MfaEncryptionError('Missing stored MFA secret.');
+  }
+  const trimmed = storedValue.trim();
+
+  // Fail closed unless MFA_ENCRYPTION_KEY is validly configured
+  const key = getMfaEncryptionKey();
+
+  if (trimmed.startsWith(MFA_CIPHER_PREFIX)) {
+    const rest = trimmed.slice(MFA_CIPHER_PREFIX.length);
+    const parts = rest.split(':');
+    if (parts.length !== 3 || !parts[0] || !parts[1] || !parts[2]) {
+      throw new MfaEncryptionError('Malformed encrypted MFA secret.');
+    }
+    try {
+      const iv = Buffer.from(parts[0], 'base64url');
+      const authTag = Buffer.from(parts[1], 'base64url');
+      const ciphertext = Buffer.from(parts[2], 'base64url');
+      if (iv.length !== 12 || authTag.length !== 16 || ciphertext.length === 0) {
+        throw new MfaEncryptionError('Invalid encrypted MFA secret envelope.');
+      }
+      const decipher = crypto.createDecipheriv('aes-256-gcm', key, iv);
+      decipher.setAuthTag(authTag);
+      const plain = Buffer.concat([decipher.update(ciphertext), decipher.final()]).toString('utf8');
+      if (!/^[A-Z2-7]{16,128}$/.test(plain)) {
+        throw new MfaEncryptionError('Decrypted MFA secret failed format validation.');
+      }
+      return {secret: plain, wasPlaintext: false};
+    } catch (err) {
+      if (err instanceof MfaEncryptionError) throw err;
+      throw new MfaEncryptionError('Unable to decrypt MFA secret.');
+    }
+  }
+
+  // Legacy plaintext Base32 secret from before encryption migration
+  if (/^[A-Z2-7]{16,128}$/.test(trimmed)) {
+    return {secret: trimmed, wasPlaintext: true};
+  }
+
+  throw new MfaEncryptionError('Unrecognised MFA secret encoding.');
+}
+
+export function migratePlaintextMfaSecrets(db: Database.Database): number {
+  if (!isMfaEncryptionConfigured()) {
+    return 0;
+  }
+  const rows = db
+    .prepare(
+      `SELECT id, mfa_secret, mfa_pending_secret
+       FROM users
+       WHERE (mfa_secret IS NOT NULL AND mfa_secret != '' AND mfa_secret NOT LIKE 'enc:v1:%')
+          OR (mfa_pending_secret IS NOT NULL AND mfa_pending_secret != '' AND mfa_pending_secret NOT LIKE 'enc:v1:%')`
+    )
+    .all() as Array<{id: number; mfa_secret: string | null; mfa_pending_secret: string | null}>;
+
+  if (rows.length === 0) return 0;
+
+  let migrated = 0;
+  const updateStmt = db.prepare('UPDATE users SET mfa_secret = ?, mfa_pending_secret = ? WHERE id = ?');
+  const tx = db.transaction(() => {
+    for (const row of rows) {
+      let nextSecret = row.mfa_secret;
+      let nextPending = row.mfa_pending_secret;
+      let changed = false;
+      if (row.mfa_secret && !row.mfa_secret.startsWith(MFA_CIPHER_PREFIX) && /^[A-Z2-7]{16,128}$/.test(row.mfa_secret.trim())) {
+        nextSecret = encryptMfaSecret(row.mfa_secret.trim());
+        changed = true;
+      }
+      if (
+        row.mfa_pending_secret &&
+        !row.mfa_pending_secret.startsWith(MFA_CIPHER_PREFIX) &&
+        /^[A-Z2-7]{16,128}$/.test(row.mfa_pending_secret.trim())
+      ) {
+        nextPending = encryptMfaSecret(row.mfa_pending_secret.trim());
+        changed = true;
+      }
+      if (changed) {
+        updateStmt.run(nextSecret, nextPending, row.id);
+        migrated++;
+      }
+    }
+  });
+  tx();
+  return migrated;
+}
+
+export function isBlockedWorkspacePath(rawUrlPath: string): {blocked: boolean; malformed?: boolean} {
+  const pathOnly = String(rawUrlPath || '').split('?')[0].split('#')[0];
+  let decoded = pathOnly;
+  for (let pass = 0; pass < 3; pass++) {
+    try {
+      const next = decodeURIComponent(decoded);
+      if (next === decoded) break;
+      decoded = next;
+    } catch {
+      return {blocked: true, malformed: true};
+    }
+  }
+  if (decoded.includes('\0') || pathOnly.includes('\0')) {
+    return {blocked: true, malformed: true};
+  }
+
+  const slashNormalized = decoded.replace(/\\+/g, '/');
+  const posixNormalized = path.posix.normalize(slashNormalized.startsWith('/') ? slashNormalized : `/${slashNormalized}`);
+  const lower = posixNormalized.toLowerCase();
+
+  const blockedExactOrPrefix = [
+    '/data',
+    '/backups',
+    '/src/server',
+    '/.git',
+    '/.env',
+    '/android',
+    '/ios',
+    '/server.ts',
+    '/server.js',
+    '/package.json',
+    '/package-lock.json',
+    '/bun.lock',
+    '/tsconfig.json',
+    '/capacitor.config.ts',
+    '/vite.config.ts',
+  ];
+
+  for (const prefix of blockedExactOrPrefix) {
+    if (lower === prefix || lower.startsWith(`${prefix}/`) || (prefix === '/.env' && lower.startsWith('/.env.'))) {
+      return {blocked: true};
+    }
+  }
+
+  const segments = lower.split('/').filter(Boolean);
+  for (const seg of segments) {
+    if (seg === '.env' || seg.startsWith('.env.') || seg === '.git' || seg === '.session-secret') {
+      return {blocked: true};
+    }
+    if (
+      seg.endsWith('.db') ||
+      seg.endsWith('.db-wal') ||
+      seg.endsWith('.db-shm') ||
+      seg.endsWith('.sqlite') ||
+      seg.endsWith('.sqlite3') ||
+      seg.endsWith('.keystore') ||
+      seg.endsWith('.jks') ||
+      seg.endsWith('.p12') ||
+      seg.endsWith('.pem') ||
+      seg.endsWith('.key')
+    ) {
+      return {blocked: true};
+    }
+  }
+
+  // Also check raw slash-collapsed lowercase in case of double slashes before Vite normalization
+  const rawLower = pathOnly.replace(/\\+/g, '/').replace(/\/+/g, '/').toLowerCase();
+  if (
+    rawLower.includes('/data/') ||
+    rawLower === '/data' ||
+    rawLower.includes('/backups/') ||
+    rawLower === '/backups' ||
+    rawLower.includes('/src/server/') ||
+    rawLower === '/src/server' ||
+    rawLower.includes('/.git') ||
+    rawLower.includes('/.env') ||
+    rawLower.includes('.session-secret')
+  ) {
+    return {blocked: true};
+  }
+
+  return {blocked: false};
 }
 
 export function isRequestHttps(req: Request): boolean {
@@ -481,6 +715,17 @@ export function getEnvironmentDiagnostics() {
   } else if (isProd && cachedSecretSource !== 'env') {
     warnings.push('SESSION_SECRET environment variable is recommended in production (currently backed by local data/.session-secret).');
   }
+  if (process.env.MFA_ENCRYPTION_KEY && isWeakOrPlaceholderSecret(process.env.MFA_ENCRYPTION_KEY)) {
+    warnings.push('Configured MFA_ENCRYPTION_KEY is weak or uses a placeholder; MFA operations will fail closed until a strong >=32-character secret is set.');
+  } else if (!process.env.MFA_ENCRYPTION_KEY?.trim()) {
+    warnings.push('MFA_ENCRYPTION_KEY is not set; two-factor authentication setup and verification will fail closed until configured.');
+  }
+  if (process.env.BOOTSTRAP_ADMIN_TOKEN && isWeakOrPlaceholderSecret(process.env.BOOTSTRAP_ADMIN_TOKEN)) {
+    warnings.push('Configured BOOTSTRAP_ADMIN_TOKEN is weak or uses a placeholder and will be rejected.');
+  }
+  if (!isProd && process.env.APP_URL && /^https:\/\//i.test(process.env.APP_URL.trim())) {
+    warnings.push('Server is running in development mode while APP_URL uses HTTPS; set NODE_ENV=production for public deployments.');
+  }
   if (
     process.env.PAYMENT_WEBHOOK_SECRET &&
     !process.env.HUBTEL_CLIENT_ID?.trim() &&
@@ -545,6 +790,21 @@ export function createCsrfOriginMiddleware() {
     }
     if (!origin && referer && !checkUrlOrigin(referer)) {
       return res.status(403).json({error: 'Cross-origin request rejected.'});
+    }
+
+    const hasSessionCookie =
+      Boolean(req.cookies?.shs_session) ||
+      (typeof req.headers.cookie === 'string' && /(?:^|;\s*)shs_session=/.test(req.headers.cookie));
+    const hasBearerToken = Boolean(extractBearerToken(req));
+    if (hasSessionCookie && !hasBearerToken) {
+      const hasVerifiedOrigin = Boolean(origin && checkUrlOrigin(origin));
+      const hasVerifiedReferer = Boolean(!origin && referer && checkUrlOrigin(referer));
+      const hasCustomCsrfHeader = Boolean(req.get('x-requested-with')?.trim());
+      if (!hasVerifiedOrigin && !hasVerifiedReferer && !hasCustomCsrfHeader) {
+        return res.status(403).json({
+          error: 'Cookie-authenticated mutations require a verified same-site Origin or X-Requested-With header.',
+        });
+      }
     }
     return next();
   };

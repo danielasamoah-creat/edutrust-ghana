@@ -14,13 +14,6 @@ export default defineConfig(() => {
         registerType: 'autoUpdate',
         injectRegister: false,
         includeAssets: [
-          'favicon.ico',
-          'favicon-32x32.png',
-          'apple-touch-icon.png',
-          'pwa-192x192.png',
-          'pwa-512x512.png',
-          'pwa-maskable-512x512.png',
-          'logo-splash.png',
           'assets/aistudio/WhatsApp_Image_2026-12-02_at_1.20.00_PM_48ae48d9.jpeg',
         ],
         manifest: {
@@ -61,6 +54,14 @@ export default defineConfig(() => {
           clientsClaim: true,
           cleanupOutdatedCaches: true,
           globPatterns: ['**/*.{js,css,html,ico,png,svg,woff,woff2,jpg}'],
+          globIgnores: [
+            '**/pwa-*.png',
+            '**/EduTrust_Ghana_Education_Dashboard_*.png',
+            '**/Paste_November_*',
+            '**/hero_ghana_students_banner_1796767092614.jpg',
+            '**/shs_guide_app_icon_1794936049204.jpg',
+            '**/shs_guide_blue_icon_1795002709736.jpg',
+          ],
           navigateFallbackDenylist: [/^\/api\//, /^\/uploads\//, /^\/learning-materials\//],
           runtimeCaching: [
             {
@@ -113,22 +114,52 @@ export default defineConfig(() => {
       {
         name: 'copy-unbundled-src-assets',
         apply: 'build',
-        closeBundle(error?: Error): void {
-          if (error) {
-            return;
-          }
-          const distDir = path.resolve(__dirname, 'dist');
-          const srcAssets = path.resolve(__dirname, 'src/assets');
+        writeBundle(): void {
+          const distDir = path.resolve(import.meta.dirname, 'dist');
+          const srcAssets = path.resolve(import.meta.dirname, 'src/assets');
           const distAssets = path.resolve(distDir, 'src/assets');
+          const unreferencedImages = new Set([
+            'hero_ghana_students_banner_1796767092614.jpg',
+            'shs_guide_app_icon_1794936049204.jpg',
+            'shs_guide_blue_icon_1795002709736.jpg',
+          ]);
           if (fs.existsSync(distDir) && fs.existsSync(srcAssets)) {
-            fs.cpSync(srcAssets, distAssets, {recursive: true, force: true});
+            fs.cpSync(srcAssets, distAssets, {
+              recursive: true,
+              force: true,
+              filter: (sourcePath) => !unreferencedImages.has(path.basename(sourcePath)),
+            });
+          }
+          // Prune unreferenced design mockups from dist output copied from public/assets/aistudio
+          for (const deadFile of [
+            'EduTrust_Ghana_Education_Dashboard_8a743225.png',
+            'Paste_November_17__2026_-_5_19PM_4c7b2c21',
+          ]) {
+            const target = path.resolve(distDir, 'assets/aistudio', deadFile);
+            if (fs.existsSync(target)) {
+              fs.rmSync(target, {force: true});
+            }
           }
         },
       },
     ],
+    build: {
+      rolldownOptions: {
+        output: {
+          codeSplitting: {
+            groups: [
+              {name: 'vendor-react', test: /node_modules[\\/](react|react-dom|scheduler)[\\/]/, priority: 30},
+              {name: 'vendor-motion', test: /node_modules[\\/](motion|framer-motion)[\\/]/, priority: 25},
+              {name: 'vendor-icons', test: /node_modules[\\/]lucide-react[\\/]/, priority: 20},
+              {name: 'vendor-capacitor', test: /node_modules[\\/](@capacitor|capacitor-)[\\/]/, priority: 15},
+            ],
+          },
+        },
+      },
+    },
     resolve: {
       alias: {
-        '@': path.resolve(__dirname, '.'),
+        '@': path.resolve(import.meta.dirname, '.'),
       },
     },
     server: {
